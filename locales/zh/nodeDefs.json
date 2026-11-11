@@ -149,6 +149,10 @@
       "group_in": {
         "name": "前序分镜",
         "tooltip": "接上一个 分镜组/散点分镜 的「分镜序列」输出——本镜排在链尾，直插组链。"
+      },
+      "shot_json": {
+        "name": "分镜数据（面板）",
+        "tooltip": "前端分镜面板的序列化状态（时长/提示词/参考媒体/LoRA 行/音频模式）——由面板自动维护，无需手改。"
       }
     },
     "outputs": {
@@ -253,6 +257,10 @@
       "sharpness_anchor": {
         "name": "锐度锚",
         "tooltip": "锐度锚（长片防软化，实测有效）：每镜采样后解码其末帧，作为下一镜的附加参考图——时间注意力按上一镜真实锐度匹配，阻断逐镜向软漂移。与手动参考并存（占下一个空闲参考槽）。"
+      },
+      "model_tag": {
+        "name": "模型/LoRA 标识",
+        "tooltip": "模型经 io.Model 连线后本包无法感知检查点与外接 LoraLoaderModelOnly 的变更——换检查点或调外接 LoRA 强度后，把这里改成任意新值即可强制逐镜缓存 miss；留空 = 不参与缓存键。"
       }
     },
     "outputs": {
@@ -341,6 +349,14 @@
       "carry_blend": {
         "name": "续接混合比例",
         "tooltip": "仅 续接来源=hybrid 生效：续接头 = blend×上一镜精修输出尾部 + (1-blend)×一采放大锚点尾部。1.0 = 纯 chained，0.0 = 纯 anchor，0.5 兼顾。"
+      },
+      "refine_schedule": {
+        "name": "精修调度",
+        "tooltip": "native_tail = T8 验收配方（Published LBH 9/4/5）：与一跑同一份网格从 coarse_steps 截断的尾部，精修全程在蒸馏 LoRA 训练网格上，入口 σ 由 coarse_steps 决定（忽略 精修入口σ）。absolute_linear = 旧入口 σ 线性均分（用 精修入口σ）。"
+      },
+      "model_tag": {
+        "name": "模型/LoRA 标识",
+        "tooltip": "模型经 io.Model 连线后本包无法感知检查点与外接 LoraLoaderModelOnly 的变更——换检查点或调外接 LoRA 强度后，把这里改成任意新值即可强制逐镜缓存 miss；留空 = 不参与缓存键。"
       }
     },
     "outputs": {
@@ -395,7 +411,7 @@
       },
       "shot_group_chain": {
         "name": "分镜序列",
-        "tooltip": "接 分镜组 的「分镜序列」输出（多组首尾相接）。顺序 = 分镜 1-8 之后接链上各组依序展开；解除 8 镜上限。"
+        "tooltip": "接 分镜组 的「分镜序列」输出（多组首尾相接）。顺序 = 链上各节点依序展开（分镜 1-8 槽位已移除，链条本身就是顺序）；解除 8 镜上限。"
       }
     },
     "outputs": {

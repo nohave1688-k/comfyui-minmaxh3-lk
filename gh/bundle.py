@@ -5,8 +5,8 @@ run regenerates whatever it needs:
 
     {project_dir}/
     ├─ manifest.json        cache ledger: film identity + per-segment keys
-    ├─ segNNN_first.latent  per-segment raw latents (safetensors)
-    └─ segNNN_second.latent refined-pass outputs (trimmed)
+    ├─ segNNN_<key12>_first.safetensors   per-segment raw latents
+    └─ segNNN_<key12>_second.safetensors  refined-pass outputs (trimmed)
 
 The folder is created automatically under output/LK_H3_projects/ when the
 composer's 项目目录 is left empty.  Cache keys chain the upstream carry hash
@@ -83,7 +83,13 @@ def manifest_path(bundle_dir: str) -> str:
     return os.path.join(bundle_dir, MANIFEST_NAME)
 
 
-def segment_path(bundle_dir: str, pass_name: str, index: int) -> str:
+def segment_path(bundle_dir: str, pass_name: str, index: int, key: str | None = None) -> str:
+    # 键限定文件名：文件名里嵌 key 前缀后，"台账记着 A 的键、文件却是 B 的
+    # 内容"在物理上不可能——两个执行器写同一镜头只会得到两个不同文件，
+    # manifest 最后写入者获胜，其键永远能找到与之一同写入的文件。
+    # key=None = 旧版无键文件名（升级前的存量缓存，升级后自然整体 miss）。
+    if key:
+        return os.path.join(bundle_dir, f"seg{index + 1:03d}_{key[:12]}_{pass_name}.safetensors")
     return os.path.join(bundle_dir, f"seg{index + 1:03d}_{pass_name}.safetensors")
 
 
@@ -271,15 +277,34 @@ def sweep_latent_caches(active_dir: str | None = None) -> None:
         limit = int(cap_gb * (1 << 30))
         live = [(mtime, film_key, path) for mtime, film_key, path in bundles
                 if os.path.isdir(path)]
-        total = sum(_bundle_size(path) for _, _, path in live)
-        if total > limit:
-            live.sort(key=lambda entry: entry[0])  # 最旧优先
-            for mtime, film_key, path in live:
-                if total <= limit:
-                    break
-                size = _bundle_size(path)
-                _remove_bundle(film_key, path, size, "总量超限，最旧优先")
-                total -= size
+        # 活动束也计入总量：否则一个巨大的活动束永远不会触发清扫（下一次
+        # 换片才爆）。超限时最旧优先删除其他束，活动束自身最后才可能被删。
+        if active:
+            try:
+                active_size = _bundle_size(active)
+            except OSError:
+                active_size = 0
+            total = sum(_bundle_size(path) for _, _, path in live) + active_size
+            if total > limit and live:
+                live.sort(key=lambda entry: entry[0])  # 最旧优先
+                for mtime, film_key, path in live:
+                    if total <= limit:
+                        break
+                    size = _bundle_size(path)
+                    _remove_bundle(film_key, path, size, "总量超限，最旧优先")
+                    total -= size
+                # 其他束删光仍超限：活动束是正在写入的当前片，保留（下次
+                # 换片时它不再是活动束，按同规则最旧优先淘汰）。
+        else:
+            total = sum(_bundle_size(path) for _, _, path in live)
+            if total > limit:
+                live.sort(key=lambda entry: entry[0])  # 最旧优先
+                for mtime, film_key, path in live:
+                    if total <= limit:
+                        break
+                    size = _bundle_size(path)
+                    _remove_bundle(film_key, path, size, "总量超限，最旧优先")
+                    total -= size
     if changed:
         write_index(index)
     if freed:
@@ -433,6 +458,9 @@ def spec_hash(plan, index: int, seg_seed: int, sampling: dict, pass_name: str) -
             "width": plan.get("width"), "height": plan.get("height"),
             "latent_continue": bool(plan.get("latent_continue", True)),
             "audio_mode": plan.get("audio_mode"),
+            # 参考图分辨率预算改变条件化但不改变画布——必须进键，否则切换后
+            # 全部命中旧输出。
+            "ref_image_size": plan.get("ref_image_size"),
         },
         "sampling": sampling,
     }
@@ -443,13 +471,16 @@ def key_of(spec_hash: str, carry_hash: str) -> str:
     return hashlib.sha256((spec_hash + "|" + carry_hash).encode("utf-8")).hexdigest()
 
 
-def save_segment(bundle_dir: str, pass_name: str, index: int, video, audio) -> bool:
+def save_segment(bundle_dir: str, pass_name: str, index: int, video, audio,
+                 key: str | None = None) -> bool:
     """Persist a segment's latent pair.  First pass stores the UNTRIMMED
     output (the next segment's carry source); second pass stores the trimmed
     film span.  Atomic-ish: temp file + os.replace.  Uses safetensors
     directly (comfy.utils.load_torch_file dispatches by file extension, so
-    it cannot round-trip arbitrary cache file names)."""
-    path = segment_path(bundle_dir, pass_name, index)
+    it cannot round-trip arbitrary cache file names).  ``key``-qualified
+    filenames make concurrent writers on one bundle dir safe (see
+    segment_path)."""
+    path = segment_path(bundle_dir, pass_name, index, key)
     tmp = path + ".tmp"
     try:
         from safetensors.torch import save_file
@@ -469,8 +500,8 @@ def save_segment(bundle_dir: str, pass_name: str, index: int, video, audio) -> b
         return False
 
 
-def load_segment(bundle_dir: str, pass_name: str, index: int):
-    path = segment_path(bundle_dir, pass_name, index)
+def load_segment(bundle_dir: str, pass_name: str, index: int, key: str | None = None):
+    path = segment_path(bundle_dir, pass_name, index, key)
     if not os.path.isfile(path):
         return None
     try:
@@ -485,8 +516,8 @@ def load_segment(bundle_dir: str, pass_name: str, index: int):
         return None
 
 
-def has_segment(bundle_dir: str, pass_name: str, index: int) -> bool:
-    return os.path.isfile(segment_path(bundle_dir, pass_name, index))
+def has_segment(bundle_dir: str, pass_name: str, index: int, key: str | None = None) -> bool:
+    return os.path.isfile(segment_path(bundle_dir, pass_name, index, key))
 
 
 def miss_reason(manifest, pass_name: str, index: int, key: str, spec_hash: str, carry_hash: str) -> str:

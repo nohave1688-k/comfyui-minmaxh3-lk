@@ -243,8 +243,15 @@ def _video_soundtrack(frames, soundtrack, muted, duration_seconds):
     return _media()._trim_audio_to_duration(soundtrack, min(duration_seconds, reference_duration))
 
 
-def build_segment_bundle(plan, index, first_frame_override=None, clip=None, connected=None):
-    """Build one segment's conditioning bundle (also used for the ``>`` preview)."""
+def build_segment_bundle(plan, index, first_frame_override=None, clip=None, connected=None,
+                         extra_ref_images=None):
+    """Build one segment's conditioning bundle (also used for the ``>`` preview).
+
+    ``extra_ref_images`` rides AFTER the resolved references (panel or
+    connected sockets) as additional images — the sharpening anchor's
+    non-destructive channel: it can never displace a lanxi-style plan's
+    filename refs the way mutating ``connected["images"]`` would.
+    """
     segments = plan["segments"]
     segment = segments[index]
     width, height = int(plan["width"]), int(plan["height"])
@@ -277,6 +284,25 @@ def build_segment_bundle(plan, index, first_frame_override=None, clip=None, conn
             image = loader._load_image_file(name)
             if image is not None:
                 refs[f"ref_image_{image_index}"] = image
+    # 附加参考（锐度锚）：排在已解析参考之后；H3 上限 9 张图，超出的附加
+    # 丢弃并告警（与注入点的旧守卫同一语义，只是搬进了装配处——这里才
+    # 知道最终解析出几张图）。
+    if extra_ref_images:
+        for anchor in extra_ref_images:
+            if anchor is None:
+                continue
+            if len(refs) >= 9:
+                logging.warning(
+                    "[LKH3] 镜头%d 参考已满 9 张，附加参考（锐度锚）本镜丢弃",
+                    index + 1,
+                )
+                break
+            # 槽位取"现有最大编号+1"而非 len+1：文件名参考可含 "(none)"/加载
+            # 失败的空洞（ref_image_1、ref_image_3），len+1 会撞已占用的键、
+            # 静默覆盖一张真实参考。
+            next_slot = max((int(k.rsplit("_", 1)[-1]) for k in refs), default=0) + 1
+            refs[f"ref_image_{next_slot}"] = anchor
+            logging.info("[LKH3] 镜头%d 注入附加参考（当前共 %d 张）", index + 1, len(refs))
 
     ref_videos = {}
     video_audio = {}
@@ -389,9 +415,16 @@ def _clamp_shot_loras(raw_loras):
         name = str(item.get("name") or "").strip()
         if not name or name in {"(none)", "None"}:
             continue
+        # strength 0 是合法值（中和一行 LoRA）——只有键缺失/非法才回退 1.0，
+        # 不能用 or 链（falsy 0 会被吞成 1.0）。
+        raw_strength = item.get("strength_model", item.get("strength"))
+        try:
+            strength = float(raw_strength)
+        except (TypeError, ValueError):
+            strength = 1.0
         loras.append({
             "name": name,
-            "strength_model": max(-10.0, min(10.0, float(item.get("strength_model") or 1) or 1)),
+            "strength_model": max(-10.0, min(10.0, strength)),
         })
     return loras[:MAX_LORAS]
 
@@ -999,7 +1032,7 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                    free_between_segments, context_noise=0.0,
                    video_vae=None, audio_vae=None, clip=None, prebuilt=None,
                    external_noise=None, external_sigmas=None, external_sampler=None,
-                   sharpness_anchor=False):
+                   sharpness_anchor=False, model_tag=""):
     plan = segments
     if not isinstance(plan, dict) or not plan.get("segments"):
         raise ValueError("Connect the storyboard node's 'segments' output to the long video sampler.")
@@ -1082,6 +1115,13 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                 "shift_audio": float(shift_audio), "sampler_name": sampler_name,
                 "scheduler": scheduler, "cfg": float(cfg),
                 "context_noise": float(context_noise), "seed_policy": seed_policy,
+                # 锐度锚改变下一镜的条件化（附加参考图），必须进键——否则带缓存
+                # 切换锚开关会命中旧的无锚输出（锚内容经 carry 哈希间接传递，
+                # 但锚解码失败→成功的那一轮不会 miss）。
+                "sharpness_anchor": bool(sharpness_anchor),
+                # 模型经 io.Model 连线后检查点/外接 LoRA 变更不可见——用户以
+                # model_tag 主动声明，非空才进键。
+                "model_tag": str(model_tag or "") or None,
                 # 外接采样原语（T8 双钟等）：sigmas 调度直接进键；noise/
                 # sampler 是对象，仅记类型——更换外接采样配方请同时改任一
                 # 采样参数强制 miss。
@@ -1109,9 +1149,34 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                 bundle_mod.PASS_FIRST,
             )
             carry_allowed = prev_entry.get("spec_hash") == prev_spec \
-                and bundle_mod.has_segment(bundle_dir, bundle_mod.PASS_FIRST, start - 1)
+                and bundle_mod.has_segment(bundle_dir, bundle_mod.PASS_FIRST, start - 1,
+                                       key=prev_entry.get("key"))
+            # 单级门禁不够：start-1 的 spec 不含上游镜头的内容（改了镜头 k 的
+            # 提示词、本次从 k+2 起跑时，start-1 的 spec 照旧）——沿 manifest
+            # 反向逐镜重算 spec，第一处不符即拒绝续接（纯台账比对，零 IO）。
+            for back in range(start - 2, -1, -1):
+                back_entry = first_entries.get(str(back))
+                if back_entry is None:
+                    # 台账缺失 = 从未跑过，不是"变更"——跳过（无法证伪）。
+                    # 若按缺失拒绝，会把"5-11 跑过一次后单跑 11"这类文档化的
+                    # 子集重跑工作流打成冷启动（v14 的日常就是单镜重跑）。
+                    continue
+                back_seed = int(seed) if seed_policy == "fixed" else int(seed) + back
+                back_spec = bundle_mod.spec_hash(
+                    plan, back, back_seed, _sampling_key_payload(),
+                    bundle_mod.PASS_FIRST,
+                )
+                if back_entry.get("spec_hash") != back_spec:
+                    carry_allowed = False
+                    break
+            if not carry_allowed:
+                logging.info(
+                    "[LKH3] 缓存：镜头%d 的上游台账与当前规格不符（上游存在变更后未重跑的镜头），"
+                    "放弃载入旧尾巴、本镜冷启动", start
+                )
         if carry_allowed:
-            prev_data = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_FIRST, start - 1)
+            prev_data = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_FIRST, start - 1,
+                                     key=prev_entry.get("key"))
             pv, pa = (prev_data or {}).get("video"), (prev_data or {}).get("audio")
             expect_h = int(plan.get("height") or 0) // 16
             expect_w = int(plan.get("width") or 0) // 16
@@ -1155,7 +1220,8 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
             cache_key = bundle_mod.key_of(cache_spec, cache_carry)
             entry = first_entries.get(str(index)) or {}
             if entry.get("key") == cache_key:
-                cached_data = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_FIRST, index)
+                cached_data = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_FIRST, index,
+                                                   key=cache_key)
                 if cached_data is not None:
                     samples = bundle_mod.wrap_samples(cached_data, entry.get("audio_mode"))
                     hit = True
@@ -1182,24 +1248,16 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                 # No automatic previous-tail keyframe: continuation is carried in
                 # latent space below, not as a first-frame conditioning image.
                 conn = dict((plan.get("connected_by_segment") or {}).get(index + 1) or {})
-                if sharpness_anchor and anchor_tail_image is not None:
-                    # Sharpening anchor: the previous shot's decoded last frame
-                    # rides as an EXTRA reference image after the manual ones,
-                    # so the temporal attention matches sharpness against the
-                    # real previous-frame statistics instead of drifting soft
-                    # hop over hop.  H3 caps references at 9 images and
-                    # build_conditioning RAISES past that - inject only into a
-                    # free slot, warn when the shot is already full.
-                    if len(conn.get("images") or []) < 9:
-                        conn.setdefault("images", []).append(anchor_tail_image)
-                        logging.info("[LKH3] 镜头%d 注入上一镜末帧锐度锚（附加参考）", index + 1)
-                    else:
-                        logging.warning(
-                            "[LKH3] 镜头%d 手动参考已满 9 张，锐度锚本镜跳过", index + 1
-                        )
+                # Sharpening anchor: the previous shot's decoded last frame rides
+                # as an EXTRA reference image AFTER the resolved ones (non-
+                # destructive channel — never displaces panel/filename refs),
+                # so the temporal attention matches sharpness against the real
+                # previous-frame statistics instead of drifting soft hop over
+                # hop.  The 9-image H3 cap is enforced inside the builder.
                 bundle = build_segment_bundle(
                     plan, index, first_frame_override=None, clip=clip,
                     connected=conn,
+                    extra_ref_images=[anchor_tail_image] if sharpness_anchor and anchor_tail_image is not None else None,
                 )
                 if prebuild:
                     bundles[index] = bundle
@@ -1248,7 +1306,8 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
             )
             if cache_on:
                 sv, sa = samples["samples"].unbind()
-                if bundle_mod.save_segment(bundle_dir, bundle_mod.PASS_FIRST, index, sv, sa):
+                if bundle_mod.save_segment(bundle_dir, bundle_mod.PASS_FIRST, index, sv, sa,
+                                        key=cache_key):
                     bundle_mod.note_segment(
                         cache_manifest, bundle_mod.PASS_FIRST, index,
                         key=cache_key, spec_hash=cache_spec, carry_hash=cache_carry,
@@ -1420,7 +1479,7 @@ class _SegmentedAVGuider:
     def __init__(self, model_patcher, plan, *, steps, shift_video, shift_audio,
                  sampler_name, scheduler, seed_policy, context_noise,
                  release_clip, free_between_segments, video_vae, audio_vae, prebuilt,
-                 sharpness_anchor=False):
+                 sharpness_anchor=False, model_tag=""):
         self.model_patcher = model_patcher
         self._plan = plan
         self._steps = int(steps)
@@ -1437,6 +1496,7 @@ class _SegmentedAVGuider:
         self._audio_vae = audio_vae
         self._prebuilt = prebuilt
         self._sharpness_anchor = bool(sharpness_anchor)
+        self._model_tag = str(model_tag or "")
 
     def sample(self, noise, latent_image, sampler, sigmas,
                denoise_mask=None, callback=None, disable_pbar=False, seed=None):
@@ -1451,6 +1511,7 @@ class _SegmentedAVGuider:
             video_vae=self._video_vae, audio_vae=self._audio_vae,
             prebuilt=self._prebuilt,
             sharpness_anchor=self._sharpness_anchor,
+            model_tag=self._model_tag,
             # The SCA sampler is the whole-film contract object; per-segment
             # dual-clock samplers must be rebuilt against each segment's own
             # audio length (see _external_sampler_for), so only the schedule
@@ -1508,6 +1569,10 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
                     "sharpness_anchor", default=False, advanced=True,
                     tooltip="锐度锚（长片防软化，实测有效）：每镜采样后解码其末帧，作为下一镜的附加参考图——时间注意力按上一镜真实锐度匹配，阻断逐镜向软漂移。与手动参考并存（占下一个空闲参考槽）。",
                 ),
+                io.String.Input(
+                    "model_tag", default="", advanced=True,
+                    tooltip="模型/外接LoRA标识：模型经 io.Model 连线后本包无法感知检查点与外接 LoraLoaderModelOnly 的任何变更（换检查点、调外接 LoRA 强度都不会 miss 缓存）。做了这类改动后把这里改成任意新值即可强制逐镜缓存 miss；留空 = 不参与缓存键。",
+                ),
                 io.Custom(RUNTIME_TYPE).Input(
                     "runtime", optional=True, display_name="解码设置",
                     tooltip="CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线即可。未连接时按模型设置名字加载。",
@@ -1533,8 +1598,8 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
     def execute(cls, model, segments, steps, shift_video, shift_audio,
                 sampler_name, scheduler,
                 seed_policy, context_noise,
-                release_clip=True, free_between_segments=True,
-                runtime=None, sharpness_anchor=False):
+                release_clip=False, free_between_segments=True,
+                runtime=None, sharpness_anchor=False, model_tag=""):
         plan = segments
         if not isinstance(plan, dict) or not plan.get("segments"):
             raise ValueError("Connect the storyboard node's 'segments' output to the segment guider.")
@@ -1563,7 +1628,7 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
             release_clip=release_clip, free_between_segments=free_between_segments,
             video_vae=video_vae, audio_vae=audio_vae,
             prebuilt=(first_bundle, clip),
-            sharpness_anchor=sharpness_anchor,
+            sharpness_anchor=sharpness_anchor, model_tag=model_tag,
         )
         # The sampler contract is built HERE from the same steps/shifts recipe
         # the loop uses — one source of truth, no separate contract node whose
@@ -1585,7 +1650,8 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
                         audio_vae=None, external_sigmas=None, external_noise=None,
                         external_sampler=None, carry_source="anchor",
                         context_noise=0.15, refine_entry_sigma=0.30,
-                        refine_schedule="native_tail", carry_blend=0.5):
+                        refine_schedule="native_tail", carry_blend=0.5,
+                        model_tag=""):
     """Segmented HD second pass: refine an upscaled whole-film AV latent one
     shot at a time.
 
@@ -1608,6 +1674,24 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
         raise ValueError("Connect the storyboard node's 'segments' output to the refine node.")
     if not getattr(refined_latent.get("samples", None), "is_nested", False):
         raise ValueError("二跑精修需要放大后的嵌套 AV 潜空间（来自 AV潜空间放大 / 学习型放大器）。")
+    # Combo 值守卫：旧画布按位置回填后 combo 槽可能落到别的类型的值（实测 v14
+    # 存档 refine_schedule=0.5 / context_noise="native_tail"），错误值会静默改写
+    # 精修调度——与浮点输入的 _finite_clamp 同款防御，非法值回退默认并告警。
+    if refine_schedule not in ("native_tail", "absolute_linear"):
+        logging.warning(
+            "[LKH3] 精修调度收到非法值 %r（旧画布控件错位的典型症状），回退 native_tail。"
+            "请在画布上重新选择一次 精修调度 以固化控件值。", refine_schedule)
+        refine_schedule = "native_tail"
+    if carry_source not in ("anchor", "chained", "hybrid", "none"):
+        logging.warning(
+            "[LKH3] 接缝来源收到非法值 %r，回退 anchor。"
+            "请在画布上重新选择一次 接缝来源 以固化控件值。", carry_source)
+        carry_source = "anchor"
+    if audio_policy not in ("keep", "regenerate"):
+        logging.warning(
+            "[LKH3] 音频策略收到非法值 %r，回退 keep。"
+            "请在画布上重新选择一次 音频策略 以固化控件值。", audio_policy)
+        audio_policy = "keep"
 
     # Stale-canvas guard: misaligned widget slots can deliver NaN/garbage into
     # these floats (a NaN context_noise poisons carry masks, a NaN/1.0 entry
@@ -1821,51 +1905,61 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
     _t_pre = time.perf_counter()
     if clip_obj is None:
         clip_obj = _load_clip(plan)
-    for index in range(start, end + 1):
-        entry_a = entries[index - start]
-        seg_seed_a = int(seed) if seed_policy == "fixed" else int(seed) + index
-        if cache_on and carry_source == "anchor":
-            # anchor 的 carry 哈希恒为 "anchor"，命中可在预构建前判定并跳过
-            # 条件构建；chained/hybrid 的键依赖上一镜输出，只能在采样阶段判定
-            #（届时该镜的预构建可能白做——接受，正确性不受影响）。
-            v0a, vta = int(entry_a["video_offset"]), int(entry_a["video_tokens"])
-            a0a, ata = int(entry_a["audio_offset"]), int(entry_a["audio_steps"])
-            sv_a = video[..., v0a:v0a + vta, :, :]
-            sa_a = audio[..., a0a:a0a + ata]
-            spec_a = bundle_mod.spec_hash(
-                plan, index, seg_seed_a,
-                {"base_steps": int(base_steps), "coarse_steps": int(coarse_steps),
-                 "sampler_name": sampler_name, "scheduler": DEFAULT_SCHEDULER_NAME,
-                 "refine_entry_sigma": float(refine_entry_sigma),
-                 "refine_schedule": refine_schedule,
-                 "context_noise": float(context_noise),
+    # try/finally：任意镜头预构建抛错时 TE 仍被释放，量化 32B 文本编码器
+    # 不得滞留显存拖垮后续节点。
+    try:
+        for index in range(start, end + 1):
+            entry_a = entries[index - start]
+            seg_seed_a = int(seed) if seed_policy == "fixed" else int(seed) + index
+            if cache_on and carry_source == "anchor":
+                # anchor 的 carry 哈希恒为 "anchor"，命中可在预构建前判定并跳过
+                # 条件构建；chained/hybrid 的键依赖上一镜输出，只能在采样阶段判定
+                #（届时该镜的预构建可能白做——接受，正确性不受影响）。
+                v0a, vta = int(entry_a["video_offset"]), int(entry_a["video_tokens"])
+                a0a, ata = int(entry_a["audio_offset"]), int(entry_a["audio_steps"])
+                sv_a = video[..., v0a:v0a + vta, :, :]
+                sa_a = audio[..., a0a:a0a + ata]
+                spec_a = bundle_mod.spec_hash(
+                    plan, index, seg_seed_a,
+                    {"base_steps": int(base_steps), "coarse_steps": int(coarse_steps),
+                     "sampler_name": sampler_name, "scheduler": DEFAULT_SCHEDULER_NAME,
+                     "refine_entry_sigma": float(refine_entry_sigma),
+                     "refine_schedule": refine_schedule,
+                     "context_noise": float(context_noise),
                  "carry_source": carry_source, "audio_policy": audio_policy,
+                 # hybrid 的混合比例影响输出，必须进键（其余模式忽略该值）。
+                 "carry_blend": float(carry_blend),
+                 # 模型经 io.Model 连线后检查点/外接 LoRA 变更不可见——用户以
+                 # model_tag 主动声明，非空才进键。
+                 "model_tag": str(model_tag or "") or None,
                  "shift_video": float(shift_video), "shift_audio": float(shift_audio)},
-                bundle_mod.PASS_SECOND,
-            ) + ":" + bundle_mod.pair_hash(sv_a, sa_a)
-            key_a = bundle_mod.key_of(spec_a, "anchor")
-            anchor_keys[index] = (key_a, spec_a)
-            centry_a = second_entries.get(str(index)) or {}
-            if centry_a.get("key") == key_a:
-                cached_a = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_SECOND, index)
-                if cached_a is not None:
-                    anchor_hits[index] = cached_a
-                    if logging.getLogger().isEnabledFor(logging.INFO):
-                        logging.info("[LKH3] 二跑缓存命中：镜头%d（键 %s…，预构建前判定）", index + 1, key_a[:8])
-                    continue
-        tb = time.perf_counter()
-        bundle = build_segment_bundle(
-            plan, index, first_frame_override=None, clip=clip_obj,
-            connected=(plan.get("connected_by_segment") or {}).get(index + 1),
-        )
-        bundle["av_latent"].pop("samples", None)
-        prebuilt[index] = bundle
-        cond_times[index] = time.perf_counter() - tb
-        if logging.getLogger().isEnabledFor(logging.INFO):
-            logging.info("[LKH3] 二跑预构建镜头%d 条件=%.1fs", index + 1, cond_times[index])
-    if release_clip and clip_obj is not None:
-        _release_clip(plan, clip_obj)
-        clip_obj = None
+                    bundle_mod.PASS_SECOND,
+                ) + ":" + bundle_mod.pair_hash(sv_a, sa_a)
+                key_a = bundle_mod.key_of(spec_a, "anchor")
+                anchor_keys[index] = (key_a, spec_a)
+                centry_a = second_entries.get(str(index)) or {}
+                if centry_a.get("key") == key_a:
+                    cached_a = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_SECOND, index,
+                                                key=key_a)
+                    if cached_a is not None:
+                        anchor_hits[index] = cached_a
+                        if logging.getLogger().isEnabledFor(logging.INFO):
+                            logging.info("[LKH3] 二跑缓存命中：镜头%d（键 %s…，预构建前判定）", index + 1, key_a[:8])
+                        continue
+            tb = time.perf_counter()
+            bundle = build_segment_bundle(
+                plan, index, first_frame_override=None, clip=clip_obj,
+                connected=(plan.get("connected_by_segment") or {}).get(index + 1),
+            )
+            bundle["av_latent"].pop("samples", None)
+            prebuilt[index] = bundle
+            cond_times[index] = time.perf_counter() - tb
+            if logging.getLogger().isEnabledFor(logging.INFO):
+                logging.info("[LKH3] 二跑预构建镜头%d 条件=%.1fs", index + 1, cond_times[index])
+    finally:
+        if release_clip and clip_obj is not None:
+            _release_clip(plan, clip_obj)
+            clip_obj = None
     if logging.getLogger().isEnabledFor(logging.INFO):
         logging.info(
             "[LKH3] 二跑预构建完成: %d 镜构建 + %d 镜命中 耗时=%.1fs —— 采样阶段 TE 不再载入",
@@ -1891,7 +1985,9 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
         if index in anchor_hits:
             cached_a = anchor_hits[index]
             if index == start:
-                first_positive = prebuilt[start]["positive"]
+                # 首镜命中时 Phase A 走 continue 分支，prebuilt 里没有它；
+                # first_positive 只是伴随返回值（节点单输出口，调用方丢弃）。
+                first_positive = prebuilt[start]["positive"] if start in prebuilt else None
             if logging.getLogger().isEnabledFor(logging.INFO):
                 logging.info("[LKH3] 精修镜头%d: 缓存命中（预构建前判定，零采样）", index + 1)
             collected.append({
@@ -1928,13 +2024,16 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
                      "refine_schedule": refine_schedule,
                      "context_noise": float(context_noise),
                      "carry_source": carry_source, "audio_policy": audio_policy,
+                     "carry_blend": float(carry_blend),
+                     "model_tag": str(model_tag or "") or None,
                      "shift_video": float(shift_video), "shift_audio": float(shift_audio)},
                     bundle_mod.PASS_SECOND,
                 ) + ":" + bundle_mod.pair_hash(seg_video, seg_audio)
                 cache_key = bundle_mod.key_of(cache_spec, cache_carry)
                 centry = second_entries.get(str(index)) or {}
                 if centry.get("key") == cache_key:
-                    cached = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_SECOND, index)
+                    cached = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_SECOND, index,
+                                              key=cache_key)
                     if cached is not None:
                         if logging.getLogger().isEnabledFor(logging.INFO):
                             logging.info("[LKH3] 二跑缓存命中：镜头%d（键 %s…）", index + 1, cache_key[:8])
@@ -2171,14 +2270,19 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
                     index + 1,
                     float(_thirds[0].std()), float(_thirds[1].std()), float(_thirds[2].std()),
                 )
-        previous_samples = samples["samples"]
+        # 用裁剪后的输出（与缓存命中的回填物完全同物）记账下一镜的 carry——
+        # 新鲜跑与缓存跑的 pair_hash 从此一致：重跑时"命中镜的下一镜"不再
+        # 因哈希不对称而白白重采样一次。carry 只取尾部 7 token，而裁剪输出
+        # 的尾 == 整窗输出的尾（carry 头只影响前部），内容等价。
+        previous_samples = comfy.nested_tensor.NestedTensor((out_video, out_audio))
         collected.append({
             "segment": index + 1,
             "video": out_video.detach().to("cpu"),
             "audio": out_audio.detach().to("cpu"),
         })
         if cache_on:
-            if bundle_mod.save_segment(bundle_dir, bundle_mod.PASS_SECOND, index, out_video, out_audio):
+            if bundle_mod.save_segment(bundle_dir, bundle_mod.PASS_SECOND, index, out_video,
+                                        out_audio, key=cache_key):
                 bundle_mod.note_segment(
                     cache_manifest, bundle_mod.PASS_SECOND, index,
                     key=cache_key, spec_hash=cache_spec, carry_hash=cache_carry,
@@ -2300,6 +2404,10 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
                     "runtime", optional=True, display_name="解码设置",
                     tooltip="CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线即可。未连接时按模型设置名字加载。",
                 ),
+                io.String.Input(
+                    "model_tag", default="", advanced=True,
+                    tooltip="模型/外接LoRA标识：模型经 io.Model 连线后本包无法感知检查点与外接 LoraLoaderModelOnly 的任何变更（换检查点、调外接 LoRA 强度都不会 miss 缓存）。做了这类改动后把这里改成任意新值即可强制逐镜缓存 miss；留空 = 不参与缓存键。",
+                ),
                 # No external sigmas socket here ON PURPOSE: the refine is a
                 # polish layer whose schedule must be a low-sigma tail.  A
                 # visible socket invites wiring a vendor's FULL first-pass
@@ -2324,11 +2432,11 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
     @classmethod
     def execute(cls, av_latent, segments, model, shift_video, shift_audio,
                 base_steps, coarse_steps, sampler_name, audio_policy,
-                release_clip=True, free_between_segments=True,
+                release_clip=False, free_between_segments=True,
                 carry_source="anchor", context_noise=0.15,
                 refine_entry_sigma=0.30, refine_schedule="native_tail",
                 carry_blend=0.5,
-                runtime=None, noise=None):
+                runtime=None, noise=None, model_tag=""):
         clip, video_vae, audio_vae = runtime_parts(runtime)
         return io.NodeOutput(*run_refine_segments(
             model, segments, av_latent,
@@ -2340,6 +2448,7 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
             audio_policy=audio_policy, carry_source=carry_source,
             context_noise=context_noise, refine_entry_sigma=refine_entry_sigma,
             refine_schedule=refine_schedule, carry_blend=carry_blend,
+            model_tag=model_tag,
             clip=clip, video_vae=video_vae, audio_vae=audio_vae,
             external_sigmas=None, external_noise=noise, external_sampler=None,
         ))

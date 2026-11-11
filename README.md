@@ -52,7 +52,7 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
                                     │           │                ▲noise（RandomNoise 原语）  │
                                     │           └─CLIP/VAE────▶ （按需连给引导/精修/解码）    ─SAMPLER┘
                                     │
-                                    └─ LATENT ─▶ LKH3AVDecode ─▶ 图像 + 音频 ─▶ 保存视频
+                                    └（SamplerCustomAdvanced 的 LATENT 输出）─▶ LKH3AVDecode ─▶ 图像 + 音频 ─▶ 保存视频
 ```
 
 - **LKH3Composer**：`film_prompt` 拼到每个镜头提示词前（主体定义/风格块/`<图片n>` 标签）；
@@ -83,7 +83,8 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   时间维按分镜分批，显存峰值 O(单镜)；两者的 latent 输出可直接互换接入二跑
   （学习型放大额外多 width/height/report_json 三个信息输出口；`lk_layout.video_hw`
   由学习型放大维护，插值节点原样透传）。二跑解码阶段直接接
-  **LKH3AVDecode**（注意：整片解码内存随片长线性增长，约 151MB/秒）。
+  **LKH3AVDecode**（注意：整片解码内存随片长线性增长——0.5MP 基础画布约
+  151MB/秒，放大到 ~1080p 后约 4 倍 ≈ 600MB/秒，长片请留意 RAM 预算）。
 - **LKH3RefineSegments**：逐镜切片精修，条件化按**放大后的画布**重建（参考图 HD 重编码，
   等价 T8 的 HIGH-conditioning）。精修调度为**入口 σ 线性降到 0**：`refine_entry_sigma`
   就是精确的入口去噪量（默认 0.30，落在 pika 官方网格低噪区；1.0 = 旧截断调度全量重生成），
@@ -99,7 +100,7 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
 ```
 {缓存束}/
 ├─ manifest.json       逐段缓存键（机器读）
-└─ segNNN_first.latent / segNNN_second.latent   分段缓存
+└─ segNNN_<键前缀>_first/second.safetensors   分段缓存
 ```
 
 - **分段缓存**：改哪镜只重跑哪镜。缓存键递归包含上游内容 hash + 参考媒体
@@ -135,9 +136,10 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   不再污染掩码与调度
 - **采样调度日志带阶段标签**：`采样调度(一采镜头N)` / `采样调度(二跑窗口N)` 各自
   打印实际使用的 σ 表——蒸馏 LoRA 只在自家 σ 轨迹上服从条件化，排障时先看这两行
-- **LK_debug 诊断**：每次运行自动写入 `user/LK_debug/`——参考图编码前后的存证 PNG、
-  潜空间统计（`refdbg.jsonl`）、参考潜空间回解码存证（`reflatent_*.png`）。参考不像时
-  先看参考潜空间回解码：解码出来是本人 = 条件化无罪，问题在采样侧
+- **LK_debug 诊断（默认关）**：设环境变量 `LK_DEBUG=1` 后，每次运行写入
+  `user/LK_debug/`——参考图编码前后的存证 PNG、潜空间统计（`refdbg.jsonl`）、
+  参考潜空间回解码存证（`reflatent_*.png`）。参考不像时先看参考潜空间回解码：
+  解码出来是本人 = 条件化无罪，问题在采样侧（存证默认关闭防无限落盘）
 - **锐度锚（长片防软化）**：分段引导的 advanced 开关。每镜采样后解码其末帧，作为
   下一镜的**附加参考图**——时间注意力按上一镜真实锐度匹配，阻断 latent 续接链的
   "逐镜向软漂移"（photocopy 效应，实测把劣化起点从 ~30s 推到 40s+）。与手动参考
@@ -189,6 +191,10 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 - 硬依赖（`requirements.txt`，Manager 自动安装）：safetensors / numpy / Pillow /
   sentencepiece / transformers≥4.49 / accelerate / imageio-ffmpeg≥0.6.0（torch 由 ComfyUI 提供）
 - 需要 MiniMax H3（Ref2VA 混合）模型文件放置于 ComfyUI 常规模型目录
+- **学习型放大（可选）**需要 H3 放大检查点
+  `models/latent_upscale_models/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors`
+  （T8 发布的 latent upscale 检查点）——缺失时节点下拉会回落到该默认名并在运行时
+  明确报错；只用 `LKH3AVUpscale` 插值放大则不需要
 
 ## 升级与工作流兼容性
 
@@ -196,7 +202,8 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
   所有工作流的节点定义随之刷新；工作流文件只保存连线与控件数值
 - **v2.0.0 移除了 `LKH3AVDiskDecode`**（流式落盘解码，v1.2.0–v1.x 期间短暂存在）：
   打开含这个节点的旧工作流会提示节点缺失——解码统一改接 `LKH3AVDecode` 即可，
-  连线与参数无需其他改动（长片解码注意整片内存 ~151MB/秒）
+  连线与参数无需其他改动（长片解码注意整片内存：0.5MP 画布约 151MB/秒，
+  ~1080p 约 4 倍）
 - v1.3.0 移除了 `LKH3ReferenceFocus`：打开含这个节点的旧工作流会提示节点缺失——
   参考照片直接接入分镜的参考插座即可
 - v1.2.0 起二跑精修的 `放大模型`/`放大倍率`（内部学习型放大）已移除——放大统一走

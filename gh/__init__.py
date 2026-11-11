@@ -3,7 +3,7 @@
 The original pack exposed these nodes through ``comfy_entrypoint``.  The
 unified pack registers the very same ``io.ComfyNode`` classes through
 ``NODE_CLASS_MAPPINGS`` so that ComfyUI can load the nodes (which use
-the V1 node API) from one single extension.
+the V3 ``io`` schema API) from one single extension.
 """
 
 from . import nodes  # noqa: F401  (registers the V3 node classes)

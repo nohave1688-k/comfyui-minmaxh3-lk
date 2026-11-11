@@ -149,6 +149,10 @@
       "group_in": {
         "name": "前序分镜",
         "tooltip": "Chain from the previous 分镜组/散点分镜 分镜序列 output — this shot lands at the chain tail (no need to route through the 分镜 1-8 slots)."
+      },
+      "shot_json": {
+        "name": "Shot data (panel)",
+        "tooltip": "Serialized state of the frontend shot panel (duration/prompt/reference media/LoRA rows/audio mode) — maintained by the panel automatically."
       }
     },
     "outputs": {
@@ -251,6 +255,10 @@
       "sharpness_anchor": {
         "name": "Sharpness Anchor",
         "tooltip": "Sharpness anchor (proven against long-film softening): decodes each shot last frame after sampling as an extra reference for the next shot - temporal attention matches sharpness against real previous-frame stats, blocking per-hop drift. Coexists with manual refs."
+      },
+      "model_tag": {
+        "name": "Model/LoRA tag",
+        "tooltip": "The model arrives via an io.Model link, so checkpoint or external LoraLoaderModelOnly changes are invisible to the cache — after swapping a checkpoint or retuning external LoRA strengths, change this to any new value to force a per-segment cache miss; empty = not part of the key."
       }
     },
     "outputs": {
@@ -336,6 +344,14 @@
       "carry_blend": {
         "name": "Carry Blend",
         "tooltip": "Hybrid carry only: head = blend*previous refined tail + (1-blend)*upscaled anchor tail. 1.0 = pure chained, 0.0 = pure anchor."
+      },
+      "refine_schedule": {
+        "name": "Refine schedule",
+        "tooltip": "native_tail = the T8 acceptance recipe (Published LBH 9/4/5): the tail of the first-pass grid truncated at coarse_steps, the whole refine rides the distilled-LoRA training grid, entry sigma is decided by coarse_steps (refine entry sigma is ignored). absolute_linear = the legacy entry-sigma linear schedule (uses refine entry sigma)."
+      },
+      "model_tag": {
+        "name": "Model/LoRA tag",
+        "tooltip": "The model arrives via an io.Model link, so checkpoint or external LoraLoaderModelOnly changes are invisible to the cache — after swapping a checkpoint or retuning external LoRA strengths, change this to any new value to force a per-segment cache miss; empty = not part of the key."
       }
     },
     "outputs": {
@@ -389,7 +405,7 @@
       },
       "shot_group_chain": {
         "name": "分镜序列",
-        "tooltip": "Chain of shot groups: connect a 分镜组's 分镜序列 output (chain multiple groups end-to-end).  Order = shots 1-8 first, then each chained group in order; lifts the 8-shot ceiling."
+        "tooltip": "Chain of shot groups: connect a 分镜组's 分镜序列 output (chain multiple groups end-to-end).  Order = the chain itself, node by node (the shots 1-8 slots are gone); lifts the 8-shot ceiling."
       }
     },
     "outputs": {

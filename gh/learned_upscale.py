@@ -379,16 +379,30 @@ def learned_upscale_h3_av_latent(
     best = None
     for h in (max(2, math.floor(base_h)) * 2, max(2, math.ceil(base_h)) * 2):
         for w in (max(2, math.floor(base_w)) * 2, max(2, math.ceil(base_w)) * 2):
+            # 收缩守卫：学过放大器不喂缩小候选——奇数尺寸外来 latent 在
+            # scale≈1.0 时 floor 候选可能小于源，静默缩图会让嵌入落在
+            # 训练域（scale-1 ≥ 0）之外。包内画布 /32 对齐不会触发，
+            # 防的是第三方 latent。
+            if h < src_h or w < src_w:
+                continue
             anisotropy = abs((h / src_h) / (w / src_w) - 1.0)
             if best is None or anisotropy < best[0]:
                 best = (anisotropy, h, w)
     tgt_latent_h, tgt_latent_w = best[1], best[2]
+    achieved_anisotropy = best[0]
     tgt_w, tgt_h = tgt_latent_w * 16, tgt_latent_h * 16
+    # achieved_anisotropy 是 |两轴倍率比-1|（0.05 = 偏差 5%）——T8 同款阈值。
+    if achieved_anisotropy > 0.05:
+        logging.warning(
+            "[LKH3] 学习型放大各向异性 %.1f%% 超过 5%%（画幅过极端，单轴倍率已偏离"
+            "检查点训练域）——可能出现横向纹理伪影", achieved_anisotropy * 100,
+        )
 
     if (src_h, src_w) == (tgt_latent_h, tgt_latent_w):
         report = {
-            "schema_version": 1, "node": "LKH3AVLearnedUpscale", "status": "noop",
-            "source_latent": [src_h, src_w], "target_px": [tgt_w, tgt_h],
+            "schema_version": 2, "node": "LKH3AVLearnedUpscale", "status": "noop",
+            "axis_order": "[H, W]", "anisotropy": 0.0,
+            "source_latent": [src_h, src_w], "target_px": [tgt_h, tgt_w],
         }
         out = dict(av_latent)
         out["lk_layout"] = dict(layout)
@@ -402,6 +416,13 @@ def learned_upscale_h3_av_latent(
     spans, effective_mode = _forward_chunk_plan(
         int(video.shape[2]), layout, chunk_mode, chunk_window,
     )
+    # 输入有限性预检：NaN 进网络只会从 NaN 出来——把锅在加载权重前就甩给
+    # 真正的源头（上游采样/放大），而不是误报成"放大器产生了 NaN"。
+    if not torch.isfinite(video).all():
+        raise ValueError(
+            "学习型放大的输入视频潜空间含 NaN/Inf——上游采样/放大输出已损坏，"
+            "请检查上游（一跑采样 / AV潜空间放大）而不是放大器。"
+        )
     entry = _load_model(model_name, precision)
     device = comfy.model_management.get_torch_device()
     dtype = _precision_dtype(precision)
@@ -419,89 +440,96 @@ def learned_upscale_h3_av_latent(
         torch.cuda.reset_peak_memory_stats(device)
     started = time.perf_counter()
     parts = []
-    with torch.inference_mode():
-        # ── dense 前向（按窗分批）── 相位校正栅格（移植自 T8 dense_transfer_exp）：
-        # 只替换编码器→解码器的空间映射，权重/层与嵌入约定与原实现一致。
-        # 每窗独立"搬运→归一化→前向→反归一化→回 intermediate_device"，显存
-        # 峰值 O(单窗) 而非 O(全片)——整片前向时单条 GroupNorm 激活就有
-        # ~2.9GiB（13 镜 @1.5×），16GB 卡必炸（2026-11-10 9071.log 实录）。
-        # intermediate_device 默认 CPU；--gpu-only 时驻留 GPU，峰值退回 O(全片)。
-        for order, (first, last) in enumerate(spans):
-            # 上下文头：窗首之前至多 _CONTEXT_FRAMES 帧真实内容一并喂入，输出侧
-            # 裁掉——只补"过去"方向：下一窗的头能看到上一窗的真实尾部，各窗自己
-            # 的尾帧仍无"未来"上下文（零填充，全片末帧本来就如此）。理论时序
-            # 感受野单边 74 token，8 帧只覆盖近端（减轻而非消除边界效应）；
-            # 随机初始化权重实测全局余弦 ~0.99、近缝逐帧余弦 ≥0.8，真实检查点
-            # 漂移更小（tests/test_learned_upscale.py）。
-            context = min(_CONTEXT_FRAMES, first)
-            normalized = (video[:, :, first - context:last].to(device=device, dtype=dtype) - mean) / std
-            chunk = _dense_network_forward(
-                entry.model, normalized, effective_scale, tgt_latent_h, tgt_latent_w,
-            ) * std + mean
-            if context:
-                chunk = chunk[:, :, context:]
-            if not torch.isfinite(chunk).all():
-                raise RuntimeError(
-                    f"学习型放大器产生了 NaN/Inf 输出（窗 {order + 1}/{len(spans)}）"
-                )
-            parts.append(chunk.to(
-                device=comfy.model_management.intermediate_device(), dtype=video.dtype,
-            ))
-            del normalized, chunk
-    # 无条件 cat（单窗也拷一次）：块内 .to() 产出的是 inference tensor，cat 在
-    # 块外执行才让 output_video 回归普通张量——与旧实现的输出契约一致，下游
-    # （本包 refine/AVDecode 之外还有任意第三方节点）可能对它做就地写。
-    output_video = torch.cat(parts, dim=2)
-    del parts, mean, std
+    # try/finally：前向/拼装任意一步抛错（典型：大窗 OOM）都把权重搬回
+    # CPU / 清缓存——这 690MB 不在 comfy 模型管理名册里，它自己不会回收。
+    try:
+        with torch.inference_mode():
+            # ── dense 前向（按窗分批）── 相位校正栅格（移植自 T8 dense_transfer_exp）：
+            # 只替换编码器→解码器的空间映射，权重/层与嵌入约定与原实现一致。
+            # 每窗独立"搬运→归一化→前向→反归一化→回 intermediate_device"，显存
+            # 峰值 O(单窗) 而非 O(全片)——整片前向时单条 GroupNorm 激活就有
+            # ~2.9GiB（13 镜 @1.5×），16GB 卡必炸（2026-11-10 9071.log 实录）。
+            # intermediate_device 默认 CPU；--gpu-only 时驻留 GPU，峰值退回 O(全片)。
+            for order, (first, last) in enumerate(spans):
+                # 上下文头：窗首之前至多 _CONTEXT_FRAMES 帧真实内容一并喂入，输出侧
+                # 裁掉——只补"过去"方向：下一窗的头能看到上一窗的真实尾部，各窗自己
+                # 的尾帧仍无"未来"上下文（零填充，全片末帧本来就如此）。理论时序
+                # 感受野单边 74 token，8 帧只覆盖近端（减轻而非消除边界效应）；
+                # 随机初始化权重实测全局余弦 ~0.99、近缝逐帧余弦 ≥0.8，真实检查点
+                # 漂移更小（tests/test_learned_upscale.py）。
+                context = min(_CONTEXT_FRAMES, first)
+                normalized = (video[:, :, first - context:last].to(device=device, dtype=dtype) - mean) / std
+                chunk = _dense_network_forward(
+                    entry.model, normalized, effective_scale, tgt_latent_h, tgt_latent_w,
+                ) * std + mean
+                if context:
+                    chunk = chunk[:, :, context:]
+                if not torch.isfinite(chunk).all():
+                    raise RuntimeError(
+                        f"学习型放大器产生了 NaN/Inf 输出（窗 {order + 1}/{len(spans)}）"
+                    )
+                parts.append(chunk.to(
+                    device=comfy.model_management.intermediate_device(), dtype=video.dtype,
+                ))
+                del normalized, chunk
+        # 无条件 cat（单窗也拷一次）：块内 .to() 产出的是 inference tensor，cat 在
+        # 块外执行才让 output_video 回归普通张量——与旧实现的输出契约一致，下游
+        # （本包 refine/AVDecode 之外还有任意第三方节点）可能对它做就地写。
+        output_video = torch.cat(parts, dim=2)
+        del parts, mean, std
 
-    out = dict(av_latent)
-    out["samples"] = comfy.nested_tensor.NestedTensor((output_video, audio))
-    # mask 与前向共用同一批窗逐段重采样后 cat：nearest-exact 插值逐帧独立，
-    # 拼装结果与整片一次逐位一致，只是峰值与大前向同步分批。非嵌套或畸形
-    # （非 2-part）的 legacy mask 无法拆出音频半边——按 LKH3AVUpscale 的既有
-    # 约定丢弃并留 debug 日志，绝不带着过期空间尺寸放行。
-    masks = av_latent.get("noise_mask")
-    mask_parts = tuple(masks.unbind()) if getattr(masks, "is_nested", False) else ()
-    if len(mask_parts) == 2:
-        video_mask, audio_mask = mask_parts
-        resized_mask = torch.cat(
-            [_upscale_video_chunk(
-                video_mask[:, :, first:last], tgt_latent_w, tgt_latent_h, "nearest-exact",
-            ) for first, last in spans],
-            dim=2,
-        )
-        out["noise_mask"] = comfy.nested_tensor.NestedTensor((resized_mask, audio_mask))
-    elif masks is not None:
-        # dict(av_latent) 已把旧 mask 带进 out——必须显式移除，否则下游会拿到
-        # 空间尺寸不再匹配的过期 mask（比丢弃更糟）。
-        out.pop("noise_mask", None)
-        logging.debug(
-            "LKH3AVLearnedUpscale dropped a non-nested/malformed noise_mask (%s); "
-            "expected the 2-part nested AV mask from the long video sampler.",
-            type(masks).__name__,
-        )
+        out = dict(av_latent)
+        out["samples"] = comfy.nested_tensor.NestedTensor((output_video, audio))
+        # mask 与前向共用同一批窗逐段重采样后 cat：nearest-exact 插值逐帧独立，
+        # 拼装结果与整片一次逐位一致，只是峰值与大前向同步分批。非嵌套或畸形
+        # （非 2-part）的 legacy mask 无法拆出音频半边——按 LKH3AVUpscale 的既有
+        # 约定丢弃并留 debug 日志，绝不带着过期空间尺寸放行。
+        masks = av_latent.get("noise_mask")
+        mask_parts = tuple(masks.unbind()) if getattr(masks, "is_nested", False) else ()
+        if len(mask_parts) == 2:
+            video_mask, audio_mask = mask_parts
+            resized_mask = torch.cat(
+                [_upscale_video_chunk(
+                    video_mask[:, :, first:last], tgt_latent_w, tgt_latent_h, "nearest-exact",
+                ) for first, last in spans],
+                dim=2,
+            )
+            out["noise_mask"] = comfy.nested_tensor.NestedTensor((resized_mask, audio_mask))
+        elif masks is not None:
+            # dict(av_latent) 已把旧 mask 带进 out——必须显式移除，否则下游会拿到
+            # 空间尺寸不再匹配的过期 mask（比丢弃更糟）。
+            out.pop("noise_mask", None)
+            logging.debug(
+                "LKH3AVLearnedUpscale dropped a non-nested/malformed noise_mask (%s); "
+                "expected the 2-part nested AV mask from the long video sampler.",
+                type(masks).__name__,
+            )
 
-    # 峰值/耗时口径覆盖前向 + 输出 cat + mask 拼装（mask 阶段也有一次全尺寸
-    # cat）；release（模型回 CPU / 清缓存）不计入。
-    if device.type == "cuda":
-        peak_gib = torch.cuda.max_memory_allocated(device) / (1 << 30)
-    elapsed = time.perf_counter() - started
-
-    if release_policy != "keep_loaded":
-        entry.model.to(device="cpu")
-        if release_policy == "clear_after":
-            _CACHE.clear()
-            entry = None  # 松开局部强引用，下面的 gc.collect() 才能真正回收 CPU 权重
-            gc.collect()
-            comfy.model_management.soft_empty_cache()
+        # 峰值/耗时口径覆盖前向 + 输出 cat + mask 拼装（mask 阶段也有一次全尺寸
+        # cat）；release（模型回 CPU / 清缓存）不计入。
+        if device.type == "cuda":
+            peak_gib = torch.cuda.max_memory_allocated(device) / (1 << 30)
+        elapsed = time.perf_counter() - started
+    finally:
+        if release_policy != "keep_loaded":
+            entry.model.to(device="cpu")
+            if release_policy == "clear_after":
+                _CACHE.clear()
+                entry = None  # 松开局部强引用，gc.collect() 才能真正回收 CPU 权重
+                gc.collect()
+                comfy.model_management.soft_empty_cache()
 
     layout["video_hw"] = [tgt_latent_h, tgt_latent_w]
     out["lk_layout"] = layout
     report = {
-        "schema_version": 1, "node": "LKH3AVLearnedUpscale", "status": "ok",
+        # v2：target_px 从 [W,H] 翻转为 [H,W]（axis_order 字段同时标明）。
+        "schema_version": 2, "node": "LKH3AVLearnedUpscale", "status": "ok",
         "mode": "dense", "scale_by": scale, "effective_scale": round(effective_scale, 4),
+        # 全部 [H, W]（张量索引序）——不再混用 WxH/HxW，消费者无需猜。
+        "axis_order": "[H, W]",
         "source_latent": [src_h, src_w], "target_latent": [tgt_latent_h, tgt_latent_w],
-        "target_px": [tgt_w, tgt_h], "precision": precision,
+        "target_px": [tgt_h, tgt_w], "precision": precision,
+        "anisotropy": round(achieved_anisotropy, 4),
         "chunks": {
             "mode": chunk_mode, "effective_mode": effective_mode,
             "fallback": effective_mode != chunk_mode, "count": len(spans),
@@ -515,9 +543,9 @@ def learned_upscale_h3_av_latent(
     if peak_gib is not None:
         peak_note = f" 峰值显存={peak_gib:.2f}GiB"
     logging.info(
-        "[LKH3] 学习型放大(dense): (%d,%d)×%.3f→(%d,%d) 嵌入σ=%.3f | 目标画布 %dx%d"
-        " | 分批=%s %d 窗%s 耗时=%.1fs",
-        src_w, src_h, scale, tgt_latent_w, tgt_latent_h, effective_scale, tgt_w, tgt_h,
+        "[LKH3] 学习型放大(dense): latent %dx%d ×%.3f→%dx%d (HxW) 嵌入σ=%.3f"
+        " | 目标画布 %dx%d (WxH) | 分批=%s %d 窗%s 耗时=%.1fs",
+        src_h, src_w, scale, tgt_latent_h, tgt_latent_w, effective_scale, tgt_w, tgt_h,
         label, len(spans), peak_note, elapsed,
     )
     return out, tgt_w, tgt_h, json.dumps(report, ensure_ascii=False, sort_keys=True)

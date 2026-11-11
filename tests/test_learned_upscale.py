@@ -60,6 +60,7 @@ import comfy.model_management  # noqa: E402
 import comfy.nested_tensor  # noqa: E402
 
 import gh.learned_upscale as lu  # noqa: E402
+_ORIGINAL_LOAD_MODEL = lu._load_model  # 原始函数：任何测试 monkeypatch 之前捕获
 from gh.latent_upscale import _upscale_video_chunk  # noqa: E402
 
 
@@ -400,9 +401,15 @@ def test_non_square_axis_order():
     mask_video = out["noise_mask"].unbind()[0]
     assert video_out.shape == (1, 24, 4, 6, 10), video_out.shape
     assert mask_video.shape == (1, 24, 4, 6, 10), mask_video.shape
-    assert (w, h) == (160, 96) and report["target_px"] == [160, 96], report["target_px"]
-    print("  ok  non-square 4x6 @1.5 -> 6x10 (160x96 px): grid x/y axis contract "
-          "pinned exactly; end-to-end video/mask shapes + target_px match")
+    assert (w, h) == (160, 96) and report["target_px"] == [96, 160], report["target_px"]
+    # 轴序契约：报告统一 [H, W]（张量索引序），target_px 也不例外。
+    assert report["axis_order"] == "[H, W]"
+    assert report["source_latent"] == [4, 6], report["source_latent"]
+    # 4x6 @1.5 的最优组合就是 (6,10)：H 恰 1.5，W 只能在 8/10 里选（1.667），
+    # 最优各向异性 = |1.5/1.6667-1| = 0.1 ——小画幅固有（>5% 触发告警但放行）。
+    assert report["anisotropy"] == 0.1, report["anisotropy"]
+    print("  ok  non-square 4x6 @1.5 -> 6x10 (96x160 px HxW): grid x/y axis contract "
+          "pinned exactly; end-to-end video/mask shapes + report axis order match")
 
 
 def test_noop_and_nan_scale_guard():
@@ -447,6 +454,70 @@ def test_nan_output_guard():
     print("  ok  NaN-poisoned weights raise per-window NaN/Inf RuntimeError")
 
 
+def _real_checkpoint_path():
+    """Opt-in real-checkpoint smoke: returns the first available checkpoint in
+    latent_upscale_models, or None when the folder is empty/missing."""
+    import folder_paths  # 测试模块自身未导入（gh.learned_upscale 内部导入不共享名字）
+    try:
+        names = list(folder_paths.get_filename_list("latent_upscale_models") or [])
+    except Exception:
+        return None
+    for name in names:
+        if name.lower().endswith(".safetensors"):
+            path = folder_paths.get_full_path("latent_upscale_models", name)
+            if path and os.path.isfile(path):
+                return name
+    return None
+
+
+def test_real_checkpoint_smoke():
+    """真实检查点冒烟（opt-in：models/latent_upscale_models/ 有检查点才跑）。
+
+    随机权重只验证数学契约；这里用真实权重补上"检查点本身行为符合预期"
+    的证据：契约校验通过（322 键）、多窗与整窗一次前向高度一致、输出有限。
+    阈值取 docstring 实测值的安全下界（随机权重都能到 0.99/0.8，真实权重
+    只应更好）。
+    """
+    name = _real_checkpoint_path()
+    if name is None:
+        print("  SKIP  real-checkpoint smoke (no checkpoint in latent_upscale_models)")
+        return
+    comfy.model_management.get_torch_device = lambda: torch.device("cpu")
+    # 必须用导入期捕获的原始函数：套件里前序测试（NaN 毒化守卫）此时已
+    # 把 lu._load_model 换成了假模型——直接调用会拿到毒化权重。
+    real_entry = _ORIGINAL_LOAD_MODEL(name, "fp32")
+    lu._load_model = lambda n, p: real_entry  # 用真实权重，其余夹具照旧
+    try:
+        # 多镜布局：3 镜 → 3 窗 + 上下文头，1.5×。
+        layout = _layout([6, 6, 5], video_hw=(4, 4))
+        _, _, out, _, _, report = _run(
+            _fake_av_latent(17, h=4, w=4, layout=layout, with_mask=True),
+            "segments", 96, scale_by=1.5,
+        )
+        video_out = out["samples"].unbind()[0]
+        assert report["chunks"]["count"] == 3, report["chunks"]
+        assert torch.isfinite(video_out.float()).all(), "real checkpoint produced NaN/Inf"
+        # 整窗一次前向参照（同一真实权重）。
+        lu._CACHE.clear()
+        _, _, ref_out, _, _, ref_report = _run(
+            _fake_av_latent(17, h=4, w=4, layout=_layout([17], video_hw=(4, 4)),
+                            with_mask=True),
+            "whole", 96, scale_by=1.5,
+        )
+        ref_video = ref_out["samples"].unbind()[0].float()
+        mine = video_out.float().reshape(17, -1)
+        refv = ref_video.reshape(17, -1)
+        global_cos = torch.nn.functional.cosine_similarity(mine, refv, dim=1).mean().item()
+        assert global_cos >= 0.95, f"multi-window vs whole-window global cosine {global_cos:.4f}"
+        # 近缝逐帧余弦下界（随机权重实测 ≥0.8；真实权重不应更差）。
+        seam_cos = torch.nn.functional.cosine_similarity(mine[5:12], refv[5:12], dim=1).min().item()
+        assert seam_cos >= 0.7, f"seam frame cosine {seam_cos:.4f}"
+        print(f"  ok  real-checkpoint smoke ({name}): 3-window vs whole global cos "
+              f"{global_cos:.4f}, seam min {seam_cos:.4f}")
+    finally:
+        lu._CACHE.clear()
+
+
 def main():
     print("chunk plan:")
     test_chunk_plan_whole_and_fixed()
@@ -459,6 +530,8 @@ def main():
     test_non_square_axis_order()
     test_noop_and_nan_scale_guard()
     test_nan_output_guard()
+    print("real checkpoint (opt-in):")
+    test_real_checkpoint_smoke()
     print("ALL TESTS PASSED")
 
 

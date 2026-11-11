@@ -440,6 +440,11 @@ def build_conditioning(
                 from PIL import Image as _PILImage
                 import folder_paths as _folder_paths
 
+                # 法证存证默认关：每次参考编码都落 PNG+jsonl，长片队列会无限
+                # 增长。需要排查参考问题时设 LK_DEBUG=1 临时打开（_StopDebugPNG
+                # 哨兵被 except 静默吞掉，零日志噪音）。
+                if os.environ.get("LK_DEBUG") != "1":
+                    raise _StopDebugPNG()
                 _stamp = _time.strftime("%Y%m%d_%H%M%S")
                 _dbgdir = os.path.join(_folder_paths.get_user_directory(), "LK_debug")
                 os.makedirs(_dbgdir, exist_ok=True)
@@ -463,6 +468,8 @@ def build_conditioning(
                     image_ordinal, ref_width, ref_height, tuple(_e.shape),
                     float(_e.std()), float(_e.mean()), _png,
                 )
+            except _StopDebugPNG:
+                pass  # 存证默认关（LK_DEBUG=1 打开）——不是失败，零日志噪音
             except Exception as _dbg_err:
                 logging.info("[LKH3] 参考图%d VAE编码诊断失败: %s", image_ordinal, _dbg_err)
         real_ref_items.append({"type": "image", "data": resized})
@@ -499,6 +506,9 @@ def build_conditioning(
                         tuple(_e.shape), float(_e.std()), float(_e.mean()),
                         tuple(_frame.shape),
                     )
+                    raise _StopDebugPNG
+                # 同 refdbg 存证：默认关（LK_DEBUG=1 打开），防无限落盘。
+                if os.environ.get("LK_DEBUG") != "1":
                     raise _StopDebugPNG
                 from PIL import Image as _PILImage
                 import folder_paths as _folder_paths

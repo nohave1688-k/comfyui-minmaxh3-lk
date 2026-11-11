@@ -938,8 +938,9 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
                              if aud is not None]
             loaded_first = _load_image_file(state["first_frame"]) if state["first_frame"] else None
             loaded_last = _load_image_file(state["last_frame"]) if state["last_frame"] else None
-            has_own = bool(loaded_images or loaded_videos or loaded_audios
-                           or loaded_first is not None or loaded_last is not None)
+            # 参考继承判定只看图/视频/音频——首尾帧是锚定件不参与继承
+            # （tooltip 口径），只传了首帧的分镜 2/3 仍应继承主镜参考。
+            has_own = bool(loaded_images or loaded_videos or loaded_audios)
 
             if has_own:
                 images, videos, audios = loaded_images, loaded_videos, loaded_audios
@@ -955,7 +956,8 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
             else:
                 images, videos, audios = ([], [], [])
                 refs_source = "none"
-            active = bool(state["prompt"].strip()) or images or videos or audios                 or loaded_first is not None or loaded_last is not None
+            active = bool(state["prompt"].strip()) or images or videos or audios \
+                or loaded_first is not None or loaded_last is not None
             label = f"分镜{n}"
             if not active:
                 skipped.append(label)

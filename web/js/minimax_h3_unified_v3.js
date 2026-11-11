@@ -1432,6 +1432,9 @@ function createPanel(node) {
     const oldRemoved = node.onRemoved;
     node.onRemoved = function(...args) {
         clearTimeout(segmentPersistTimer);
+        // 面板 watchdog 在下方才创建（const TDZ）——闭包求值发生在删除时，
+        // 届时已初始化；不清的话删除节点后 1.5s 心跳泄漏一整个会话。
+        if (typeof panelWatchdog !== "undefined") clearInterval(panelWatchdog);
         window.removeEventListener("storage", onLocaleStorage);
         return oldRemoved?.apply(this, args);
     };
