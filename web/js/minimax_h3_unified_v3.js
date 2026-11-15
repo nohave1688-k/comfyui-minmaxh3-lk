@@ -304,7 +304,12 @@ function createPanel(node) {
             loras: (Array.isArray(raw?.loras) ? raw.loras : [])
                 .map(item => (typeof item === "string" ? { name: item, strength_model: 1 } : {
                     name: String(item?.name || ""),
-                    strength_model: Math.max(-10, Math.min(10, Number(item?.strength_model) || 1)),
+                    // strength 0 是合法值（中和一行）——isFinite 守卫而不是 || 1，
+                    // 否则画布重载时 0 被吞回 1（后端已同款修复）。
+                    strength_model: Math.max(-10, Math.min(10, (() => {
+                        const s = Number(item?.strength_model);
+                        return Number.isFinite(s) ? s : 1;
+                    })())),
                 }))
                 .filter(item => item.name && item.name !== "(none)" && item.name !== "None").slice(0, MAX_SEG_LORAS),
         };
@@ -1432,9 +1437,6 @@ function createPanel(node) {
     const oldRemoved = node.onRemoved;
     node.onRemoved = function(...args) {
         clearTimeout(segmentPersistTimer);
-        // 面板 watchdog 在下方才创建（const TDZ）——闭包求值发生在删除时，
-        // 届时已初始化；不清的话删除节点后 1.5s 心跳泄漏一整个会话。
-        if (typeof panelWatchdog !== "undefined") clearInterval(panelWatchdog);
         window.removeEventListener("storage", onLocaleStorage);
         return oldRemoved?.apply(this, args);
     };
@@ -1659,6 +1661,15 @@ function createShotPanel(node) {
             resyncSchemaWidgets(node, "分镜面板重建");
         }
     }, 1500);
+
+    // 删除节点时清掉 1.5s watchdog：不清的话每个被删的分镜节点都泄漏一整个
+    // 面板闭包（node + graph 引用），整个会话累积。
+    const oldRemoved = node.onRemoved;
+    node.onRemoved = function(...args) {
+        clearInterval(panelWatchdog);
+        clearTimeout(syncTimer);
+        return oldRemoved?.apply(this, args);
+    };
 
     const oldSerialize = node.onSerialize;
     node.onSerialize = function(...args) {
@@ -2150,7 +2161,11 @@ function createGroupPanel(node) {
                     .map(item => typeof item === "string"
                         ? { name: item, strength_model: 1 }
                         : { name: String(item?.name || ""),
-                            strength_model: Math.max(-10, Math.min(10, Number(item?.strength_model) || 1)) })
+                            // 同上：isFinite 守卫保住合法的 0。
+                            strength_model: Math.max(-10, Math.min(10, (() => {
+                                const s = Number(item?.strength_model);
+                                return Number.isFinite(s) ? s : 1;
+                            })())) })
                     .filter(item => item.name).slice(0, GROUP_MAX_LORAS),
                 images: (Array.isArray(row.images) ? row.images : [])
                     .map(item => String(item || "").trim()).filter(Boolean),
@@ -2774,7 +2789,6 @@ const LK_TITLES = {
     LKH3Composer: "MiniMaxH3 长视频编排（LK）",
     LKH3SegmentGuider: "MiniMax-H3 分段引导（LK）",
     LKH3RefineSegments: "MiniMax-H3 二跑分段精修（LK）",
-    LKH3AVUpscale: "MiniMax-H3 AV潜空间放大（LK）",
     LKH3AVDecode: "MiniMax-H3 AV解码（LK）",
 };
 app.registerExtension({

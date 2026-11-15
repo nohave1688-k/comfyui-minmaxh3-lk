@@ -8,7 +8,7 @@ segment's LoRAs, samples with the dual clock, decodes, trims the overlap and
 concatenates the result.  It also emits the whole-video packed AV latent
 (``av_latent``) with ``lk_layout`` metadata.
 
-Feeding the packed AV latent (via ``LKH3AVUpscale``) into downstream chains
+Feeding the packed AV latent (via ``LKH3AVLearnedUpscale``) into downstream chains
 switches the same loop into the HD second pass: per-segment slices are
 re-sampled from a truncated sigma schedule instead of being generated fresh.
 
@@ -36,7 +36,7 @@ import comfy.samplers
 import comfy.utils
 
 from .conditioning import build_conditioning
-from .core import RUNTIME_TYPE, empty_av_latent, nested_av_parts, runtime_parts
+from .core import RUNTIME_TYPE, VramLedger, empty_av_latent, nested_av_parts, runtime_parts
 from . import bundle as bundle_mod
 from .sampling import (
     DEFAULT_SAMPLER_NAME,
@@ -1069,13 +1069,14 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
 
     # Conditioning builds are LAZY by default (the pre-4fe6157 behavior):
     # each shot builds right before it samples, with the CLIP unload/reload
-    # cycle between shots.  The hoisted pre-build (LK_PREBUILD=1) encodes the
-    # whole range back-to-back with one text-encoder load — faster, but it
-    # changed the encoder-call pattern relative to every reference-good run,
-    # and a reference-adherence regression appeared the same day it shipped.
-    # Continuation is carried in latent space (never as a conditioning image),
-    # so lazy builds stay semantically correct either way.
-    import os
+    # cycle between shots.  LK_PREBUILD=1 keeps builds interleaved with
+    # sampling (the loop builds each shot in its own iteration) and only
+    # defers the CLIP release to the end of the range — one text-encoder
+    # load per run instead of one per shot.  It changed the encoder-call
+    # pattern relative to every reference-good run when it shipped, and a
+    # reference-adherence regression appeared the same day, so the default
+    # stays lazy.  Continuation is carried in latent space (never as a
+    # conditioning image), so lazy builds stay semantically correct either way.
     prebuild = os.environ.get("LK_PREBUILD") == "1"
     if sharpness_anchor and prebuild:
         # The anchor needs each shot built AFTER the previous one sampled
@@ -1084,8 +1085,6 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
         # load-count optimization.
         prebuild = False
         logging.info("[LKH3] 锐度锚已启用：切回逐镜懒构建（预构建与锚不兼容）")
-    bundles = {}
-    first_positive = None
     # Frontend/back-end desync tripwire: a widget can RENDER one value while
     # the serialized slot still holds another (the 1.57.x widget-store rebuild
     # resets advanced widgets to schema defaults without writing the value
@@ -1192,6 +1191,7 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                     "[LKH3] 缓存：载入镜头%d 尾部作为起跑续接（接缝与整片一致）", start
                 )
 
+    ledger = VramLedger("一跑")
     for index in range(start, end + 1):
         segment = plan["segments"][index]
         # Absolute per-shot offset (seed + global shot index): a subset run of
@@ -1236,8 +1236,10 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                     ),
                 )
 
-        bundle = bundles.get(index)
-        if bundle is None and (samples is None or index == start):
+        bundle = None
+        # force-build 特例（index == start）已移除：缓存命中的首镜不再强制
+        # 构建条件化——TE 只在首个 miss 时懒加载（纯重跑队列零 TE）。
+        if samples is None:
             if preview.get("index") == index and preview.get("bundle") is not None:
                 bundle = preview["bundle"]
             elif index == start and prebuilt_bundle is not None:
@@ -1254,13 +1256,13 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                 # so the temporal attention matches sharpness against the real
                 # previous-frame statistics instead of drifting soft hop over
                 # hop.  The 9-image H3 cap is enforced inside the builder.
+                ledger.begin(f"条件化(镜头{index + 1})")
                 bundle = build_segment_bundle(
                     plan, index, first_frame_override=None, clip=clip,
                     connected=conn,
                     extra_ref_images=[anchor_tail_image] if sharpness_anchor and anchor_tail_image is not None else None,
                 )
-                if prebuild:
-                    bundles[index] = bundle
+                ledger.end()
         if index == start and bundle is not None:
             # The conditioning output for downstream sampler chains: the first
             # executed shot's positive bundle (prompt + reference encoding).
@@ -1296,6 +1298,11 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                     previous_samples, bundle["av_latent"], context_noise=float(context_noise)
                 )
                 carried = carry_t > 0
+            _seg_v = nested_av_parts(bundle["av_latent"])[0]
+            ledger.begin(
+                f"一采(镜头{index + 1})",
+                tokens=int(_seg_v.shape[2]) * int(_seg_v.shape[3]) * int(_seg_v.shape[4]),
+            )
             samples = _sample_bundle(
                 seg_model, bundle,
                 steps=int(steps), shift_video=float(shift_video), shift_audio=float(shift_audio),
@@ -1304,6 +1311,8 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                 external_noise=external_noise, external_sigmas=external_sigmas,
                 external_sampler=external_sampler, schedule_tag=f"(一采镜头{index + 1})",
             )
+            ledger.end()
+            del _seg_v
             if cache_on:
                 sv, sa = samples["samples"].unbind()
                 if bundle_mod.save_segment(bundle_dir, bundle_mod.PASS_FIRST, index, sv, sa,
@@ -1400,6 +1409,8 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
 
     if not collected:
         raise RuntimeError("Long video sampler produced no segments.")
+    ledger.end()  # 收尾未成对的尾段（如采样后的收尾路径）
+    ledger.log_summary()
     av_latent_out = _assemble_whole_av_latent(collected, audio_mode, latent_continue, start, end, plan=plan)
     return av_latent_out, first_positive
 
@@ -1612,14 +1623,9 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
             plan["audio_vae"] = audio_vae
         start = int(plan["range"]["start"]) - 1
         end = int(plan["range"]["end"]) - 1
-        # Pre-build the first executed shot's conditioning once: the loop
-        # reuses it (no double work) and it doubles as the conditioning output
-        # for a downstream second-pass BasicGuider.
-        clip = plan.get("clip") or _load_clip(plan)
-        first_bundle = build_segment_bundle(
-            plan, start, first_frame_override=None, clip=clip,
-            connected=(plan.get("connected_by_segment") or {}).get(start + 1),
-        )
+        # 首镜条件化不再在此预构建：TE（25.3GB，纯重跑队列完全用不到）的加载
+        # 推迟到采样循环内首个缓存 miss 时懒加载——纯重跑/全命中队列完全不碰
+        # TE。首镜命中时循环也不再强制构建（force-build 分支已放开）。
         guider = _SegmentedAVGuider(
             model, plan,
             steps=steps, shift_video=shift_video, shift_audio=shift_audio,
@@ -1627,7 +1633,7 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
             seed_policy=seed_policy, context_noise=context_noise,
             release_clip=release_clip, free_between_segments=free_between_segments,
             video_vae=video_vae, audio_vae=audio_vae,
-            prebuilt=(first_bundle, clip),
+            prebuilt=None,
             sharpness_anchor=sharpness_anchor, model_tag=model_tag,
         )
         # The sampler contract is built HERE from the same steps/shifts recipe
@@ -1880,7 +1886,6 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
     # the historical CLIP unload/reload cycle between windows.  The template's
     # zero latent is dead weight (every window replaces its samples with the
     # upscaled slice), so drop it right after each build.
-    first_positive = None
 
     # 二跑分段缓存（项目束，同一跑 的开关；键额外含一跑本段切片 hash）。
     bundle_dir = plan.get("bundle_dir")
@@ -1890,6 +1895,7 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
     if cache_on:
         cache_manifest = bundle_mod.load_manifest(bundle_dir) or {}
         second_entries = cache_manifest.get(bundle_mod.PASS_SECOND) or {}
+    ledger = VramLedger("精修")
 
     _t_film = time.perf_counter()
 
@@ -1947,10 +1953,12 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
                             logging.info("[LKH3] 二跑缓存命中：镜头%d（键 %s…，预构建前判定）", index + 1, key_a[:8])
                         continue
             tb = time.perf_counter()
+            ledger.begin(f"条件化(镜头{index + 1})")
             bundle = build_segment_bundle(
                 plan, index, first_frame_override=None, clip=clip_obj,
                 connected=(plan.get("connected_by_segment") or {}).get(index + 1),
             )
+            ledger.end()
             bundle["av_latent"].pop("samples", None)
             prebuilt[index] = bundle
             cond_times[index] = time.perf_counter() - tb
@@ -2208,6 +2216,11 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
                     [g_audio[..., a0 - carry_a:a0], noise_audio], dim=-1
                 )
         window_noise = comfy.nested_tensor.NestedTensor((noise_video, noise_audio))
+        _wv = nested_av_parts(bundle["av_latent"])[0]
+        ledger.begin(
+            f"精修(窗口{index + 1})",
+            tokens=int(_wv.shape[2]) * int(_wv.shape[3]) * int(_wv.shape[4]),
+        )
         samples = _sample_bundle(
             seg_model, bundle,
             steps=int(base_steps), shift_video=float(shift_video), shift_audio=float(shift_audio),
@@ -2217,6 +2230,8 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
             external_sampler=external_sampler, external_noise_tensor=window_noise,
             schedule_tag=f"(二跑窗口{index + 1})",
         )
+        ledger.end()
+        del _wv
         out_video, out_audio = nested_av_parts(samples)
         if logging.getLogger().isEnabledFor(logging.INFO):
             _now = time.perf_counter()
@@ -2327,6 +2342,7 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
             "segments": out_entries,
         },
     }
+    ledger.log_summary()
     return out, first_positive
 
 

@@ -15,11 +15,14 @@ Node roster:
 * LKH3RefineSegments — second pass: refines the upscaled whole-film latent
   one shot at a time (per-shot HD conditioning, internal refine schedule split
   base/coarse, first-pass audio kept verbatim).
-* LKH3AVUpscale — per-shot spatial upscale of the packed AV latent.
 * LKH3AVLearnedUpscale — checkpoint-driven dense latent resizer; the 3D
   forward runs per shot (temporal chunking with context heads), so the VRAM
   peak stays O(one shot) no matter how many shots the film has.
 * LKH3AVDecode — decodes the packed AV latent back to frames + audio.
+* LKH3AVDiskDecode — decodes the packed AV latent straight to disk through
+  the VAE's own temporal chunk protocol (RAM bounded to one decoded chunk,
+  per-segment H.264 encodes pipelined beside the GPU), then a concat
+  stream-copy merge into one MP4 — the long-film decode path.
 
 The plan socket type is LANXI_H3_SEGMENTS on purpose: plans stay
 interchangeable with the predecessor pack's long-video samplers.
@@ -33,20 +36,19 @@ WEB_DIRECTORY = "./web"
 
 from .gh import nodes as _gh_nodes
 from .gh import long_video as _gh_long_video
-from .gh import latent_upscale as _gh_latent_upscale
 from .gh import learned_upscale as _gh_learned_upscale
 from .gh import sampling as _gh_sampling
 from .gh import audio_ops as _gh_audio_ops
 from .gh import prompt_optimizer as _gh_prompt_optimizer  # noqa: F401  (registers prompt-optimizer routes)
 
-__version__ = "2.0.0"
+__version__ = "2.0.1"
 
 NODE_CLASS_MAPPINGS = {
     "LKH3Shot": _gh_nodes.MiniMaxH3ShotGH,
     "LKH3ShotGroup": _gh_nodes.MiniMaxH3ShotGroupGH,
-    "LKH3AVUpscale": _gh_latent_upscale.MiniMaxH3AVUpscaleGH,
     "LKH3AVLearnedUpscale": _gh_learned_upscale.MiniMaxH3AVLearnedUpscaleGH,
     "LKH3AVDecode": _gh_audio_ops.MiniMaxH3AVDecodeGH,
+    "LKH3AVDiskDecode": _gh_audio_ops.MiniMaxH3AVDiskDecodeGH,
     "LKH3SegmentGuider": _gh_long_video.MiniMaxH3SegmentGuiderGH,
     "LKH3RefineSegments": _gh_long_video.MiniMaxH3RefineSegmentsGH,
     "LKH3Composer": _gh_nodes.MiniMaxH3ComposerGH,
@@ -55,9 +57,9 @@ NODE_CLASS_MAPPINGS = {
 NODE_DISPLAY_NAME_MAPPINGS = {
     "LKH3Shot": "MiniMaxH3分镜（LK）",
     "LKH3ShotGroup": "MiniMaxH3 分镜组（LK）",
-    "LKH3AVUpscale": "MiniMax-H3 AV潜空间放大（LK）",
     "LKH3AVLearnedUpscale": "MiniMax-H3 AV学习型放大（LK）",
     "LKH3AVDecode": "MiniMax-H3 AV解码（LK）",
+    "LKH3AVDiskDecode": "MiniMax-H3 AV落盘解码（LK）",
     "LKH3SegmentGuider": "MiniMax-H3 分段引导（LK）",
     "LKH3RefineSegments": "MiniMax-H3 二跑分段精修（LK）",
     "LKH3Composer": "MiniMaxH3 长视频编排（LK）",
@@ -92,7 +94,7 @@ _register_loras_route()
 logging.basicConfig(level=logging.INFO)
 logging.info(
     "[LKH3] LK 包 v%s 已加载: %d 个节点（Composer/Shot/ShotGroup/SegmentGuider/RefineSegments/"
-    "AVUpscale/AVLearnedUpscale/AVDecode）",
+    "AVLearnedUpscale/AVDecode/AVDiskDecode）",
     __version__, len(NODE_CLASS_MAPPINGS),
 )
 

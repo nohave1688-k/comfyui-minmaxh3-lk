@@ -1,39 +1,4 @@
 {
-  "LKH3AVUpscale": {
-    "display_name": "MiniMax-H3 AV潜空间放大（LK）",
-    "description": "对打包 AV 潜空间的视频部分做空间插值，音频与布局元数据原样透传。链路：长视频采样 av_latent → 本节点 → 长视频采样 refine_latent。",
-    "inputs": {
-      "av_latent": {
-        "name": "AV 潜空间",
-        "tooltip": "长视频采样节点 av_latent 输出的打包 AV 潜空间。"
-      },
-      "upscale_method": {
-        "name": "插值方法",
-        "options": {
-          "nearest-exact": "最近邻",
-          "bilinear": "双线性",
-          "area": "区域平均",
-          "bicubic": "双三次",
-          "lanczos": "Lanczos"
-        },
-        "tooltip": "应用于视频潜空间（及其 mask）的插值方式。"
-      },
-      "scale_by": {
-        "name": "放大倍数",
-        "tooltip": "空间放大倍数。默认 2.0 把 0.5MP 基础画布带到 H3 训练上限（约 1920×1088）。二跑每段算力约为倍数的平方。"
-      },
-      "upscale_in_segments": {
-        "name": "逐镜分段放大",
-        "tooltip": "一次只在显存里放一个镜头的时间片，长视频显存峰值不随镜头数上涨。时间片互不重叠、空间插值逐帧独立，拼回的结果与整条张量放大完全一致。"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "AV 潜空间",
-        "tooltip": "放大后的打包 AV 潜空间 — 接下游高清采样链（双钟采样 + BasicGuider + SamplerCustomAdvanced）。"
-      }
-    }
-  },
   "LKH3AVLearnedUpscale": {
     "display_name": "MiniMax-H3 AV学习型放大（LK）",
     "description": "用 H3 放大检查点做 T8 dense 前向（相位校正栅格，连续倍率可用），目标 = 一跑 latent × scale_by（取偶 → 画布自动 /32）。前向默认按分镜边界分批，显存峰值 O(单镜)，长片不再随分镜数上涨。",
@@ -98,7 +63,7 @@
     }
   },
   "LKH3Shot": {
-    "display_name": "MiniMaxH3分镜（LK)",
+    "display_name": "MiniMaxH3分镜（LK）",
     "description": "长视频的单个分镜：时长、提示词、首尾帧与参考素材连线插座；输出接 MiniMaxH3分镜合成 节点。",
     "inputs": {
       "duration": {
@@ -416,28 +381,48 @@
     },
     "outputs": {
       "0": {
-        "name": "segments",
-        "tooltip": "Long-video segment plan; connect to the samplers / 分段引导 / 二跑分段精修."
+        "name": "分段计划",
+        "tooltip": "分段计划 — 接 分段引导/二跑分段精修/学习型放大 的 segments 输入。"
       },
       "1": {
         "name": "空白AV模板",
         "tooltip": "整段空白 AV 模板（含 lk_layout）— 接 双钟采样/T8契约 的 av_latent 和 SamplerCustomAdvanced 的 latent_image。"
       },
       "2": {
-        "name": "CLIP",
-        "tooltip": "裸 CLIP 输出 — 给本包之外的节点（如 T8/lanxi 的采样、解码节点）单独拉线用。"
-      },
-      "3": {
-        "name": "视频 VAE",
-        "tooltip": "裸视频 VAE 输出 — 给本包之外的节点单独拉线用。"
-      },
-      "4": {
-        "name": "音频 VAE",
-        "tooltip": "裸音频 VAE 输出 — 给本包之外的节点单独拉线用。"
-      },
-      "5": {
         "name": "解码设置",
-        "tooltip": "CLIP + 视频 VAE + 音频 VAE 捆绑 — 一根线接本包 分段引导/二跑分段精修/AV 解码 的 解码设置 输入。"
+        "tooltip": "CLIP + 视频 VAE + 音频 VAE 捆绑 — 一根线接本包 分段引导/二跑分段精修/学习型放大/AV 解码 的 解码设置 输入。"
+      }
+    }
+  },
+  "LKH3AVDiskDecode": {
+    "display_name": "MiniMax-H3 AV落盘解码（LK）",
+    "description": "把打包 AV 潜空间按模型自身时间分块协议逐块解码并直写磁盘：内存以单个解码块为界（长片不撞内存墙），分段 H.264 编码与 GPU 解码流水线并行，最终 stream-copy 拼接整片 MP4。（v2.0.1 加固：音频分块限峰 + 内容缓存 + 显存台账）",
+    "inputs": {
+      "av_latent": {
+        "name": "AV 潜空间",
+        "tooltip": "长视频分段采样（或二跑精修）输出的打包 AV 潜空间，需携带 lk_layout。"
+      },
+      "runtime": {
+        "name": "解码设置",
+        "tooltip": "CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线。"
+      },
+      "filename_prefix": {
+        "name": "文件名前缀",
+        "tooltip": "输出文件名前缀，可含子目录（如 LK_H3/MiniMaxH3），遵循 ComfyUI 计数命名。"
+      },
+      "crf": {
+        "name": "CRF 质量",
+        "tooltip": "H.264 质量（越低画质越好、文件越大），0 为无损。"
+      },
+      "keep_segments": {
+        "name": "保留分段",
+        "tooltip": "保留逐段编码的临时 mp4 与 concat 列表（排查接缝问题时打开）。"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "视频",
+        "tooltip": "落盘完成的整片 MP4。文件已写入输出目录且节点自带预览；此输出口只给需要视频对象的下游（再接 保存视频 会二次转码，没必要）。"
       }
     }
   }

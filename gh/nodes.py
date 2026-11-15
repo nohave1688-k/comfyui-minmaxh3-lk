@@ -519,30 +519,18 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
             inputs=schema_inputs,
             outputs=[
                 io.Custom(SEGMENT_TYPE).Output(
-                    display_name="segments",
-                    tooltip="Long-video segment plan; connect to the samplers / 分段引导 / 二跑分段精修.",
+                    display_name="分段计划",
+                    tooltip="分段计划 — 接 分段引导/二跑分段精修/学习型放大 的 segments 输入。",
                 ),
                 io.Latent.Output(
                     "av_template", display_name="空白AV模板",
                     tooltip="整段空白 AV 模板（含 lk_layout）— 接 双钟采样/T8契约 的 av_latent 和 SamplerCustomAdvanced 的 latent_image。",
                 ),
-                io.Custom("CLIP").Output(
-                    "clip", display_name="CLIP",
-                    tooltip="裸 CLIP 输出 — 给本包之外的节点（如 T8/lanxi 的采样、解码节点）单独拉线用。",
-                ),
-                io.Vae.Output(
-                    "video_vae", display_name="视频 VAE",
-                    tooltip="裸视频 VAE 输出 — 给本包之外的节点单独拉线用。",
-                ),
-                io.Vae.Output(
-                    "audio_vae", display_name="音频 VAE",
-                    tooltip="裸音频 VAE 输出 — 给本包之外的节点单独拉线用。",
-                ),
                 # Appended LAST so pre-bundle canvases keep every bare wire on
                 # its original slot - the bundle is purely additive.
                 io.Custom(RUNTIME_TYPE).Output(
                     "runtime", display_name="解码设置",
-                    tooltip="CLIP + 视频 VAE + 音频 VAE 捆绑 — 一根线接本包 分段引导/二跑分段精修/AV 解码 的 解码设置 输入。",
+                    tooltip="CLIP + 视频 VAE + 音频 VAE 捆绑 — 一根线接本包 分段引导/二跑分段精修/学习型放大/AV 解码 的 解码设置 输入。",
                 ),
             ],
         )
@@ -613,14 +601,14 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
         start = int(plan["range"]["start"]) - 1
         end = int(plan["range"]["end"]) - 1
         template = build_empty_plan_latent(plan, start, end)
+        # 分镜计划携带逐镜窗口布局——学习型放大的分镜对齐前向与逐镜缓存
+        # 从这根线上读取（与 SCA 的 av_latent 输出互为备份：SCA 只传 samples
+        # 张量，布局元数据会丢）。
+        plan["lk_layout"] = template.get("lk_layout")
         runtime = {"clip": clip, "video_vae": video_vae, "audio_vae": audio_vae}
-        # The bundle feeds THIS pack's nodes (one wire per consumer); the bare
-        # clip/VAE outputs stay so third-party nodes (T8/lanxi samplers,
-        # decoders, generic VAE consumers) keep working unchanged.  Order MUST
-        # mirror the outputs list: segments, template, CLIP, video VAE,
-        # audio VAE, runtime - a stray wire got the CLIP object as its "VAE"
-        # when this tuple lagged the definition reorder.
-        return io.NodeOutput(plan, template, clip, video_vae, audio_vae, runtime)
+        # The bundle feeds THIS pack's nodes (one wire per consumer).  Order
+        # MUST mirror the outputs list: segments, template, runtime.
+        return io.NodeOutput(plan, template, runtime)
 
 class MiniMaxH3ShotGH(io.ComfyNode):
     """One shot of the long video: duration, prompt, reference media and

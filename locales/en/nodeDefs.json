@@ -1,39 +1,4 @@
 {
-  "LKH3AVUpscale": {
-    "display_name": "MiniMax-H3 AV latent upscale (LK)",
-    "description": "Spatially upscales the video part of the packed AV latent for the HD second pass; audio and layout metadata pass through unchanged. Chain: long video sampler av_latent -> this node -> long video sampler refine_latent.",
-    "inputs": {
-      "av_latent": {
-        "name": "av_latent",
-        "tooltip": "Packed AV latent from the long video sampler's av_latent output."
-      },
-      "upscale_method": {
-        "name": "upscale method",
-        "options": {
-          "nearest-exact": "nearest-exact",
-          "bilinear": "bilinear",
-          "area": "area",
-          "bicubic": "bicubic",
-          "lanczos": "lanczos"
-        },
-        "tooltip": "Interpolation applied to the video latent (and its mask)."
-      },
-      "scale_by": {
-        "name": "scale by",
-        "tooltip": "Spatial scale factor. The default 2.0 takes the 0.5MP base canvas to the H3 trained maximum (~1920x1088). The second pass costs roughly scale^2 more compute per token than the first pass."
-      },
-      "upscale_in_segments": {
-        "name": "Upscale in segments",
-        "tooltip": "Upscale one layout segment (per shot) at a time to bound the VRAM peak on long videos. Chunks are temporal, non-overlapping and the interpolation is frame-local, so the assembled result is identical to a whole-tensor upscale."
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "av_latent",
-        "tooltip": "Upscaled packed AV latent; feed the downstream HD sampler chain (双钟采样 + BasicGuider + SamplerCustomAdvanced)."
-      }
-    }
-  },
   "LKH3AVLearnedUpscale": {
     "display_name": "MiniMax-H3 AV learned upscale (LK)",
     "description": "Runs the H3 upscaling checkpoint through the T8 dense path (phase-corrected grid transport, continuous scales work); target = first-pass latent x scale_by (even-snap -> /32-aligned canvas). The forward is chunked along lk_layout shot boundaries by default, so the VRAM peak stays O(one shot) no matter how many shots the film has.",
@@ -418,20 +383,40 @@
         "tooltip": "整段空白 AV 模板（含 lk_layout）— 接 双钟采样/T8契约 的 av_latent 和 SamplerCustomAdvanced 的 latent_image。"
       },
       "2": {
-        "name": "CLIP",
-        "tooltip": "裸 CLIP 输出 — 给本包之外的节点（如 T8/lanxi 的采样、解码节点）单独拉线用。"
-      },
-      "3": {
-        "name": "视频 VAE",
-        "tooltip": "裸视频 VAE 输出 — 给本包之外的节点单独拉线用。"
-      },
-      "4": {
-        "name": "音频 VAE",
-        "tooltip": "裸音频 VAE 输出 — 给本包之外的节点单独拉线用。"
-      },
-      "5": {
         "name": "解码设置",
-        "tooltip": "CLIP + 视频 VAE + 音频 VAE 捆绑 — 一根线接本包 分段引导/二跑分段精修/AV 解码 的 解码设置 输入。"
+        "tooltip": "CLIP + video VAE + audio VAE bundle — one wire to the 解码设置 input of 分段引导/二跑分段精修/学习型放大/AV 解码."
+      }
+    }
+  },
+  "LKH3AVDiskDecode": {
+    "display_name": "MiniMax-H3 AV Disk Decode (LK)",
+    "description": "Decodes the packed AV latent chunk-by-chunk through the model's own temporal chunk protocol straight to disk: memory bounded to one decoded chunk (no film-length ceiling), per-segment H.264 encodes pipelined beside the GPU, assembled into one MP4 via stream-copy concat. (v2.0.1 hardening: audio chunking + content cache + VRAM ledger.)",
+    "inputs": {
+      "av_latent": {
+        "name": "AV Latent",
+        "tooltip": "Packed AV latent from segmented sampling (or the refine pass); must carry lk_layout."
+      },
+      "runtime": {
+        "name": "Decode Settings",
+        "tooltip": "CLIP + video/audio VAE bundle — connect from the composer's 解码设置 output."
+      },
+      "filename_prefix": {
+        "name": "Filename Prefix",
+        "tooltip": "Output filename prefix, may include a subfolder (e.g. LK_H3/MiniMaxH3); follows ComfyUI counter naming."
+      },
+      "crf": {
+        "name": "CRF Quality",
+        "tooltip": "H.264 quality (lower = better quality, larger file); 0 = lossless."
+      },
+      "keep_segments": {
+        "name": "Keep Segments",
+        "tooltip": "Keep the per-segment mp4 files and the concat list (for debugging chunk joins)."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Video",
+        "tooltip": "The finished MP4. Written to the output directory with a preview; only feed this to downstream nodes that need a video object (saving it again would re-encode)."
       }
     }
   }

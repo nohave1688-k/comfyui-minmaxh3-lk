@@ -11,6 +11,68 @@ import comfy.nested_tensor
 import comfy.utils
 
 
+class VramLedger:
+    """逐阶段显存台账 —— 用户的"硬件上限测量仪"。
+
+    每个阶段 begin/end 记录（基线已分配，阶段峰值，当前保留）与该阶段的
+    token 数；summary() 输出"每千 token 峰值成本"。激活 ∝ token，成本近
+    似线性——用户拿一次运行的台账即可外推任意 画布×时长 工作点的显存需求，
+    自己测算硬件上限，不必靠撞 OOM 探边界。
+
+    device 显式传入（如 vae.device）；缺省 = 当前 CUDA 设备。
+    注意：reset_peak_memory_stats 是全局副作用——comfy 的 model_management
+    不读 peak 统计（现状安全），但别在别处新增对它的依赖。
+    """
+
+    def __init__(self, title: str, device=None):
+        self.title = title
+        self.device = device  # None = 当前设备
+        self.rows: list[tuple[str, int | None, float, float, float]] = []
+        self._label: str | None = None
+        self._tokens: int | None = None
+        self._base = 0.0
+
+    @staticmethod
+    def available() -> bool:
+        return torch.cuda.is_available()
+
+    def begin(self, label: str, tokens: int | None = None) -> None:
+        if not self.available():
+            return
+        self.end()  # 未成对的上一段就地收尾
+        self._label = label
+        self._tokens = tokens
+        self._base = torch.cuda.memory_allocated(self.device) / (1 << 30)
+        torch.cuda.reset_peak_memory_stats(self.device)
+
+    def end(self) -> None:
+        if not (self.available() and self._label):
+            self._label = None
+            return
+        peak = torch.cuda.max_memory_allocated(self.device) / (1 << 30)
+        reserved = torch.cuda.memory_reserved(self.device) / (1 << 30)
+        self.rows.append((self._label, self._tokens, self._base, peak, reserved))
+        self._label = None
+
+    def summary_lines(self) -> list[str]:
+        lines = [f"[LKH3] 显存台账({self.title}) —— 峰值/基线/保留 (GiB)，激活∝token 可线性外推:"]
+        for label, tokens, base, peak, reserved in self.rows:
+            tail = ""
+            if tokens:
+                per_k = peak * 1024 / max(1, tokens)
+                tail = f" | {tokens / 1000:.1f}k token ≈ {per_k:.0f} MiB/千token"
+            lines.append(
+                f"[LKH3]   {label}: 峰值 {peak:.2f} / 基线 {base:.2f} / 保留 {reserved:.2f}{tail}"
+            )
+        return lines
+
+    def log_summary(self) -> None:
+        import logging
+
+        for line in self.summary_lines():
+            logging.info("%s", line)
+
+
 CANVAS_MULTIPLE = 32
 BASE_SHORT_EDGE = 768
 MAX_PIXELS = 1920 * 1088

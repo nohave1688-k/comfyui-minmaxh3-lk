@@ -1,13 +1,17 @@
 # ComfyUI MiniMax H3 LK (Long Video)
 
-> 🎉 **v2.0.0 大版本更新** —— 节点收敛为 8 个，长视频全链路（编排 → 分镜 → 一跑 →
-> 放大 → 二跑 → 解码）在 v14 标准工作流下全链路验证通过。详见[更新日志](#更新日志--changelog)。
+> 🎉 **v2.0.0 大版本更新 → v2.0.1 增强** —— 长视频全链路（编排 → 分镜 → 一跑 →
+> 放大 → 二跑 → 解码）在标准工作流下全链路验证通过；放大路径唯一化为学习型
+> 放大，流式落盘解码（无限长成片）回归。详见[更新日志](#更新日志--changelog)。
 
 > MiniMax H3 分段多镜头音视频生成插件 —— 基于 T8 与 lanxi 两位大佬的开源成果重建、
 > 优化并整合的长视频一体化包。
 >
 > T8 式两跑高清化：分段引导一采（T8 原语分解）→ 潜空间放大 → 二跑分段精修，
 > 全程打包 AV 潜空间（视频+音频联合生成、联合解码）。
+>
+> 📂 示范工作流：[examples/v14_standard.json](examples/v14_standard.json)——加载后
+> 即可跑通全链路（编排 → 分镜 → 一采 → 放大 → 精修 → 解码出片）。
 
 ## 🙏 致谢 / Credits
 
@@ -23,7 +27,7 @@
 **English intro:** Segmented multi-shot **audio+video** generation for the MiniMax H3
 hybrid Ref2VA model. One-stop film composer (whole-film prompt + per-shot LoRA
 panels) → segmented first pass → packed AV-latent upscale → per-shot second-pass
-refine → joint audio-video decode. 8 nodes. Built on the foundations of
+refine → joint audio-video decode. 8 nodes (incl. streaming disk decode for unlimited-length films). Built on the foundations of
 [T8's comfyui-minimax-h3-audio-T8](https://github.com/T8mars/comfyui-minimax-h3-audio-T8)
 and [lanxi's ComfyUI-MiniMaxH3-lanxi](https://github.com/Yuishi1/ComfyUI-MiniMaxH3-lanxi) —
 huge thanks to both. Full docs below are in Chinese.
@@ -37,9 +41,9 @@ huge thanks to both. Full docs below are in Chinese.
 | `LKH3ShotGroup` | MiniMaxH3 分镜组（LK） | 一组 ≤3 镜：分镜1（主）全套参考 socket，分镜2/3 面板编辑 + 默认继承主分镜参考；组链首尾相接解除 8 镜上限 |
 | `LKH3SegmentGuider` | MiniMax-H3 分段引导（LK） | 一跑 GUIDER：持有分段循环（逐镜条件化 + LoRA + latent 续接），自带 SAMPLER/SIGMAS |
 | `LKH3RefineSegments` | MiniMax-H3 二跑分段精修（LK） | 二跑：放大后的整条潜空间逐镜精修（HD 条件化重编码、精修调度、一跑音频原样保留） |
-| `LKH3AVUpscale` | MiniMax-H3 AV潜空间放大（LK） | 打包 AV 潜空间的空间放大（只插值视频部分） |
 | `LKH3AVLearnedUpscale` | MiniMax-H3 AV学习型放大（LK） | 用 H3 放大检查点做 T8 dense 前向（相位校正栅格，连续倍率可用）；前向默认按分镜边界分批，显存峰值 O(单镜)，长片不随分镜数上涨（`前向分批=整片一次` 可回旧行为） |
 | `LKH3AVDecode` | MiniMax-H3 AV解码（LK） | 打包 AV 潜空间 → 帧 + 音频（按消费点解码） |
+| `LKH3AVDiskDecode` | MiniMax-H3 AV落盘解码（LK） | 流式落盘解码直写 MP4：视频按块解码（RAM 有界），音频波形驻留内存（约 15MB/分钟，2 小时片 ≈ 1.8GB） |
 
 分类统一在 `LK/MiniMax H3 Integration`；分段计划插座类型为 `LANXI_H3_SEGMENTS`
 （刻意沿用旧名：计划结构与 lanxi 前身包的长视频采样器互通）。
@@ -68,23 +72,23 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   逐镜条件化 + 逐镜 LoRA + 潜空间续接（上一镜尾部 7 latent token / 22 帧）。
   SAMPLER/SIGMAS 由本节点从同一份 steps/shifts 配方生成（单一事实来源，无独立契约节点）。
   每镜采样器按该镜自己的音频长度重建（整片契约采样器会错切分段张量，见节点描述）。
+- **示范工作流**：[`examples/v14_standard.json`](examples/v14_standard.json)——加载后
+  即可跑通全链路（编排 → 分镜 → 一采 → 放大 → 精修 → 解码出片）。
 
 ## 高清化工作流（二跑）
 
 ```
-一跑 LATENT ─▶ LKH3AVUpscale / LKH3AVLearnedUpscale（→ ~1080p）─▶ LKH3RefineSegments ─▶ LKH3AVDecode ─▶ 高清成片
+一跑 LATENT ─▶ LKH3AVLearnedUpscale（→ ~1080p）─▶ LKH3RefineSegments ─▶ LKH3AVDecode ─▶ 高清成片
                                                                      ▲ segments/CLIP/VAE 从 LKH3Composer 连线
 ```
 
-- **LKH3AVUpscale**：只对视频部分做空间插值（nearest-exact/bilinear/area/bicubic/lanczos，
-  默认 bilinear、2.0× = 0.5MP 基础画布 → H3 训练上限 ~1920×1088）；音频与
-  `lk_layout` 元数据原样透传，mask 视频半边随目标画布重采样。长片（分镜多、
-  放大后显存吃紧）可改用 **LKH3AVLearnedUpscale**：H3 放大检查点的 dense 前向，
-  时间维按分镜分批，显存峰值 O(单镜)；两者的 latent 输出可直接互换接入二跑
-  （学习型放大额外多 width/height/report_json 三个信息输出口；`lk_layout.video_hw`
-  由学习型放大维护，插值节点原样透传）。二跑解码阶段直接接
-  **LKH3AVDecode**（注意：整片解码内存随片长线性增长——0.5MP 基础画布约
-  151MB/秒，放大到 ~1080p 后约 4 倍 ≈ 600MB/秒，长片请留意 RAM 预算）。
+- **LKH3AVLearnedUpscale**（唯一放大节点）：H3 放大检查点的 dense 前向
+  （相位校正栅格，连续倍率可用），时间维按分镜分批，显存峰值 O(单镜)；
+  音频与 `lk_layout` 元数据透传、mask 视频半边随目标画布重采样，额外多
+  width/height/report_json 三个信息输出口。2.0× = 0.5MP 基础画布 →
+  H3 训练上限 ~1920×1088。二跑解码阶段直接接 **LKH3AVDecode**
+  （注意：整片解码内存随片长线性增长——0.5MP 基础画布约 151MB/秒，
+  放大到 ~1080p 后约 4 倍 ≈ 600MB/秒，长片请留意 RAM 预算）。
 - **LKH3RefineSegments**：逐镜切片精修，条件化按**放大后的画布**重建（参考图 HD 重编码，
   等价 T8 的 HIGH-conditioning）。精修调度为**入口 σ 线性降到 0**：`refine_entry_sigma`
   就是精确的入口去噪量（默认 0.30，落在 pika 官方网格低噪区；1.0 = 旧截断调度全量重生成），
@@ -153,9 +157,9 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
 
 | | lanxi（旧） | 本包 |
 |---|---|---|
-| 节点 | 7 个已注册 + 16 个未注册 RefMod | **8 个**（编排/分镜/分镜组/引导/精修/放大×2/解码；RefMod 子系统已移除） |
+| 节点 | 7 个已注册 + 16 个未注册 RefMod | **8 个**（编排/分镜/分镜组/引导/精修/学习型放大/解码×2；RefMod 子系统已移除） |
 | 一跑形态 | 适配器 + 一体化采样器 | T8 原语分解（GUIDER + SamplerCustomAdvanced） |
-| 二跑形态 | 二采分块采样器 + Latent 上采样器 | `LKH3AVUpscale` / `LKH3AVLearnedUpscale` + `LKH3RefineSegments` |
+| 二跑形态 | 二采分块采样器 + Latent 上采样器 | `LKH3AVLearnedUpscale` + `LKH3RefineSegments` |
 | 注册方式 | V1 双轨 + comfy_entrypoint | 纯 `NODE_CLASS_MAPPINGS`（V3 类原生执行） |
 | 节点 ID | `LanxiH3Studio` 等 | `LKH3*`（可共存） |
 | 计划插座 | `LANXI_H3_SEGMENTS` | 同名同构，**计划可互换** |
@@ -191,24 +195,27 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 - 硬依赖（`requirements.txt`，Manager 自动安装）：safetensors / numpy / Pillow /
   sentencepiece / transformers≥4.49 / accelerate / imageio-ffmpeg≥0.6.0（torch 由 ComfyUI 提供）
 - 需要 MiniMax H3（Ref2VA 混合）模型文件放置于 ComfyUI 常规模型目录
-- **学习型放大（可选）**需要 H3 放大检查点
+- **二跑放大必需** H3 放大检查点
   `models/latent_upscale_models/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors`
   （T8 发布的 latent upscale 检查点）——缺失时节点下拉会回落到该默认名并在运行时
-  明确报错；只用 `LKH3AVUpscale` 插值放大则不需要
+  明确报错（v2.0.1 起插值放大节点已移除，这是唯一的二跑放大路径）
 
 ## 升级与工作流兼容性
 
 - 节点定义只来自安装的代码：**git 更新 → 重启 ComfyUI → 浏览器 Ctrl+F5**，三步完成升级，
   所有工作流的节点定义随之刷新；工作流文件只保存连线与控件数值
-- **v2.0.0 移除了 `LKH3AVDiskDecode`**（流式落盘解码，v1.2.0–v1.x 期间短暂存在）：
-  打开含这个节点的旧工作流会提示节点缺失——解码统一改接 `LKH3AVDecode` 即可，
-  连线与参数无需其他改动（长片解码注意整片内存：0.5MP 画布约 151MB/秒，
-  ~1080p 约 4 倍）
+- **v2.0.1 移除了 `LKH3AVUpscale`**（插值放大）：放大路径唯一化为
+  `LKH3AVLearnedUpscale`（学习型，需 `models/latent_upscale_models/` 下的 H3 放大
+  检查点）。打开含插值节点的旧工作流会提示节点缺失——把放大节点的连线原样
+  改接学习型放大即可（latent 输出契约相同，scale_by 对应填入）
+- **`LKH3AVDiskDecode`（流式落盘解码）在 v2.0.0 曾被移除、v2.0.1 恢复并大幅加固**
+  （模型时间分块协议流式解码 + 音频分块/缓存 + 显存台账）：含该节点的旧工作流
+  可直接使用；长片/无限长成片推荐这条路径，短片用 `LKH3AVDecode`
 - v1.3.0 移除了 `LKH3ReferenceFocus`：打开含这个节点的旧工作流会提示节点缺失——
   参考照片直接接入分镜的参考插座即可
 - v1.2.0 起二跑精修的 `放大模型`/`放大倍率`（内部学习型放大）已移除——放大统一走
-  外接放大节点（`LKH3AVUpscale` 插值；v1.3.0 起另有 `LKH3AVLearnedUpscale`
-  检查点 dense 前向可选）。
+  外接放大节点（当时的 `LKH3AVUpscale` 插值——v2.0.1 起已移除，
+  现统一走 `LKH3AVLearnedUpscale` 检查点 dense 前向）。
   **打开旧工作流若见 `续接头重加噪 = NaN` 或 `精修去噪强度 = 1.00`，
   说明该画布是旧槽位时代的存档**：重新从放大节点连线、或对照 V14 模板核对精修控件值
   （`context_noise 0.15` / `refine_entry_sigma 0.30`）。包内已有 NaN 防御——错位值会回退
@@ -216,6 +223,18 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 - 控件纪律：**widget 只增不删不换序**；弃用的控件保留为 no-op 默认值
 
 ## 更新日志 / Changelog
+
+**v2.0.1**
+
+- **恢复 `LKH3AVDiskDecode`（流式落盘解码，三审加固版）**：按模型自身时间
+  分块协议逐块流式解码（RAM 以单个解码块为界，成片时长不再受内存限制），
+  分段 H.264 编码与 GPU 解码流水线并行，stream-copy 拼接整片 MP4；
+  音频解码同样分块限峰 + 内容缓存（两跑拓扑下不重复解码），并新增
+  **显存台账**（逐阶段峰值/token 成本，用户可据此测算自己硬件的工作点上限）
+- **移除 `LKH3AVUpscale`（插值放大），放大路径唯一化为学习型放大**：
+  两套放大并存只增加理解成本；插值是学习型的严格子集场景（无检查点依赖），
+  而学习型检查点本就是包的推荐路径。`upscale_in_segments` 行为由学习型放大
+  的"前向分批=按分镜"原生覆盖
 
 **v2.0.0（大版本更新）**
 
@@ -249,7 +268,7 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 
 - 新增 `LKH3AVDiskDecode`：逐段解码 + ffmpeg 增量编码，长片不再撞整片解码的内存墙
   （v2.0.0 起移除，解码统一走 `LKH3AVDecode`）
-- 二跑精修移除内部学习型放大——放大统一走 `LKH3AVUpscale` 外接节点
+- 二跑精修移除内部学习型放大——放大统一走 `LKH3AVUpscale` 外接节点（该插值节点 v2.0.1 起已移除，现走 `LKH3AVLearnedUpscale`）
 - `release_clip` 默认改为 **false**：int8 量化 32B 文本编码器卸载后热重载会退化参考嵌入
   （首轮正常、后续排队参考丢失，实测复现）
 - 一采/二跑改为**逐镜懒构建**（条件化构建节奏回到参考无退化的历史行为）
@@ -265,10 +284,11 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 ## 结构
 
 ```
-gh/            引擎（编排/分镜、条件化、双时钟采样、预构建循环、精修、AV解码、提示词优化、项目束、学习型放大）
+gh/            引擎（编排/分镜、条件化、双时钟采样、预构建循环、精修、AV解码/落盘解码、提示词优化、项目束、学习型放大）
 web/js/        统一前端面板（分镜组 LoRA 行、参考媒体、提示词优化器）
 locales/       中英文翻译（nodeDefs.json 按节点/输入名组织）
-tests/         测试（学习型放大等）
+tests/         测试（落盘解码流式等价、学习型放大、条件化哨兵结构钉）
+examples/      示范工作流（v14 标准全链路）
 ```
 
 ## API 路由

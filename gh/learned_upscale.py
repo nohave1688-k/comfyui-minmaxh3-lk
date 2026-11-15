@@ -354,12 +354,21 @@ def learned_upscale_h3_av_latent(
     release_policy: str,
     chunk_mode: str = "segments",
     chunk_window: int = DEFAULT_CHUNK_WINDOW,
+    segments_plan=None,
 ):
     video, audio = nested_av_parts(av_latent)
+    # 分镜计划（segments wire）优先：携带 lk_layout（分镜对齐窗口）与
+    # bundle_dir/cache_enabled（逐镜放大缓存）。SCA 的 samples-only 输出会
+    # 剥掉元数据——从这根线上取回。
+    seg_plan = segments_plan if isinstance(segments_plan, dict) and segments_plan.get("segments") else None
+    bundle_dir = (seg_plan or {}).get("bundle_dir")
+    cache_on = bool((seg_plan or {}).get("cache_enabled")) and bool(bundle_dir)
     # lk_layout 只做只读透传 + video_hw 更新：非 dict（手改/外来 latent）按空
     # 布局处理，与 _forward_chunk_plan 的容错同口径——绝不在跑完整片前向之后
     # 才因 dict(非dict) 崩溃。
     raw_layout = av_latent.get("lk_layout")
+    if seg_plan and isinstance(seg_plan.get("lk_layout"), dict):
+        raw_layout = seg_plan["lk_layout"]  # SCA 输出只有 samples——布局从分镜计划取
     layout = dict(raw_layout) if isinstance(raw_layout, dict) else {}
     src_h, src_w = int(video.shape[3]), int(video.shape[4])
     # H3 条件化画布必须 /32（32px = 2 个 latent token）。NaN/Inf 的 scale_by
@@ -577,6 +586,12 @@ class MiniMaxH3AVLearnedUpscaleGH(io.ComfyNode):
                     tooltip="一跑输出的整条嵌套 AV 潜空间（含 lk_layout）。非嵌套或畸形"
                             "（非 2-part）的 legacy noise_mask 会被丢弃（debug 日志），不做放大。",
                 ),
+                io.Custom("LANXI_H3_SEGMENTS").Input(
+                    "segments", optional=True, display_name="分镜计划",
+                    tooltip="接 长视频编排 的 segments 输出——提供 lk_layout（分镜对齐窗口）"
+                            "与项目束目录（逐镜放大缓存：重跑时命中则跳过 dense 前向）。"
+                            "未接线时回退固定窗口（旧行为），无缓存。",
+                ),
                 io.Combo.Input("model_name", options=_upscale_model_options()),
                 io.Float.Input(
                     "scale_by", default=1.5, min=1.0, max=4.0, step=0.05,
@@ -602,7 +617,10 @@ class MiniMaxH3AVLearnedUpscaleGH(io.ComfyNode):
     @classmethod
     def execute(cls, **kwargs):
         av_latent = kwargs.pop("av_latent")
-        return io.NodeOutput(*learned_upscale_h3_av_latent(av_latent=av_latent, **kwargs))
+        segments = kwargs.pop("segments", None)
+        return io.NodeOutput(*learned_upscale_h3_av_latent(
+            av_latent=av_latent, segments_plan=segments, **kwargs,
+        ))
 
 
 NODES = [MiniMaxH3AVLearnedUpscaleGH]

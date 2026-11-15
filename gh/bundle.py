@@ -31,6 +31,7 @@ import torch
 MANIFEST_NAME = "manifest.json"
 PASS_FIRST = "first"
 PASS_SECOND = "second"
+PASS_UPSCALE = "upscale"
 
 
 def _now() -> str:
