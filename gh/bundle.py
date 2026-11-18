@@ -521,6 +521,62 @@ def has_segment(bundle_dir: str, pass_name: str, index: int, key: str | None = N
     return os.path.isfile(segment_path(bundle_dir, pass_name, index, key))
 
 
+
+# ---------------------------------------------------------------- anchor store
+# 出口锚点库（一跑「续接来源=anchor」）：每个位置的首采尾部（视频末 CARRY_TOKENS
+# 个 token + 音频末 CARRY_AUDIO_STEPS 步）写一次即不可变。编辑任意分镜后：
+# 被编辑的镜重采（carry = 锚点库里的原始上文），其余镜的 carry 哈希不变 →
+# 全部缓存命中 = 「修改任意分镜不影响其他分镜」。锚点是【真实首采 latent】，
+# 不参与生成条件化的合成模板——采样过程与 chained 路径逐位一致。
+
+
+def anchor_path(bundle_dir: str, index: int) -> str:
+    """镜头 index（0 基）输出尾部的锚点文件：为镜头 index+1 的续接提供固定上文。"""
+    return os.path.join(bundle_dir, f"seg{index + 1:03d}_anchor.safetensors")
+
+
+def load_anchor_tail(bundle_dir: str, index: int):
+    """读镜头 index 的锚点尾部；不存在/损坏返回 None。"""
+    path = anchor_path(bundle_dir, index)
+    if not os.path.isfile(path):
+        return None
+    try:
+        from safetensors.torch import load_file
+        data = load_file(path, device="cpu")
+        video, audio = data.get("video"), data.get("audio")
+        if not isinstance(video, torch.Tensor) or not isinstance(audio, torch.Tensor):
+            return None
+        return (video, audio)
+    except Exception as exc:
+        logging.info("[LKH3] 锚点读取失败（镜头%d）：%s", index + 1, exc)
+        return None
+
+
+def save_anchor_tail(bundle_dir: str, index: int, video, audio) -> bool:
+    """写镜头 index 的锚点尾部。写一次即不可变：已存在时跳过（返回 False），
+    保证编辑重采不会改写锚点、后续镜的 carry 哈希保持稳定。"""
+    path = anchor_path(bundle_dir, index)
+    if os.path.isfile(path):
+        return False
+    try:
+        from safetensors.torch import save_file
+        save_file(
+            {
+                "video": video.detach().to("cpu").contiguous(),
+                "audio": audio.detach().to("cpu").contiguous(),
+            },
+            path,
+        )
+        logging.info("[LKH3] 锚点已落盘：镜头%d（后续镜续接固定上文）", index + 1)
+        return True
+    except Exception as exc:
+        logging.info("[LKH3] 锚点写入失败（镜头%d %s）：%s", index + 1, os.path.basename(path), exc)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return False
+
 def miss_reason(manifest, pass_name: str, index: int, key: str, spec_hash: str, carry_hash: str) -> str:
     entry = (manifest or {}).get(pass_name, {}).get(str(index))
     if not entry:

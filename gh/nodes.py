@@ -498,6 +498,15 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
                 "project_dir", default="", optional=True,
                 tooltip="逐镜缓存目录：留空 = 自动使用 output/LK_H3_projects/ 下的按片子目录，按片自动建束（改哪镜只重跑哪镜），超限自动整束清理（LK_BUNDLE_CACHE_GB 默认16GB，0=关；LK_BUNDLE_CACHE_DAYS 按龄，默认关）。也可填自定义路径。LK_SEGMENT_CACHE=0 完全关闭缓存。",
             ),
+            io.Combo.Input(
+                "carry_source",
+                options=["chained（级联：改镜后续全部重采）", "anchor（锚点库：只重采被改的镜）"],
+                default="chained（级联：改镜后续全部重采）",
+                tooltip="一跑续接策略。chained：下一镜的续接头取上一镜【本次】输出尾部（改任意镜，其后所有镜级联重采，接缝最连续）。"
+                        "anchor：续接头取自【首采锚点库】（每镜首采尾部写一次即不可变）——编辑任意分镜只重采该镜，其余全部缓存命中；"
+                        "代价：被编辑镜与下一镜之间可能出现动作不衔接（相当于一个剪辑点）。锚点是真实首采 latent，"
+                        "不参与生成条件化——采样过程与 chained 完全一致。重建锚点：删除项目束里的 seg*_anchor.safetensors。",
+            ),
         ]
         # v3 起：散点/组的接入统一走 分镜序列（链式串联），原 分镜 1-8 口
         # 已移除。旧工作流请改用各节点的 分镜序列 输出串接后接入此口。
@@ -539,7 +548,7 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
     def execute(cls, film_prompt, clip_name, video_vae_name, audio_vae_name,
                 aspect, megapixels, ref_image_size, audio_mode,
                 latent_continue=True, range_start=1, range_end=1,
-                project_dir="", shot_group_chain=None):
+                project_dir="", shot_group_chain=None, carry_source="chained（级联：改镜后续全部重采）"):
         # Loaders cache by name — the same objects the samplers would load.
         clip = nodes.CLIPLoader().load_clip(clip_name, "minimax")[0] if clip_name else None
         video_vae = nodes.VAELoader().load_vae(video_vae_name)[0] if video_vae_name else None
@@ -570,6 +579,7 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
                            "megapixels": megapixels, "ref_image_size": ref_image_size,
                            "audio_mode": audio_mode},
             shots=shots, latent_continue=latent_continue,
+            carry_source=carry_source,
             range_start=range_start, range_end=range_end,
             clip=clip, video_vae=video_vae, audio_vae=audio_vae,
             max_segments=max(MAX_SEGMENTS, len(shots)),

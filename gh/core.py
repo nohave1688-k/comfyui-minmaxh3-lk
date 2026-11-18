@@ -79,6 +79,11 @@ MAX_PIXELS = 1920 * 1088
 REF_IMAGE_SHORT_EDGE = 2048
 FPS = 24
 AUDIO_LATENT_FPS = 40
+
+# 续接头统一常量（一跑前向续接/后向出口锚/二跑精修头/布局治愈共用）——
+# 三站治愈算术必须同源，改这里一处（勿在模块内硬编码 7/36 字面量）。
+CARRY_TOKENS = 7
+CARRY_AUDIO_STEPS = 36
 MIN_TRAINED_FRAMES = 124
 MAX_TRAINED_FRAMES = 362
 

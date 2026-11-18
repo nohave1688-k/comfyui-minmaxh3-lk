@@ -216,6 +216,7 @@ def parse_segments(segments_json) -> dict:
         "range": {"start": start, "end": end},
         "overlap_frames": overlap,
         "latent_continue": bool(data.get("latent_continue", True)),
+        "carry_source": str(data.get("carry_source", "chained")),
     }
 
 
@@ -552,8 +553,8 @@ def _clamp_shot_audio_mode(value) -> str:
 
 def build_plan_from_shot_nodes(*, settings=None, shots, film_settings=None,
                                latent_continue=True, range_start=1, range_end=1,
-                               clip=None, video_vae=None, audio_vae=None,
-                               max_segments=None):
+                               carry_source="chained", clip=None, video_vae=None,
+                               audio_vae=None, max_segments=None):
     """Assemble the long-video plan from the composer + ordered LKH3Shot
     nodes / 分镜组 chains.
 
@@ -668,6 +669,7 @@ def build_plan_from_shot_nodes(*, settings=None, shots, film_settings=None,
         "count": len(segments),
         "range": {"start": start, "end": end},
         "latent_continue": bool(latent_continue),
+        "carry_source": str(carry_source or "chained"),
         "width": width,
         "height": height,
         "clip_name": clip_name,
@@ -1203,22 +1205,38 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                 "[LKH3] 镜头%d seed=%d policy=%s", index + 1, seg_seed, seed_policy,
             )
 
-        # 分段缓存查找（项目束）：命中即载入，走与采样完全相同的裁剪/收集路径。
+        # 出口锚点模式（续接来源=anchor）：续接源按【编辑区间】选择——
+        #   本镜规格与台账一致（未编辑）→ carry = 锚点库原始尾部 → 键与首采一致
+        #     → 缓存命中，编辑区间就此截断（区间外的镜零重采）；
+        #   本镜规格已变（编辑区间内）→ carry = 上一镜【本次】输出尾部
+        #     → 区间内部链式流动（被编辑的相邻几镜作为一段连贯新序列）。
+        # 锚点是真实首采 latent（_carry_latent 消费的同一张量形态），采样过程与
+        # chained 逐位一致；锚点文件写一次即不可变，区间重采不改写锚点。
+        carry_samples = previous_samples
         hit = False
         cache_key = cache_spec = cache_carry = None
         samples = None
         if cache_on:
-            if previous_samples is not None:
-                pv, pa = previous_samples.unbind()
-                cache_carry = bundle_mod.pair_hash(pv, pa)
-            else:
-                cache_carry = "none"
             cache_spec = bundle_mod.spec_hash(
                 plan, index, seg_seed, _sampling_key_payload(),
                 bundle_mod.PASS_FIRST,
             )
+            _entry = first_entries.get(str(index)) or {}
+            _spec_stable = _entry.get("spec_hash") == cache_spec
+            if (str(plan.get("carry_source") or "chained").startswith("anchor")
+                    and index > start and _spec_stable and previous_samples is not None):
+                anchor_tail = bundle_mod.load_anchor_tail(bundle_dir, index - 1)
+                if anchor_tail is not None:
+                    carry_samples = comfy.nested_tensor.NestedTensor(anchor_tail)
+                    if logging.getLogger().isEnabledFor(logging.INFO):
+                        logging.info("[LKH3] 镜头%d 续接 = 锚点库固定上文（未编辑：区间截断）", index + 1)
+            if carry_samples is not None:
+                pv, pa = carry_samples.unbind()
+                cache_carry = bundle_mod.pair_hash(pv, pa)
+            else:
+                cache_carry = "none"
             cache_key = bundle_mod.key_of(cache_spec, cache_carry)
-            entry = first_entries.get(str(index)) or {}
+            entry = _entry
             if entry.get("key") == cache_key:
                 cached_data = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_FIRST, index,
                                                    key=cache_key)
@@ -1281,9 +1299,9 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
         if hit:
             # 命中：跳过 LoRA 应用与采样。裁剪跨度按常量复算——与原跑
             # _carry_latent 的结果一致（模板形状相同、CARRY_* 为常量）。
-            carried = bool(latent_continue and previous_samples is not None)
+            carried = bool(latent_continue and carry_samples is not None)
             if carried:
-                pv, pa = previous_samples.unbind()
+                pv, pa = carry_samples.unbind()
                 sv, sa = samples["samples"].unbind()
                 carry_t = min(CARRY_TOKENS, int(pv.shape[2]), int(sv.shape[2]))
                 carry_a = min(CARRY_AUDIO_STEPS, int(pa.shape[-1]), int(sa.shape[-1]))
@@ -1291,11 +1309,11 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
             seg_model = None
         else:
             seg_model = _apply_model_loras(model, segment.get("loras") or [], lora_cache)
-            carried = bool(latent_continue and previous_samples is not None)
+            carried = bool(latent_continue and carry_samples is not None)
             if carried:
                 bundle = dict(bundle)
                 bundle["av_latent"], carry_t, carry_a = _carry_latent(
-                    previous_samples, bundle["av_latent"], context_noise=float(context_noise)
+                    carry_samples, bundle["av_latent"], context_noise=float(context_noise)
                 )
                 carried = carry_t > 0
             _seg_v = nested_av_parts(bundle["av_latent"])[0]
@@ -1325,6 +1343,15 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                     bundle_mod.save_manifest(bundle_dir, cache_manifest)
                     first_entries = cache_manifest.get(bundle_mod.PASS_FIRST) or {}
         if latent_continue:
+            # 出口锚点落盘（写一次即不可变）：本镜输出的末 7 token/36 音频步 =
+            # 下一镜续接的固定上文。缓存命中/重采两条路径都写（文件已存在时
+            # save_anchor_tail 幂等跳过）——锚点库始终是首采内容。
+            if cache_on and str(plan.get("carry_source") or "chained").startswith("anchor"):
+                _av, _aa = samples["samples"].unbind()
+                bundle_mod.save_anchor_tail(
+                    bundle_dir, index,
+                    _av[..., -CARRY_TOKENS:], _aa[..., -CARRY_AUDIO_STEPS:],
+                )
             # ``samples`` is the segment's output dict; carry its nested latent
             # tensor into the next segment.
             previous_samples = samples["samples"]

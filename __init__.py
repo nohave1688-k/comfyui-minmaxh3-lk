@@ -19,7 +19,6 @@ Node roster:
   forward runs per shot (temporal chunking with context heads), so the VRAM
   peak stays O(one shot) no matter how many shots the film has.
 * LKH3AVDecode — decodes the packed AV latent back to frames + audio.
-* LKH3AVDiskDecode — decodes the packed AV latent straight to disk through
   the VAE's own temporal chunk protocol (RAM bounded to one decoded chunk,
   per-segment H.264 encodes pipelined beside the GPU), then a concat
   stream-copy merge into one MP4 — the long-film decode path.
@@ -48,7 +47,6 @@ NODE_CLASS_MAPPINGS = {
     "LKH3ShotGroup": _gh_nodes.MiniMaxH3ShotGroupGH,
     "LKH3AVLearnedUpscale": _gh_learned_upscale.MiniMaxH3AVLearnedUpscaleGH,
     "LKH3AVDecode": _gh_audio_ops.MiniMaxH3AVDecodeGH,
-    "LKH3AVDiskDecode": _gh_audio_ops.MiniMaxH3AVDiskDecodeGH,
     "LKH3SegmentGuider": _gh_long_video.MiniMaxH3SegmentGuiderGH,
     "LKH3RefineSegments": _gh_long_video.MiniMaxH3RefineSegmentsGH,
     "LKH3Composer": _gh_nodes.MiniMaxH3ComposerGH,
@@ -59,7 +57,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LKH3ShotGroup": "MiniMaxH3 分镜组（LK）",
     "LKH3AVLearnedUpscale": "MiniMax-H3 AV学习型放大（LK）",
     "LKH3AVDecode": "MiniMax-H3 AV解码（LK）",
-    "LKH3AVDiskDecode": "MiniMax-H3 AV落盘解码（LK）",
     "LKH3SegmentGuider": "MiniMax-H3 分段引导（LK）",
     "LKH3RefineSegments": "MiniMax-H3 二跑分段精修（LK）",
     "LKH3Composer": "MiniMaxH3 长视频编排（LK）",
@@ -94,7 +91,7 @@ _register_loras_route()
 logging.basicConfig(level=logging.INFO)
 logging.info(
     "[LKH3] LK 包 v%s 已加载: %d 个节点（Composer/Shot/ShotGroup/SegmentGuider/RefineSegments/"
-    "AVLearnedUpscale/AVDecode/AVDiskDecode）",
+    "AVLearnedUpscale/AVDecode）",
     __version__, len(NODE_CLASS_MAPPINGS),
 )
 
