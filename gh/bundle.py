@@ -3,13 +3,14 @@
 A bundle is ONE auto-generated cache folder per film — disposable; the next
 run regenerates whatever it needs:
 
-    {project_dir}/
+    {bundle_dir}/
     ├─ manifest.json        cache ledger: film identity + per-segment keys
     ├─ segNNN_<key12>_first.safetensors   per-segment raw latents
     └─ segNNN_<key12>_second.safetensors  refined-pass outputs (trimmed)
 
-The folder is created automatically under output/LK_H3_projects/ when the
-composer's 项目目录 is left empty.  Cache keys chain the upstream carry hash
+The folder is created automatically under output/LK_H3_projects/<film_key8>
+(the composer wires no directory control; LK_BUNDLE_ROOT relocates the root).
+Cache keys chain the upstream carry hash
 plus content hashes of every consumed reference, so any change invalidates
 exactly the right segments - a hit is never served for changed content.
 sweep_latent_caches prunes whole stale bundles by size/age.
@@ -312,6 +313,107 @@ def sweep_latent_caches(active_dir: str | None = None) -> None:
         logging.info("[LKH3] 缓存清理完成：本次释放 %.2f GB", freed / (1 << 30))
 
 
+# ------------------------------------------------- 束管理（前端面板，2026-11-20）
+# 「改下游+静音上游」写入过「台账新鲜但内容混世代」条目（指纹不可检），唯一
+# 清法是整束删除——但束目录自动哈希命名，用户找不到。这里给前端面板两个
+# 后端原语：列表（索引驱动，顺带剔失效条目）与删除（只认索引在案且确认是
+# 束的目录；路径永不跨 API 边界，film_key 仅作字典键查找，无注入面）。
+
+
+def _dir_size(path: str) -> int:
+    total = 0
+    for base, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(base, name))
+            except OSError:
+                pass
+    return total
+
+
+def list_bundles() -> list:
+    """全部已知束的台账摘要，按最近活动倒序——束管理面板的数据源。"""
+    index = read_index()
+    out = []
+    stale = []
+    for film_key, item in index.items():
+        path = str((item or {}).get("path") or "")
+        manifest = load_manifest(path) if path else None
+        if manifest is None:
+            stale.append(film_key)  # 目录已删/被挪用：面板顺带清失效条目
+            continue
+        identity = manifest.get("identity") or {}
+        out.append({
+            "film_key": film_key,
+            "path": path,
+            "width": identity.get("width"),
+            "height": identity.get("height"),
+            "segments": identity.get("segment_count"),
+            "clip": identity.get("clip_name"),
+            "created": manifest.get("created"),
+            "updated": manifest.get("updated"),
+            "first": len(manifest.get(PASS_FIRST) or {}),
+            "second": len(manifest.get(PASS_SECOND) or {}),
+            "size": _dir_size(path),
+        })
+    if stale:
+        index = read_index()
+        for key in stale:
+            index.pop(key, None)
+        write_index(index)
+    out.sort(key=lambda entry: entry.get("updated") or "", reverse=True)
+    return out
+
+
+def delete_bundle(film_key: str) -> dict:
+    """手动整束删除（前端删除按钮）：film_key 只作索引键查找，路径不跨 API。
+
+    与 sweep 同一安全门：目录必须在索引在案且 manifest.json 存在（is_bundle），
+    防误删被挪用的普通目录；删除后连索引条目一并剔除。返回 {deleted, ...}
+    供前端提示，失败不抛异常（理由进 reason）。
+    """
+    film_key = str(film_key or "").strip()
+    index = read_index()
+    item = index.get(film_key)
+    path = str((item or {}).get("path") or "")
+    if not path:
+        return {"deleted": False,
+                "reason": "索引中没有这个束（可能已被自动清理），刷新列表再试"}
+    if not is_bundle(path):
+        index.pop(film_key, None)
+        write_index(index)
+        return {"deleted": False,
+                "reason": "目录不是束（无 manifest.json）——已剔除失效索引条目"}
+    size = _dir_size(path)
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        return {"deleted": False, "reason": f"删除失败：{exc}"}
+    index.pop(film_key, None)
+    write_index(index)
+    logging.info("[LKH3] 束管理：整束删除 %s（%.1f MB，用户手动）", path, size / (1 << 20))
+    return {"deleted": True, "path": path, "size": size}
+
+
+def delete_bundles(film_keys) -> dict:
+    """批量整束删除（束管理面板多选）：逐键走 delete_bundle 同一安全门，
+    逐键独立成败——一个失败（索引缺失/非束目录）不拦其余。keys 由前端从
+    列表接口原样带回，后端仍只认索引在案的条目，无路径参数。"""
+    results = []
+    deleted = 0
+    freed = 0
+    for key in list(film_keys or []):
+        result = delete_bundle(key)
+        results.append({"film_key": str(key), **result})
+        if result.get("deleted"):
+            deleted += 1
+            freed += int(result.get("size") or 0)
+    if deleted:
+        logging.info("[LKH3] 束管理：批量删除 %d/%d 个束，释放 %.2f GB",
+                     deleted, len(results), freed / (1 << 30))
+    return {"results": results, "deleted": deleted, "freed": freed}
+
+
 # ------------------------------------------------------- media digests
 # 参考媒体不再入束：只算内容 hash 喂缓存键；媒体本体留在用户图上。
 # hash 值与旧版 refs 写盘时代逐位一致——已有缓存键继续有效。
@@ -530,14 +632,19 @@ def has_segment(bundle_dir: str, pass_name: str, index: int, key: str | None = N
 # 不参与生成条件化的合成模板——采样过程与 chained 路径逐位一致。
 
 
-def anchor_path(bundle_dir: str, index: int) -> str:
-    """镜头 index（0 基）输出尾部的锚点文件：为镜头 index+1 的续接提供固定上文。"""
-    return os.path.join(bundle_dir, f"seg{index + 1:03d}_anchor.safetensors")
+def anchor_path(bundle_dir: str, index: int, film_key: str | None = None) -> str:
+    """镜头 index（0 基）输出尾部的锚点文件：为镜头 index+1 的续接提供固定上文。
+
+    文件名内嵌 film_key（与 segment_path 的键内嵌同哲学）：束目录被两部片
+    共用（历史手动目录）、或画布改尺寸导致身份重置时，旧片的锚点不会喂进新片。"""
+    key = (film_key or "nokey")[:16]
+    return os.path.join(bundle_dir, f"seg{index + 1:03d}_anchor_{key}.safetensors")
 
 
-def load_anchor_tail(bundle_dir: str, index: int):
-    """读镜头 index 的锚点尾部；不存在/损坏返回 None。"""
-    path = anchor_path(bundle_dir, index)
+def load_anchor_tail(bundle_dir: str, index: int, film_key: str | None = None):
+    """读镜头 index 的锚点尾部；不存在返回 None，损坏自愈（删除坏文件，
+    下轮运行自动重建——R1-B 发现1：损坏文件曾被 isfile 幂等门永久锁死）。"""
+    path = anchor_path(bundle_dir, index, film_key)
     if not os.path.isfile(path):
         return None
     try:
@@ -545,19 +652,32 @@ def load_anchor_tail(bundle_dir: str, index: int):
         data = load_file(path, device="cpu")
         video, audio = data.get("video"), data.get("audio")
         if not isinstance(video, torch.Tensor) or not isinstance(audio, torch.Tensor):
-            return None
+            raise ValueError("缺少 video/audio 张量")
         return (video, audio)
     except Exception as exc:
-        logging.info("[LKH3] 锚点读取失败（镜头%d）：%s", index + 1, exc)
+        logging.warning(
+            "[LKH3] 锚点文件损坏（镜头%d %s）：%s——已删除，下轮运行将自动重建"
+            "（该镜此前若在编辑区间外，本轮会退回 chained 续接一次）",
+            index + 1, os.path.basename(path), exc,
+        )
+        try:
+            os.remove(path)
+        except OSError:
+            pass
         return None
 
 
-def save_anchor_tail(bundle_dir: str, index: int, video, audio) -> bool:
+def save_anchor_tail(bundle_dir: str, index: int, video, audio,
+                     film_key: str | None = None) -> bool:
     """写镜头 index 的锚点尾部。写一次即不可变：已存在时跳过（返回 False），
-    保证编辑重采不会改写锚点、后续镜的 carry 哈希保持稳定。"""
-    path = anchor_path(bundle_dir, index)
+    保证编辑重采不会改写锚点、后续镜的 carry 哈希保持稳定。
+
+    tmp + os.replace 原子写（同 save_segment）：进程中断/断电留下的只能是
+    无人引用的 .tmp，绝不会是会被幂等门锁死的半截锚点（R1-B 发现1）。"""
+    path = anchor_path(bundle_dir, index, film_key)
     if os.path.isfile(path):
         return False
+    tmp = path + ".tmp"
     try:
         from safetensors.torch import save_file
         save_file(
@@ -565,17 +685,79 @@ def save_anchor_tail(bundle_dir: str, index: int, video, audio) -> bool:
                 "video": video.detach().to("cpu").contiguous(),
                 "audio": audio.detach().to("cpu").contiguous(),
             },
-            path,
+            tmp,
         )
+        os.replace(tmp, path)
         logging.info("[LKH3] 锚点已落盘：镜头%d（后续镜续接固定上文）", index + 1)
         return True
     except Exception as exc:
         logging.info("[LKH3] 锚点写入失败（镜头%d %s）：%s", index + 1, os.path.basename(path), exc)
         try:
-            os.remove(path)
+            os.remove(tmp)
         except OSError:
             pass
         return False
+
+
+# ------------------------------------------------------- upscale cache
+# 逐镜放大缓存：学习型放大的 dense 前向是最贵的非采样开销（每镜数十秒），
+# 「草稿→审片→接力二跑」的接力队列里一跑/精修都有缓存，唯独放大没有——
+# 每次接力都白付一遍。键 = 输入切片内容哈希+倍率+模型+精度，文件名内嵌键
+# （与 segment_path 同哲学：台账与文件不可能错位），无需 manifest。
+
+
+def upscale_cache_path(bundle_dir: str, order: int, key12: str) -> str:
+    """第 order 段（0 基）放大输出的缓存文件：段序号便于人读，键内嵌防错位。"""
+    return os.path.join(bundle_dir, f"seg{order + 1:03d}_us_{key12}.safetensors")
+
+
+def load_upscale_chunk(bundle_dir: str, order: int, key12: str):
+    path = upscale_cache_path(bundle_dir, order, key12)
+    if not os.path.isfile(path):
+        return None
+    try:
+        from safetensors.torch import load_file
+        data = load_file(path, device="cpu")
+        video = data.get("video")
+        if not isinstance(video, torch.Tensor):
+            raise ValueError("缺少 video 张量")
+        return video
+    except Exception as exc:
+        # 损坏自愈：删除坏文件，本次重算、下次正常写（R1-C 发现4）
+        logging.warning("[LKH3] 放大缓存损坏（段%d %s）：%s——已删除，本段重算",
+                        order + 1, os.path.basename(path), exc)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return None
+
+
+def save_upscale_chunk(bundle_dir: str, order: int, key12: str, video) -> bool:
+    path = upscale_cache_path(bundle_dir, order, key12)
+    if os.path.isfile(path):
+        return False
+    tmp = path + ".tmp"
+    try:
+        from safetensors.torch import save_file
+        save_file({"video": video.detach().to("cpu").contiguous()}, tmp)
+        os.replace(tmp, path)
+        return True
+    except Exception as exc:
+        logging.info("[LKH3] 放大缓存写入失败（段%d %s）：%s", order + 1, os.path.basename(path), exc)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def list_dirs_payload(path: str | None) -> dict:
+    """服务端目录列举。项目目录弹窗已退役（束目录恒自动，2026-11-18 用户
+    拍板），本函数保留仅为兼容可能的外部调用者；不再有包内消费者。"""
+    logging.info("[LKH3] list_dirs 已退役（束目录全自动）——如见此日志请告知调用来源")
+    return {"ok": False, "error": "list_dirs 已退役：束目录全自动（output/LK_H3_projects/）", "dirs": []}
+
 
 def miss_reason(manifest, pass_name: str, index: int, key: str, spec_hash: str, carry_hash: str) -> str:
     entry = (manifest or {}).get(pass_name, {}).get(str(index))

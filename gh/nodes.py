@@ -494,18 +494,21 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
                 tooltip="Last shot to run (inclusive).  超出实际分镜数时自动收窄。",
             ),
 
-            io.String.Input(
-                "project_dir", default="", optional=True,
-                tooltip="逐镜缓存目录：留空 = 自动使用 output/LK_H3_projects/ 下的按片子目录，按片自动建束（改哪镜只重跑哪镜），超限自动整束清理（LK_BUNDLE_CACHE_GB 默认16GB，0=关；LK_BUNDLE_CACHE_DAYS 按龄，默认关）。也可填自定义路径。LK_SEGMENT_CACHE=0 完全关闭缓存。",
-            ),
             io.Combo.Input(
                 "carry_source",
                 options=["chained（级联：改镜后续全部重采）", "anchor（锚点库：只重采被改的镜）"],
-                default="chained（级联：改镜后续全部重采）",
-                tooltip="一跑续接策略。chained：下一镜的续接头取上一镜【本次】输出尾部（改任意镜，其后所有镜级联重采，接缝最连续）。"
-                        "anchor：续接头取自【首采锚点库】（每镜首采尾部写一次即不可变）——编辑任意分镜只重采该镜，其余全部缓存命中；"
-                        "代价：被编辑镜与下一镜之间可能出现动作不衔接（相当于一个剪辑点）。锚点是真实首采 latent，"
-                        "不参与生成条件化——采样过程与 chained 完全一致。重建锚点：删除项目束里的 seg*_anchor.safetensors。",
+                default="anchor（锚点库：只重采被改的镜）",
+                tooltip="日常工作流选 anchor：改哪个镜就把 range 设成单镜重跑，之后整片重跑只补采改过的镜，其余全部秒级命中"
+                        "（首次整片会为每个改过的镜补采一次以收敛缓存键，内容与单镜成果一致）。"
+                        "chained：每镜续接上一镜本轮输出——改任意镜，其后所有镜级联重采（适合整片推翻重来的场合）。"
+                        "anchor 的代价：改动的镜与下一镜之间相当于一个剪辑点（动作可能不衔接）。"
+                        "重建锚点：删除项目束里的 seg*_anchor.safetensors。",
+            ),
+            io.Boolean.Input(
+                "sharpness_anchor",
+                default=True,
+                tooltip="锐度锚（防逐镜软化，建议开）：每镜把上一镜末帧解码为附加参考图；anchor/chained 两种续接模式下都可开。"
+                        "改此开关 = 全部镜头缓存换代重采一次。",
             ),
         ]
         # v3 起：散点/组的接入统一走 分镜序列（链式串联），原 分镜 1-8 口
@@ -548,7 +551,8 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
     def execute(cls, film_prompt, clip_name, video_vae_name, audio_vae_name,
                 aspect, megapixels, ref_image_size, audio_mode,
                 latent_continue=True, range_start=1, range_end=1,
-                project_dir="", shot_group_chain=None, carry_source="chained（级联：改镜后续全部重采）"):
+                shot_group_chain=None,
+                carry_source="anchor（锚点库：只重采被改的镜）", sharpness_anchor=True):
         # Loaders cache by name — the same objects the samplers would load.
         clip = nodes.CLIPLoader().load_clip(clip_name, "minimax")[0] if clip_name else None
         video_vae = nodes.VAELoader().load_vae(video_vae_name)[0] if video_vae_name else None
@@ -584,9 +588,15 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
             clip=clip, video_vae=video_vae, audio_vae=audio_vae,
             max_segments=max(MAX_SEGMENTS, len(shots)),
         )
-        # 项目束 = 纯逐镜性能缓存：目录留空时自动在 output/LK_H3_projects/
-        # 下按片身份（film_key）开**子束**——多部片各占一个文件夹，互不串
-        # 缓存；束内容全部可再生，sweep 按阈值整束清理。身份刻意不含逐镜
+        # 锐度锚 = 片级开关随 plan 下行（一跑执行器从 plan 读取）。键名保持
+        # sharpness_anchor——存量缓存条目按同名键比对，不受控件搬家影响。
+        plan["sharpness_anchor"] = bool(sharpness_anchor)
+        # 项目束 = 纯逐镜性能缓存，**全自动**（2026-11-18 用户拍板）：恒在
+        # output/LK_H3_projects/ 下按片身份（film_key）开**子束**——多部片
+        # 各占一个文件夹，互不串缓存；束内容全部可再生，sweep 按阈值整束
+        # 清理（活动束豁免）。手动路径已移除：手动/自动两套物理缓存来回切
+        # = 静默换账本，是缓存 miss 谜团的头号来源（当日实测事故）。换盘/
+        # 共享缓存走环境变量 LK_BUNDLE_ROOT（不进 UI）。身份刻意不含逐镜
         # 内容——改某一镜的提示词不变更束，只有结构变更（模型/画布/镜数）
         # 才换束。LK_SEGMENT_CACHE=0 = 完全关闭（不建目录、不读写缓存）。
         plan["bundle_dir"] = plan["film_key"] = None
@@ -598,10 +608,12 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
                 width=plan["width"], height=plan["height"],
                 segment_count=len(plan["segments"]),
             )
-            bundle_root = (project_dir or "").strip() or os.path.join(
-                folder_paths.get_output_directory(), "LK_H3_projects",
-                gh_bundle.canonical_hash(identity)[:8])
-            resolved = gh_bundle.resolve_bundle(bundle_root, identity)
+            bundle_root = os.environ.get("LK_BUNDLE_ROOT") or os.path.join(
+                folder_paths.get_output_directory(), "LK_H3_projects")
+            resolved = gh_bundle.resolve_bundle(
+                os.path.join(bundle_root, gh_bundle.canonical_hash(identity)[:8]),
+                identity,
+            )
             if resolved is not None:
                 # 参考媒体只算内容 hash（喂缓存键），不落盘副本。
                 plan["media_hashes"] = gh_bundle.shot_media_digests(shots)
@@ -846,8 +858,8 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
                 "audio_mode": shot_audio,
                 "loras": list(row.get("loras") or [])[:MAX_SHOT_LORAS] if isinstance(row.get("loras"), list) else [],
                 "inherit_refs": bool(row.get("inherit_refs", True)),
-                # enabled = 用户在面板里展开/添加过该弹出镜（意图标记）。没有
-                # 它，从未触碰的分镜3空行会因「继承」凭空激活成多余的一镜。
+                # enabled = 用户在面板里展开/添加过该弹出镜的痕迹标记（仅用于
+                # 幽灵行告警；激活判定只看内容，见下方参与门）。
                 "enabled": bool(row.get("enabled", False)),
                 "images": _name_list(row.get("images")),
                 "videos": _name_list(row.get("videos")),
@@ -920,9 +932,20 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
         #    到就近上游声明）> 空。首尾帧不参与继承——逐镜锚定，不是参考。——
         for n in (2, 3):
             state = states[n - 1]
-            gated = state["enabled"] or bool(state["prompt"].strip())                 or state["images"] or state["videos"] or state["audios"]                 or state["first_frame"] or state["last_frame"]
-            # 弹出镜参与门：面板展开/添加过（enabled）或本身有内容（含上传
-            # 的独立首尾帧）。默认空行永不凭继承激活。
+            # 弹出镜参与门（2026-11-20 幽灵行根治）：有内容才参与——prompt /
+            # 参考媒体 / 独立首尾帧任一存在。enabled 曾经单独激活（展开过的
+            # 行置 True 且 UI 无法反向清除），内容清空后残留 → 空镜进序列
+            # （浪费采样 + film_key 随镜数漂移换束 + 接力缺条目被拦），故
+            # enabled 不再单独激活；幽灵行（enabled 且无内容）告警跳过。
+            has_content = (bool(state["prompt"].strip()) or state["images"]
+                           or state["videos"] or state["audios"]
+                           or state["first_frame"] or state["last_frame"])
+            gated = has_content
+            if state["enabled"] and not has_content:
+                logging.warning(
+                    "[LKH3] 分镜组的 分镜%d 空行已跳过（展开过但未填任何提示词/媒体——"
+                    "不再生成空镜）。若确要生成，请填入提示词或参考媒体。", n
+                )
             if not gated:
                 skipped.append(f"分镜{n}")
                 continue

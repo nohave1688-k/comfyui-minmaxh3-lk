@@ -1824,6 +1824,7 @@ app.registerExtension({
             LKH3AVDecode: [
                 { name: "frames", type: "IMAGE" },
                 { name: "audio", type: "AUDIO" },
+                { name: "video_mp4", type: "VIDEO" },
             ],
             LKH3RefineSegments: [
                 { name: "AV 潜空间", type: "LATENT" },
@@ -2758,6 +2759,21 @@ function resyncSchemaWidgets(node, why) {
     (node.widgets || []).forEach((widget, index) => {
         if (!widget || widget.serialize === false) return;
         if (widget._ghh3Shot || widget._ghh3Group) return; // 面板行由各自看门狗管理
+        // number widget 类型守卫（2026-11-20）：旧画布控件错位会把字符串残留
+        // （如 model_tag 指纹 "auto-xxxxxxxx"）落进 FLOAT 槽——ComfyUI core
+        // 校验直接拒队列（"无法转换为 FLOAT"），后端 _finite_clamp 兜不到。
+        // 前端重置为可解析数值（NaN→0），后端把 0 钳回各控件的语义默认。
+        if (widget.type === "number" && typeof widget.value !== "number") {
+            const parsed = parseFloat(widget.value);
+            const fixed = Number.isFinite(parsed) ? parsed : 0;
+            console.warn(
+                `[MiniMax H3 Integration] "${widget.name}" 收到非数值 ${JSON.stringify(widget.value)}`
+                + `（旧画布控件错位残留，${why}）— 已重置 ${fixed}（后端将钳回语义默认）`,
+            );
+            widget.value = fixed;
+            healed += 1;
+            return;
+        }
         if (index >= values.length) return;
         const truth = values[index];
         if (truth === null || truth === undefined) return;
@@ -2828,6 +2844,281 @@ app.registerExtension({
         nodeType.prototype.onGraphConfigured = function(...args) {
             const result = previousGraphConfigured?.apply(this, args);
             scheduleSchemaResync(this, "画布加载");
+            return result;
+        };
+    },
+});
+
+
+// ── 旧画布迁移（锐度锚：分段引导 → 编排独立开关）────────────────────────────
+// 锐度锚已上移为 编排 的片级开关（与续接来源解耦——P2 台账规则后锚定⇒键匹配⇒命中不采样，
+// 采样镜的续接永远取当前世代内容，锚点模式与锐度锚可同开，互斥前后端已删除）。
+// 分段引导 schema 已删该控件：旧画布的 widgets_values 里遗留的布尔槽会把
+// model_tag 读成错位值——载入时摘除该槽位（一次性；保存后画布即干净），
+// 再交给既有的 resyncSchemaWidgets 按索引纠偏。识别判据从严：11 个值且第 10 个
+// 是布尔（旧布局 steps…release_clip,free,sharpness,model_tag）。
+app.registerExtension({
+    name: "longvideo.minimax_h3_sharpness_migrate",
+    beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData?.name !== "LKH3SegmentGuider") return;
+        const previousConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function(...args) {
+            const result = previousConfigure?.apply(this, args);
+            const wv = this.widgets_values;
+            if (Array.isArray(wv) && wv.length === 11 && typeof wv[9] === "boolean") {
+                wv.splice(9, 1);
+                console.info(
+                    "[LKH3] 旧画布迁移：分段引导的 锐度锚 槽位已摘除"
+                    + "（该开关已上移到 长视频编排，默认开）。"
+                );
+                scheduleSchemaResync(this, "锐度锚迁移");
+            }
+            return result;
+        };
+    },
+});
+
+// ── 旧画布迁移（project_dir 控件退役：束目录恒自动）───────────────────────
+// 手动/自动两套物理缓存来回切 = 静默换账本（缓存 miss 谜团头号来源，2026-11-18 实测事故）——
+// 编排的 project_dir 控件已从 schema 删除（恒自动 output/LK_H3_projects/<片身份>，
+// 换盘走 LK_BUNDLE_ROOT 环境变量）。旧画布的 widgets_values 里遗留的路径字符串
+// 槽会把 carry_source 读成路径——载入时摘除该槽位（一次性），再交给既有的
+// resyncSchemaWidgets 按索引纠偏。判据（深审 R1 修正）：长度 12-14 且 index 11
+// 是字符串且【不是 carry_source 特征值】——project_dir 恒为路径/空串，而
+// carry_source 时代的 13 值画布与新布局的 index 11 已是 carry_source（恒以
+// chained（/anchor（ 开头），必须排除，否则会被误摘成 combo 坏值。
+app.registerExtension({
+    name: "longvideo.minimax_h3_project_dir_migrate",
+    beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData?.name !== "LKH3Composer") return;
+        const previousConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function(...args) {
+            const result = previousConfigure?.apply(this, args);
+            const wv = this.widgets_values;
+            const isCarrySource = typeof wv?.[11] === "string"
+                && /^(chained|anchor)（/.test(wv[11]);
+            if (Array.isArray(wv) && wv.length >= 12 && wv.length <= 14
+                && typeof wv[11] === "string" && !isCarrySource) {
+                wv.splice(11, 1);
+                console.info(
+                    "[LKH3] 旧画布迁移：编排的 项目目录 槽位已摘除"
+                    + "（束目录已全自动：output/LK_H3_projects/按片子目录）。"
+                );
+                scheduleSchemaResync(this, "project_dir 迁移");
+            }
+            return result;
+        };
+    },
+});
+
+// ---------------------------------------------------------------- 项目束管理（2026-11-20）
+// 「改下游+静音上游」事故写入过「台账新鲜但内容混世代」的条目——任何指纹都
+// 检不出，唯一清法是整束删除；而束目录自动哈希命名（output/LK_H3_projects/
+// <film_key8>），用户根本找不到。编排节点上加一枚按钮：面板列出全部束
+// （画布/镜数/缓存段数/大小/最近活动），逐束删除。后端只认索引在案且带
+// manifest 的目录（gh.bundle.delete_bundle），film_key 仅作字典键查找——
+// 路径不跨 API，无注入面。队列运行/排队时拒绝删除（运行中的束被删会炸本轮缓存）。
+function lkFormatBundleSize(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+    if (bytes >= (1 << 30)) return (bytes / (1 << 30)).toFixed(2) + " GB";
+    return (bytes / (1 << 20)).toFixed(0) + " MB";
+}
+
+// 面板勾选状态（每次刷新重置；所有删除路径统一走刷新）。
+const lkBundleUi = { listEl: null, selBtn: null, countEl: null, selectAllCb: null, bundles: [] };
+const lkBundleSelected = new Set();
+
+function lkBundleUpdateToolbar() {
+    if (!lkBundleUi.selBtn) return;
+    const n = lkBundleSelected.size;
+    let bytes = 0;
+    for (const b of lkBundleUi.bundles) {
+        if (lkBundleSelected.has(b.film_key)) bytes += b.size || 0;
+    }
+    lkBundleUi.selBtn.textContent = `删除选中（${n}）`;
+    lkBundleUi.selBtn.disabled = n === 0;
+    lkBundleUi.countEl.textContent = n > 0
+        ? `已选 ${n} 个束 · ${lkFormatBundleSize(bytes)}` : "";
+    const all = lkBundleUi.bundles.length;
+    lkBundleUi.selectAllCb.checked = all > 0 && n === all;
+    lkBundleUi.selectAllCb.indeterminate = n > 0 && n < all;
+}
+
+async function lkBundleGuardQueue() {
+    let queue = null;
+    try { queue = await (await fetch("/queue")).json(); } catch (e) { /* 查不到就不拦 */ }
+    if (queue && ((queue.queue_running || []).length > 0 || (queue.queue_pending || []).length > 0)) {
+        alert("队列正在运行/排队——先清空队列再删束（运行中的束被删会炸本轮缓存）。");
+        return false;
+    }
+    return true;
+}
+
+async function lkBundleDeleteSelected() {
+    const keys = [...lkBundleSelected];
+    if (!keys.length || !(await lkBundleGuardQueue())) return;
+    const chosen = lkBundleUi.bundles.filter(b => lkBundleSelected.has(b.film_key));
+    const bytes = chosen.reduce((s, b) => s + (b.size || 0), 0);
+    if (!confirm(`批量删除 ${keys.length} 个束（共 ${lkFormatBundleSize(bytes)}）？\n\n`
+        + "这些片子的全部采样缓存将被清空，下次跑片全部重采（不可恢复）。")) return;
+    const resp = await fetch("/lk/minimax_h3/bundles/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ film_keys: keys }),
+    });
+    const result = await resp.json().catch(() => ({}));
+    const failed = (result.results || []).filter(r => !r.deleted);
+    if (failed.length) {
+        alert(`批量删除完成：成功 ${result.deleted || 0}，失败 ${failed.length}。\n`
+            + failed.map(r => `${r.film_key}: ${r.reason || "HTTP " + resp.status}`).join("\n"));
+    }
+    lkBundlePanelRefresh();
+}
+
+function lkBundlePanelRefresh() {
+    const listEl = lkBundleUi.listEl;
+    listEl.textContent = "读取中…";
+    lkBundleSelected.clear();
+    fetch("/lk/minimax_h3/bundles").then(r => r.json()).then(data => {
+        if (data.error) { listEl.textContent = "读取失败：" + data.error; return; }
+        const bundles = data.bundles || [];
+        lkBundleUi.bundles = bundles;
+        listEl.textContent = "";
+        lkBundleUpdateToolbar();
+        if (!bundles.length) {
+            listEl.textContent = "还没有任何项目束（跑一次片子后这里会出现）。";
+            return;
+        }
+        for (const b of bundles) {
+            const row = document.createElement("div");
+            Object.assign(row.style, {
+                display: "flex", alignItems: "center", gap: "10px",
+                padding: "8px 6px", borderBottom: "1px solid #333",
+            });
+            const pick = document.createElement("input");
+            pick.type = "checkbox";
+            pick.style.flex = "none";
+            pick.onchange = () => {
+                if (pick.checked) lkBundleSelected.add(b.film_key);
+                else lkBundleSelected.delete(b.film_key);
+                lkBundleUpdateToolbar();
+            };
+            const info = document.createElement("div");
+            info.style.flex = "1";
+            info.style.minWidth = "0";
+            info.innerHTML =
+                `<div><b>${b.width}×${b.height}</b> · ${b.segments} 镜 · `
+                + `一采缓存 ${b.first} 段 / 精修 ${b.second} 段 · ${lkFormatBundleSize(b.size)}</div>`
+                + `<div style="color:#888;font-size:11px;">${b.film_key} · 最近活动 ${b.updated || "?"} · ${b.path}</div>`;
+            const del = document.createElement("button");
+            del.textContent = "删除整束";
+            Object.assign(del.style, { flex: "none" });
+            del.onclick = async () => {
+                if (!(await lkBundleGuardQueue())) return;
+                const why = b.first + b.second > 0
+                    ? `该片有 ${b.first + b.second} 段采样缓存，删除后全部重采`
+                    : "删除后下次跑片从零开始";
+                if (!confirm(`整束删除（不可恢复）？\n\n${b.path}\n\n`
+                    + `${b.width}×${b.height} · ${b.segments} 镜 · ${lkFormatBundleSize(b.size)}\n${why}。`)) return;
+                const resp = await fetch("/lk/minimax_h3/bundles/delete", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ film_key: b.film_key }),
+                });
+                const result = await resp.json().catch(() => ({}));
+                if (!resp.ok || !result.deleted) {
+                    alert("删除失败：" + (result.reason || `HTTP ${resp.status}`));
+                    return;
+                }
+                lkBundlePanelRefresh();
+            };
+            row.appendChild(pick);
+            row.appendChild(info);
+            row.appendChild(del);
+            listEl.appendChild(row);
+        }
+    }).catch(err => { listEl.textContent = "读取失败：" + err; });
+}
+
+function lkOpenBundleManager() {
+    const old = document.getElementById("lkh3-bundle-manager");
+    if (old) old.remove();
+    const overlay = document.createElement("div");
+    overlay.id = "lkh3-bundle-manager";
+    Object.assign(overlay.style, {
+        position: "fixed", inset: 0, zIndex: 100000,
+        background: "rgba(0,0,0,0.55)", display: "flex",
+        alignItems: "center", justifyContent: "center",
+    });
+    overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+    const panel = document.createElement("div");
+    Object.assign(panel.style, {
+        background: "#1b1b1b", color: "#ddd", border: "1px solid #444",
+        borderRadius: "8px", padding: "16px", minWidth: "620px", maxWidth: "880px",
+        maxHeight: "82vh", overflow: "auto",
+        fontFamily: "sans-serif", fontSize: "13px", lineHeight: "1.5",
+    });
+    panel.onclick = (e) => e.stopPropagation();
+    const head = document.createElement("div");
+    Object.assign(head.style, { display: "flex", alignItems: "baseline", gap: "12px", marginBottom: "8px" });
+    head.innerHTML = "<b style='font-size:15px;'>项目束管理</b>"
+        + "<span style='color:#888;'>束 = 片子的分段缓存目录；删除后该片下次跑全部重采。"
+        + "改过提示词后头部带旧片内容时，删对应束即可清干净。</span>";
+    const close = document.createElement("button");
+    close.textContent = "关闭";
+    close.style.marginLeft = "auto";
+    close.onclick = () => overlay.remove();
+    head.appendChild(close);
+    // 批量工具条：全选 + 已选计数/容量 + 批量删除（洁癖用户一键清空历史束）。
+    const toolbar = document.createElement("div");
+    Object.assign(toolbar.style, { display: "flex", alignItems: "center", gap: "10px", margin: "6px 0" });
+    const selAllLabel = document.createElement("label");
+    Object.assign(selAllLabel.style, { display: "flex", alignItems: "center", gap: "4px" });
+    const selectAllCb = document.createElement("input");
+    selectAllCb.type = "checkbox";
+    selectAllCb.onchange = () => {
+        lkBundleSelected.clear();
+        if (selectAllCb.checked) {
+            for (const b of lkBundleUi.bundles) lkBundleSelected.add(b.film_key);
+        }
+        for (const cb of listEl.querySelectorAll("input[type=checkbox]")) cb.checked = selectAllCb.checked;
+        lkBundleUpdateToolbar();
+    };
+    selAllLabel.appendChild(selectAllCb);
+    selAllLabel.appendChild(document.createTextNode("全选"));
+    const countEl = document.createElement("span");
+    countEl.style.color = "#aaa";
+    const selBtn = document.createElement("button");
+    selBtn.disabled = true;
+    selBtn.onclick = () => lkBundleDeleteSelected();
+    toolbar.appendChild(selAllLabel);
+    toolbar.appendChild(countEl);
+    toolbar.appendChild(selBtn);
+    const listEl = document.createElement("div");
+    panel.appendChild(head);
+    panel.appendChild(toolbar);
+    panel.appendChild(listEl);
+    overlay.appendChild(panel);
+    document.body.appendChild(overlay);
+    lkBundleUi.listEl = listEl;
+    lkBundleUi.selBtn = selBtn;
+    lkBundleUi.countEl = countEl;
+    lkBundleUi.selectAllCb = selectAllCb;
+    lkBundleUi.bundles = [];
+    lkBundlePanelRefresh();
+}
+
+app.registerExtension({
+    name: "longvideo.minimax_h3_bundle_manager",
+    async beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData?.name !== "LKH3Composer") return;
+        const previousCreated = nodeType.prototype.onNodeCreated;
+        nodeType.prototype.onNodeCreated = function() {
+            const result = previousCreated?.apply(this, arguments);
+            // JS-only 按钮（serialize:false）：不进 widgets_values，不动槽位。
+            const w = this.addWidget("button", "🗂 项目束管理…", null, () => lkOpenBundleManager());
+            w.serialize = false;
+            w.options = { ...(w.options || {}), serialize: false };
             return result;
         };
     },

@@ -48,7 +48,12 @@ KEYFRAME_REF_CONCAT = "concat"
 # are safe to share: conditioning_set_values copies before attaching
 # per-pass refs/keyframes.
 _ENCODE_CACHE: dict[tuple, object] = {}
-_ENCODE_CACHE_MAX = 16
+# 2026-11-19 速度审查：16 项装不下全片工作流（23 镜 × 一跑条件化/二跑预构建，
+# 两跑画布尺寸不同 → 参考图指纹不同 → 键不同）——交替轮之间互相驱逐、跨轮
+# 必 miss，接力二跑每轮白付全量 TE 条件化（实测 149s/23 镜）。48 = 23×2 跑
+# + 余量；代价是缓存条目的 RAM 占用（每条几十 MB 量级），LK_ENCODE_CACHE=0
+# 仍可整体关闭。
+_ENCODE_CACHE_MAX = 48
 
 
 class _StopDebugPNG(Exception):
@@ -83,15 +88,13 @@ def _encode_fingerprint(packed_prompt, branch, ref_items, keyframe_images):
 
 
 def _cached_conditioning_encode(clip, tokens, cache_key):
-    # A/B TEST STATE: the encode cache is BYPASSED by default.  It is the only
-    # change to the conditioning content path since the flicker-settled
-    # reference (4fe6157), and the reported "haunted" reference adherence is
-    # cache-flavored (hit/miss depends on prompt/ref fingerprint collisions
-    # and the 16-entry FIFO).  Restore the cache with LK_ENCODE_CACHE=1 once
-    # the adherence A/B concludes.
+    # A/B 已结案（2026-11-18）：闪烁根因 = 画布采样配置（6→4 步），与编码缓存
+    # 无关——恢复缓存为默认开启。每镜条件构建可命中 16 项 FIFO 缓存跳过
+    # 25GB TE 的逐镜 staging（实测每镜 4-19s 的条件构建大头）。
+    # LK_ENCODE_CACHE=0 可显式关闭（诊断用）。
     import os
-    if os.environ.get("LK_ENCODE_CACHE") != "1":
-        logging.info("[LKH3] 编码缓存已旁路（A/B 对照） —— 本镜完整重编码")
+    if os.environ.get("LK_ENCODE_CACHE") == "0":
+        logging.info("[LKH3] 编码缓存已按 LK_ENCODE_CACHE=0 旁路 —— 本镜完整重编码")
         return clip.encode_from_tokens_scheduled(tokens)
     clip_ref = weakref.ref(clip)
     key = (clip_ref, cache_key)

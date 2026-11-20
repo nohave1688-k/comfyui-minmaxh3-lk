@@ -30,13 +30,22 @@ import folder_paths
 import nodes as comfy_nodes
 import torch
 from comfy_api.latest import io
+import comfy.model_prefetch
 
 import comfy.nested_tensor
 import comfy.samplers
 import comfy.utils
 
 from .conditioning import build_conditioning
-from .core import RUNTIME_TYPE, VramLedger, empty_av_latent, nested_av_parts, runtime_parts
+from .core import (
+    CARRY_AUDIO_STEPS,
+    CARRY_TOKENS,
+    RUNTIME_TYPE,
+    VramLedger,
+    empty_av_latent,
+    nested_av_parts,
+    runtime_parts,
+)
 from . import bundle as bundle_mod
 from .sampling import (
     DEFAULT_SAMPLER_NAME,
@@ -65,9 +74,52 @@ DEFAULT_OVERLAP = 20
 # Latent continuation (the 'latent_continue' toggle): carry the previous
 # segment's last 7 latent tokens (22 pixel frames on H3's 17n+5 grid) as
 # the next segment's first tokens, held at sigma 0 via noise_mask=0.
-CARRY_TOKENS = 7
-CARRY_FRAMES = 22
-CARRY_AUDIO_STEPS = 36
+CARRY_FRAMES = 22  # CARRY_TOKENS/CARRY_AUDIO_STEPS 从 .core 导入（单一事实来源）
+
+# 权重预取子系统（aimdo host_buffer / malloc graph）的瞬时失败标记：这类错误
+# 重跑即好（文件锁/IO 抖动/编译状态损坏），逐镜清理后重试即可自愈——
+# 无人值守挂机的核心保障。非此类错误照常上抛。
+_TRANSIENT_PREFETCH_MARKERS = (
+    "hostbuf_file_reader_read failed",
+    "aimdo memory compile error",
+    "malloc_graph_abort",
+    "hostbuf_file_reader_prepare",
+)
+
+
+def _is_transient_prefetch_error(exc: BaseException) -> bool:
+    text = str(exc)
+    return any(marker in text for marker in _TRANSIENT_PREFETCH_MARKERS)
+
+
+_AIMDO_DEGRADED = False
+
+
+def _degrade_aimdo_malloc_graph() -> None:
+    """aimdo malloc graph 编译反复失败时的精准降级（2026-11-20 用户实测：
+    干净重启后确定性复现——非碎片化，是该编译器对特定装载序列的 bug）。
+
+    **只断 malloc graph 编译（disable_comfy_compiler），不动 aimdo_enabled**
+    ——aimdo_enabled 是 DynamicVRAM 装载策略的总开关（memory_management/
+    model_patcher/ops 多处消费），禁它会回退 legacy 装载、复发旧日精修 OOM。
+    malloc graph 只是「CUDA malloc 序列编译缓存」，失去它仅装载稍慢；
+    本工作流多日实测它的编译/abort 失败是队列死亡的第一大来源，收益远
+    低于代价。进程级持久，重启 ComfyUI 可恢复。
+    """
+    global _AIMDO_DEGRADED
+    if _AIMDO_DEGRADED:
+        return
+    _AIMDO_DEGRADED = True
+    try:
+        import comfy.cli_args as _cli
+        _cli.args.disable_comfy_compiler = True
+    except Exception:
+        pass
+    logging.warning(
+        "[LKH3] comfy_aimdo 的 malloc graph 编译在本工作流反复失败（该子系统 "
+        "bug，非本包问题）——已禁用 malloc graph 编译：模型装载回退普通 malloc "
+        "路径，速度略降但不再触发 aimdo 编译/abort 错误。进程级持久，重启可恢复。"
+    )
 # Shared with the lanxi pack on purpose: the storyboard node's plan must stay
 # connectable to BOTH packs' long-video samplers (and the lanxi studio's plan
 # to ours), so the socket type keeps the original LANXI id.
@@ -864,15 +916,81 @@ def _collapse_av_mask(av_latent):
     return video_mask, audio_mask
 
 
+def _carry_backtrack_start(first_entries, start, plan, seed, seed_policy, sampling_payload):
+    """真值链自动回溯：子集起跑时沿台账向回走，返回最近「新鲜」上游之后的位置。
+
+    背景（2026-11-20 续接世代盲区定案）：2026-11-18 频闪定案把上游 spec 走查
+    降为告警（拒绝续接=冷启动=网格相位漂移），起跑续接只查身份/形状不查世代
+    ——「改下游+静音上游」时起跑镜以过期上游的存储尾部为上文续接，头部延续
+    旧世代；锐度锚参考图又从同一条过期尾部解码，双重注入（实测：伴生图重建
+    工作流改提示词后单镜测试四跑，头部全是旧片内容）。
+
+    回溯语义：过期上游不续接，先重采再续接。
+    - 返回 start：无过期上游（单镜改镜工作流零扰动，行为与今天逐位一致）。
+    - 返回更小起点：本轮先重采回溯区间再续接原请求镜——区间内的镜改过未
+      重跑，最终整片跑时反正要级联重采，总账不变，只是提前付。
+    - 台账缺条目（从未跑过）是回溯边界：从未采样不是「编辑未重跑」，不自动
+      扩跑（那会是无限定成本），其下一镜按原方式冷启动。
+    - 续接内容漂移（上游重跑过、下游没跟上）不在此处理：运行时键的 carry
+      哈希天然覆盖（上游字节变 → 下游键失配 → 自动重采），无需回溯介入。
+
+    LK_CARRY_GENERATION=loose：退回旧行为（告警+照旧续接过期尾），单镜快速
+    预览、不在乎接缝世代的逃生舱（沿 LK_SEGMENT_CACHE/LK_BUNDLE_ROOT 惯例）。
+    """
+    if os.environ.get("LK_CARRY_GENERATION", "").strip().lower() == "loose":
+        return start
+    k = start - 1
+    while k >= 0:
+        entry = first_entries.get(str(k))
+        if entry is None:
+            break  # 从未跑过：不是「编辑未重跑」，回溯到此为止（其下一镜冷启动）
+        back_seed = int(seed) if seed_policy == "fixed" else int(seed) + k
+        back_spec = bundle_mod.spec_hash(plan, k, back_seed, sampling_payload,
+                                         bundle_mod.PASS_FIRST)
+        if entry.get("spec_hash") == back_spec:
+            break  # 新鲜祖先：从它续接，世代纯
+        k -= 1
+    return k + 1
+
+
+def _clip_grid_misaligned(spans):
+    """H3 解码网格对齐检查：返回违反不变量的 (镜头号, 期望起点相位, 实际相位)。
+
+    每个镜头内容的原生 clip 网格以存储窗口的 token 0 为界（VAE 编码按 17n+5
+    帧格切片），裁掉 CARRY_TOKENS=7 的续接头后网格相位平移 7%5=2。解码窗口
+    按全片 token 流 ≡0 (mod 5) 滑动，只有镜头起点偏移 ≡ 裁剪量 (mod 5)
+    （未裁剪 ≡0 / 裁头 ≡2）时窗口与内容网格同相；错相时每个解码 blend 区
+    首帧（17 帧周期）出现曝光冲击（2026-11-18 频闪根因，实测脉冲 4.8 倍于
+    基线）。链式裁剪跑天然满足（裁剪跨度 ≡0 使边界恒 ≡2）；冷启动镜头
+    （无续接头、全长 ≡2）使其后所有边界相位漂移。
+    """
+    bad = []
+    offset = 0
+    for shot, tokens, cropped in spans:
+        phase = offset % 5
+        expect = (CARRY_TOKENS if cropped else 0) % 5
+        if phase != expect:
+            bad.append((shot, expect, phase))
+        offset += int(tokens)
+    return bad
+
+
 def _assemble_whole_av_latent(collected, audio_mode, latent_continue, start, end, plan=None):
     """Concatenate the executed segments into one whole-video AV latent.
 
-    Carried heads are already trimmed by the caller, so the packed latent
-    decodes 1:1 into the concatenated output frames.  ``lk_layout`` records the
-    per-segment token counts (the refine pass's slicing map).
+    Carried heads are already trimmed by the caller (except single-shot runs,
+    which keep the head and record it via ``lk_layout["head_trim"]`` — see the
+    single-shot note in run_long_video), so the packed latent decodes into the
+    concatenated output frames.  ``lk_layout`` records the per-segment token
+    counts (the refine pass's slicing map).
     """
     video = torch.cat([item["video"] for item in collected], dim=2)
     audio = torch.cat([item["audio"] for item in collected], dim=-1)
+    head_trim = None
+    if collected and collected[0].get("_head_kept"):
+        # run 首段整窗输出（窗口含续接头：上一镜尾 7 token/36 音频步）——
+        # 解码后由 AVDecode 裁掉头 CARRY_FRAMES 帧/CARRY_AUDIO_STEPS 音频步。
+        head_trim = {"video_frames": CARRY_FRAMES, "audio_steps": CARRY_AUDIO_STEPS}
     entries = []
     video_offset = 0
     audio_offset = 0
@@ -889,6 +1007,18 @@ def _assemble_whole_av_latent(collected, audio_mode, latent_continue, start, end
         })
         video_offset += tokens
         audio_offset += audio_steps
+    misaligned = _clip_grid_misaligned(
+        (e["segment"], e["video_tokens"], bool(item.get("cropped")))
+        for e, item in zip(entries, collected)
+    )
+    if misaligned:
+        detail = "、".join(f"镜{s}(起点相位{p},应为{xp})" for s, xp, p in misaligned)
+        logging.warning(
+            "[LKH3] 解码网格错位：%s——这些镜头的起点 token 相位不满足 ≡裁剪量(mod 5)，"
+            "整片解码将在每个 17 帧周期的 blend 区首帧出现曝光冲击（周期性频闪）。"
+            "起因通常是起跑镜冷启动（无续接头）使其后边界相位漂移——请重跑草稿臂让"
+            "起跑镜续接上一镜尾部（latent_continue 关闭的多镜片属已知代价）。", detail,
+        )
     out = {
         "samples": comfy.nested_tensor.NestedTensor((video, audio)),
         "gh_h3_audio_mode": audio_mode or "native",
@@ -899,6 +1029,7 @@ def _assemble_whole_av_latent(collected, audio_mode, latent_continue, start, end
             "range": {"start": start + 1, "end": end + 1},
             "video_hw": [int(video.shape[3]), int(video.shape[4])],
             "segments": entries,
+            **({"head_trim": head_trim} if head_trim else {}),
         },
     }
     if any(item["video_mask"] is not None or item["audio_mask"] is not None for item in collected):
@@ -919,6 +1050,158 @@ def _assemble_whole_av_latent(collected, audio_mode, latent_continue, start, end
         )
     return out
 
+
+
+
+
+class LKH3LoadFirstPassGH(io.ComfyNode):
+    """一跑接力（束）：从项目束载入已完成的草稿（一跑）分段缓存，重建打包
+    AV latent——二跑臂（学习型放大→精修→解码）的接力入口。
+
+    有了它，「草稿→审片→接力」不再重排整条工作流：草稿阶段静音成片解码
+    （整条二跑臂因惰性求值不执行）；审片满意后静音草稿解码、解静音本节点
+    所在的二跑臂再点队列——一跑采样链完全不执行，放大/精修走各自的逐镜
+    缓存，接力队列分钟级。
+
+    注意：接力载入的是【草稿时】的一跑结果。草稿之后改过提示词/参数的镜，
+    其束内条目的 spec 已与当前规格不符——先重跑草稿臂（anchor 模式只重采
+    被改的镜）再接力。
+    """
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="LKH3LoadFirstPass",
+            display_name="MiniMaxH3 一跑接力（LK）",
+            category="LK/MiniMax H3 Integration",
+            description="Loads the cached first-pass draft from the project bundle as a packed AV latent.",
+            inputs=[
+                io.Custom(SEGMENT_TYPE).Input(
+                    "segments", display_name="分段计划",
+                    tooltip="接 MiniMaxH3 长视频编排 的 分段计划 输出——提供项目束目录、镜范围与画布身份。",
+                ),
+            ],
+            outputs=[
+                io.Latent.Output(
+                    "av_latent", display_name="AV潜空间",
+                    tooltip="重建的一跑草稿打包 AV latent（含 lk_layout）——接 学习型放大 的 av_latent，开始接力。",
+                ),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, segments):
+        plan = segments if isinstance(segments, dict) else None
+        if not plan or not plan.get("segments"):
+            raise ValueError(
+                "一跑接力 缺少 分段计划——请把 MiniMaxH3 长视频编排 的 分段计划 输出连到本节点。"
+            )
+        bundle_dir = plan.get("bundle_dir")
+        if not bundle_dir or not plan.get("cache_enabled"):
+            raise ValueError(
+                "一跑接力需要项目束缓存（束目录全自动：output/LK_H3_projects/ 按片建束；"
+                "LK_BUNDLE_ROOT 可换根）——缓存被 LK_SEGMENT_CACHE=0 关闭时本节点不可用。"
+            )
+        # plan["range"] 是 1 基闭区间（与一跑/精修消费者同口径 -1）
+        rng = plan.get("range") or {}
+        start = int(rng.get("start", 1)) - 1
+        end = int(rng.get("end", plan.get("count", 1))) - 1
+        manifest = bundle_mod.load_manifest(bundle_dir) or {}
+        first_entries = manifest.get("first") or {}
+        collected = []
+        cropped_flags = []
+        audio_mode = None
+        for index in range(start, end + 1):
+            entry = first_entries.get(str(index))
+            if not entry:
+                raise RuntimeError(
+                    f"镜头{index + 1} 没有一跑缓存——先跑一次草稿（一跑）。束按片身份自动"
+                    "定位（换模型/画布/镜数会换束目录，日志的 项目束 行可查当前路径）。"
+                )
+            data = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_FIRST, index,
+                                           key=entry.get("key"))
+            if data is None:
+                raise RuntimeError(
+                    f"镜头{index + 1} 的缓存文件缺失（键 {str(entry.get('key'))[:8]}…）——"
+                    "束目录被清理过，请重跑草稿臂补齐后再接力。"
+                )
+            # 存量首采含续接头（首镜除外，见台账 carry_hash）：接力重建按同一
+            # 规则裁回纯跨度，Σ 与张量严格一致，下游（放大/精修/解码）免治愈。
+            carried = entry.get("carry_hash") not in (None, "", "none")
+            cropped_flags.append(bool(carried))
+            # min 钳位与一跑命中路径同源（MIN_DURATION 保证当前恒等，防的是
+            # 未来更短分镜下多裁真内容）
+            ct = min(CARRY_TOKENS, int(data["video"].shape[2])) if carried else 0
+            ca = min(CARRY_AUDIO_STEPS, int(data["audio"].shape[-1])) if carried else 0
+            video = data["video"][..., ct:, :, :]
+            audio = data["audio"][..., ca:]
+            if int(video.shape[2]) < 1:
+                raise RuntimeError(f"镜头{index + 1} 裁除续接头后为空——缓存异常，请重跑草稿臂。")
+            collected.append({
+                "segment": index + 1,
+                "video": video.contiguous(),
+                "audio": audio.contiguous(),
+                "audio_mode": entry.get("audio_mode"),
+            })
+            audio_mode = audio_mode or entry.get("audio_mode")
+        video = torch.cat([item["video"] for item in collected], dim=2)
+        audio = torch.cat([item["audio"] for item in collected], dim=-1)
+        entries = []
+        video_offset = audio_offset = 0
+        for item in collected:
+            tokens = int(item["video"].shape[2])
+            steps = int(item["audio"].shape[-1])
+            entries.append({
+                "segment": item["segment"],
+                "video_offset": video_offset, "video_tokens": tokens,
+                "audio_offset": audio_offset, "audio_steps": steps,
+                "frames": _pixel_frames_from_latent_t(tokens),
+            })
+            video_offset += tokens
+            audio_offset += steps
+        # 解码网格不变量（起点 ≡ 裁剪量 mod 5）：违反 = 出片 17 帧周期频闪
+        # （2026-11-18 定案根因）。全片接力（start==0）是成片入口，受控中止；
+        # 片段接力（start>0）的对齐依赖未载入的上游内容，载入端无法修复——
+        # 降级为告警放行（片段自身的首镜/链内错位属已知代价）。
+        misaligned = _clip_grid_misaligned(
+            (e["segment"], e["video_tokens"], cropped)
+            for e, cropped in zip(entries, cropped_flags)
+        )
+        if misaligned:
+            detail = "、".join(f"镜{s}(起点相位{p},应为{xp})" for s, xp, p in misaligned)
+            if start == 0:
+                raise RuntimeError(
+                    f"一跑接力中止：{detail} 的缓存跨度破坏 H3 解码网格对齐——冷启动镜头"
+                    "（起跑时没有续接上一镜尾部）使其后镜头边界相位漂移，出片会出现 17 帧"
+                    "周期频闪与硬切接缝。请先重跑一次草稿臂（覆盖这些镜头的范围即可；新版"
+                    "一跑会让起跑镜自动续接上一镜尾部，对齐随之恢复），再重新接力。"
+                )
+            logging.warning(
+                "[LKH3] 片段接力（镜头%d起）解码网格错位：%s——片段潜空间的解码网格从"
+                "自身 0 重启：起跑镜若是裁剪跨度（期望相位 2）必落在片段相位 0 上；片内"
+                "冷启动跨度（全长 ≡2）也会使其后边界相位漂移。两种来源都无法在载入端"
+                "修复（对齐依赖未载入的上游内容）——片段单独出片时这些镜头的解码 "
+                "blend 区会出现 17 帧周期曝光冲击；整片接力不受片段重启影响。",
+                start + 1, detail,
+            )
+        out = {
+            "samples": comfy.nested_tensor.NestedTensor((video, audio)),
+            "gh_h3_audio_mode": audio_mode or plan.get("audio_mode") or "native",
+            "lk_layout": {
+                "version": 1,
+                "pass": "first",
+                "latent_continue": bool(plan.get("latent_continue", True)),
+                "range": {"start": start + 1, "end": end + 1},
+                "video_hw": [int(video.shape[3]), int(video.shape[4])],
+                "segments": entries,
+            },
+        }
+        logging.info(
+            "[LKH3] 一跑接力：已从束 %s 载入镜头 %d-%d（%d token，续接头已裁）——接力用的是"
+            "草稿时的结果；改过提示词/参数的镜请先重跑草稿臂",
+            os.path.basename(bundle_dir), start + 1, end + 1, int(video.shape[2]),
+        )
+        return io.NodeOutput(out)
 
 def _external_sampler_for(av_latent, external_sampler):
     """Validate an externally handed-in dual-clock KSAMPLER against THIS latent.
@@ -1034,7 +1317,7 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                    free_between_segments, context_noise=0.0,
                    video_vae=None, audio_vae=None, clip=None, prebuilt=None,
                    external_noise=None, external_sigmas=None, external_sampler=None,
-                   sharpness_anchor=False, model_tag=""):
+                   model_tag=""):
     plan = segments
     if not isinstance(plan, dict) or not plan.get("segments"):
         raise ValueError("Connect the storyboard node's 'segments' output to the long video sampler.")
@@ -1048,10 +1331,15 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
         plan["audio_vae"] = audio_vae
     start = int(plan["range"]["start"]) - 1
     end = int(plan["range"]["end"]) - 1
+    requested_start = start  # 回溯前的编排请求起点（预构建条件化属于它，见回溯落点）
     latent_continue = bool(plan.get("latent_continue", True))
     context_noise = _finite_clamp(context_noise, 0.0, 0.0, 1.0)
-    sharpness_anchor = bool(sharpness_anchor)
-    anchor_tail_image = None   # previous shot's decoded last frame (pixels)
+    # 锐度锚 = 编排节点的片级开关（plan 携带；键缺省按关处理，兼容外来 plan）。
+    # P2 台账规则之后「锚定⇒键匹配⇒命中不采样」，实际采样的镜头续接永远取
+    # 当前世代内容——「旧锚点续接 + 新尾帧参考混世代」结构上不可能发生，
+    # 锚点模式与锐度锚可同开（互斥守卫已删，见 2026-11-18 定案）。
+    sharpness_anchor = bool(plan.get("sharpness_anchor", False))
+    anchor_tail_image = None  # previous shot's decoded last frame (pixels)
     lora_cache = _lora_cache()
     clip = plan.get("clip")
     prebuilt_bundle = None
@@ -1061,9 +1349,6 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
         if clip is None:
             clip = prebuilt_clip
     preview = plan.get("preview") or {}
-    progress = None
-    if getattr(comfy.utils, "PROGRESS_BAR_ENABLED", True):
-        progress = comfy.utils.ProgressBar(max(1, int(steps)) * max(1, end - start + 1))
     previous_samples = None
     collected = []
     audio_mode = None
@@ -1094,16 +1379,26 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
     # release_clip=true shows up in the console as the TE hot-reload hazard it
     # is instead of silently degrading reference embeddings.
     if logging.getLogger().isEnabledFor(logging.INFO):
+        # 外接 SIGMAS（SCA 的 sigmas 口接自定义调度）时，steps 控件不参与
+        # 采样——实际步数 = 外接 σ 表长度-1，日志必须写实际生效值防误导
+        # （2026-11-20 用户实测反馈）。
+        eff_steps = (len(external_sigmas) - 1) if external_sigmas is not None else int(steps)
+        _steps_src = "外接调度" if external_sigmas is not None else "控件"
         logging.info(
-            "[LKH3] 一跑分段启动: 镜头%d-%d 步数=%d release_clip=%s 续接加噪=%.2f 预构建=%s",
-            start + 1, end + 1, int(steps), bool(release_clip),
-            float(context_noise), prebuild,
+            "[LKH3] 一跑分段启动: 镜头%d-%d 步数=%d(%s) release_clip=%s 续接加噪=%.2f 预构建=%s 锐度锚=%s",
+            start + 1, end + 1, eff_steps, _steps_src, bool(release_clip),
+            float(context_noise), prebuild, sharpness_anchor,
         )
+        _degrade_aimdo_malloc_graph()
 
     # 分段缓存（项目束，Composer 填了「项目目录」才启用）：键 = 本镜规格
     # hash + 上一镜输出 hash 的递归链，规格或上游任一变化即 miss。
     bundle_dir = plan.get("bundle_dir")
     cache_on = bool(plan.get("cache_enabled")) and bool(bundle_dir)
+    if cache_on:
+        # 束路径每轮必打：手动路径与自动子束（output/LK_H3_projects/<film_key>）
+        # 是两套物理缓存，project_dir 摇摆 = 静默换账本—— miss 谜团的最大来源。
+        logging.info("[LKH3] 项目束：%s", bundle_dir)
     cache_manifest = None
     first_entries = {}
     if cache_on:
@@ -1133,49 +1428,65 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                     "sampler": type(external_sampler).__name__ if external_sampler is not None else None,
                 }}
 
+    # 真值链自动回溯（2026-11-20 续接世代盲区根治）：在载入起跑续接之前，
+    # 把 start 回退到最近「新鲜」上游（台账 spec 与当前一致）之后——过期上游
+    # 不再被静默续接，先重采再续接（语义见 _carry_backtrack_start docstring）。
+    if cache_on and start > 0 and previous_samples is None:
+        _new_start = _carry_backtrack_start(
+            first_entries, start, plan, seed, seed_policy, _sampling_key_payload())
+        if _new_start != start:
+            logging.warning(
+                "[LKH3] 缓存：镜头%d 起跑续接的上游台账规格与当前不符（改过未重跑）"
+                "——真值链自动回溯：本轮从镜头%d 起跑，先重采镜头%d-%d 再续接本镜"
+                "（回溯区间的镜最终成片反正要重采，总账不变；快速预览逃生舱 "
+                "LK_CARRY_GENERATION=loose）",
+                requested_start + 1, _new_start + 1, _new_start + 1, requested_start,
+            )
+            start = _new_start
+            if prebuilt_bundle is not None:
+                # 预构建条件化属于旧起跑镜；回溯后该镜位于链中段，其锐度锚参考
+                # 必须由链内构建注入（预构建无法携带上一镜尾帧参考），弃用重建。
+                prebuilt_bundle = None
+
     # 中段起跑的接缝正确性：束内有上一镜缓存时，载入其尾部 latent 作为
-    # 续接起点（与整片跑的续接逐位一致）。两道门禁，缺一不可：
-    # 1) manifest 门禁——上一镜的台账条目存在且 spec_hash 与当前规格一致
-    #    （画布/提示词/参考/参数都没变，它的尾巴才是同内容同形状的）。
-    #    身份变更（换画布等）会重开台账 → 旧台账条目消失 → 不再认旧尾巴，
-    #    否则共享束目录里跨画布的残量文件会带着错误形状炸掉 _carry_latent。
-    # 2) 形状守卫——载入后 C/H/W 与 plan 画布不符同样放弃续接、冷启动。
+    # 续接起点（与整片跑的续接逐位一致）。门禁只保留「身份/形状」两层：
+    # 1) 台账条目存在且缓存文件在——身份变更（换画布等）会重开台账，条目
+    #    消失即冷启动，防止共享束目录里跨画布的残量文件炸掉 _carry_latent；
+    # 2) 载入后 C/H/W 与 plan 画布相符。
+    # 2026-11-18 频闪根因定案后，【上游 spec 走查不再拒绝续接】（降级为告警）：
+    # spec payload 含锐度锚等条件开关，开关翻转（如锚点互斥联动）会让全部
+    # 上游台账失配——旧逻辑由此把起跑镜打成冷启动（无续接头、跨度全长
+    # T≡2 mod 5），使其后所有镜头边界相位漂移、破坏 H3 解码网格不变量
+    # （起点 ≡ 裁剪量 mod 5），整片解码出现 17 帧周期频闪（实测脉冲 4.8 倍
+    # 于基线），接缝同时变成硬切。而上一镜【当前存储内容】就是成片在该位置
+    # 实际播放的内容，续接它永远不错；上游真正变更后的自愈由 carry 哈希链
+    # 完成（上游重跑 → 下一镜键失配 → 自动重采）。代价：曾以冷启动键
+    # （carry="none"）落盘的存量镜会 miss 重采一次，之后恢复命中。
+    # 2026-11-20 回溯落地后，默认路径的过期上游已在上方回溯处理——本走查仅
+    # LK_CARRY_GENERATION=loose（旧行为逃生舱）可达，保留为定量告警。
     if cache_on and start > 0 and previous_samples is None:
         prev_entry = first_entries.get(str(start - 1))
-        carry_allowed = False
-        if prev_entry is not None:
-            prev_seed = int(seed) if seed_policy == "fixed" else int(seed) + (start - 1)
-            prev_spec = bundle_mod.spec_hash(
-                plan, start - 1, prev_seed, _sampling_key_payload(),
-                bundle_mod.PASS_FIRST,
+        if prev_entry is None or not bundle_mod.has_segment(
+                bundle_dir, bundle_mod.PASS_FIRST, start - 1, key=prev_entry.get("key")):
+            logging.info(
+                "[LKH3] 缓存：镜头%d 没有上一镜缓存——本镜冷启动"
+                "（镜头1属正常；其余情况请检查束目录是否被清理——日志的 项目束 行可查路径）", start
             )
-            carry_allowed = prev_entry.get("spec_hash") == prev_spec \
-                and bundle_mod.has_segment(bundle_dir, bundle_mod.PASS_FIRST, start - 1,
-                                       key=prev_entry.get("key"))
-            # 单级门禁不够：start-1 的 spec 不含上游镜头的内容（改了镜头 k 的
-            # 提示词、本次从 k+2 起跑时，start-1 的 spec 照旧）——沿 manifest
-            # 反向逐镜重算 spec，第一处不符即拒绝续接（纯台账比对，零 IO）。
-            for back in range(start - 2, -1, -1):
+        else:
+            # 上游 spec 走查（纯台账比对，零 IO）：只为告警定量——哪些镜在
+            # 当前规格下需要重跑。不再据此拒绝续接（见上方块注释）。
+            stale_upstream = []
+            for back in range(start - 1, -1, -1):
                 back_entry = first_entries.get(str(back))
                 if back_entry is None:
-                    # 台账缺失 = 从未跑过，不是"变更"——跳过（无法证伪）。
-                    # 若按缺失拒绝，会把"5-11 跑过一次后单跑 11"这类文档化的
-                    # 子集重跑工作流打成冷启动（v14 的日常就是单镜重跑）。
-                    continue
+                    continue  # 从未跑过 ≠ 变更，无法证伪
                 back_seed = int(seed) if seed_policy == "fixed" else int(seed) + back
                 back_spec = bundle_mod.spec_hash(
                     plan, back, back_seed, _sampling_key_payload(),
                     bundle_mod.PASS_FIRST,
                 )
                 if back_entry.get("spec_hash") != back_spec:
-                    carry_allowed = False
-                    break
-            if not carry_allowed:
-                logging.info(
-                    "[LKH3] 缓存：镜头%d 的上游台账与当前规格不符（上游存在变更后未重跑的镜头），"
-                    "放弃载入旧尾巴、本镜冷启动", start
-                )
-        if carry_allowed:
+                    stale_upstream.append(back + 1)
             prev_data = bundle_mod.load_segment(bundle_dir, bundle_mod.PASS_FIRST, start - 1,
                                      key=prev_entry.get("key"))
             pv, pa = (prev_data or {}).get("video"), (prev_data or {}).get("audio")
@@ -1189,10 +1500,43 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                 )
             else:
                 previous_samples = comfy.nested_tensor.NestedTensor((pv, pa))
-                logging.info(
-                    "[LKH3] 缓存：载入镜头%d 尾部作为起跑续接（接缝与整片一致）", start
-                )
+                if stale_upstream:
+                    logging.warning(
+                        "[LKH3] 缓存：镜头%d 起跑续接保留，但上游镜头 %s 的台账规格与当前"
+                        "不符（条件开关翻转或参数改动后未重跑）——本镜以上一镜当前存储"
+                        "内容为上文续接（接缝与成片一致）；这些上游镜重跑后，续接哈希链"
+                        "会让下游自动重采。", start, stale_upstream
+                    )
+                else:
+                    logging.info(
+                        "[LKH3] 缓存：载入镜头%d 尾部作为起跑续接（接缝与整片一致）", start
+                    )
+                if sharpness_anchor and plan.get("video_vae") is not None:
+                    # 子集起跑的锐度锚参考：整片跑里它来自上一镜【本次采样】的
+                    # 末帧；起跑时上一镜不在本次运行，解码其存储窗口末帧。命中
+                    # 镜的存储窗口与整片跑的输出逐位相同 → 参考图逐位一致 →
+                    # 「子集采的镜 = 整片在该位置会采的镜」（键与内容双重等价）。
+                    try:
+                        with torch.no_grad():
+                            _ptail = pv[..., -2:, :, :] if int(pv.shape[2]) >= 2 else pv
+                            _pframes = plan["video_vae"].decode(_ptail)
+                            if _pframes.ndim == 5:
+                                _pframes = _pframes.reshape(-1, *_pframes.shape[-3:])
+                            anchor_tail_image = _pframes[-1:].clamp(0.0, 1.0).detach().to("cpu")
+                        logging.info(
+                            "[LKH3] 缓存：镜头%d 起跑续接——上一镜存储尾帧已解码为锐度锚"
+                            "参考（与整片跑同源同值）", start
+                        )
+                    except Exception as _err:
+                        logging.warning(
+                            "[LKH3] 镜头%d 起跑锐度锚参考解码失败（跳过）: %s", start, _err
+                        )
+                        anchor_tail_image = None
 
+    # 进度条在回溯定起点之后建：回溯会扩大本轮区间，总步数按实际范围计。
+    progress = None
+    if getattr(comfy.utils, "PROGRESS_BAR_ENABLED", True):
+        progress = comfy.utils.ProgressBar(max(1, int(steps)) * max(1, end - start + 1))
     ledger = VramLedger("一跑")
     for index in range(start, end + 1):
         segment = plan["segments"][index]
@@ -1223,13 +1567,30 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
             )
             _entry = first_entries.get(str(index)) or {}
             _spec_stable = _entry.get("spec_hash") == cache_spec
+            _film_key = plan.get("film_key")
             if (str(plan.get("carry_source") or "chained").startswith("anchor")
                     and index > start and _spec_stable and previous_samples is not None):
-                anchor_tail = bundle_mod.load_anchor_tail(bundle_dir, index - 1)
+                anchor_tail = bundle_mod.load_anchor_tail(bundle_dir, index - 1, film_key=_film_key)
                 if anchor_tail is not None:
-                    carry_samples = comfy.nested_tensor.NestedTensor(anchor_tail)
-                    if logging.getLogger().isEnabledFor(logging.INFO):
-                        logging.info("[LKH3] 镜头%d 续接 = 锚点库固定上文（未编辑：区间截断）", index + 1)
+                    # 形状守卫（R1-B 发现2：锚点无身份键时代/外来目录的陈旧锚点）。
+                    # 期望画布从 plan 推（与起跑续接守卫同口径）——此处不能引用
+                    # `video`（run_long_video 无此变量，2026-11-20 用户实测 NameError）。
+                    _exp_h = int(plan.get("height") or 0) // 16
+                    _exp_w = int(plan.get("width") or 0) // 16
+                    if (int(anchor_tail[0].shape[3]), int(anchor_tail[0].shape[4])) != (_exp_h, _exp_w):
+                        logging.warning(
+                            "[LKH3] 镜头%d 锚点画布 %dx%d 与当前 %dx%d 不符——当作缺失",
+                            index + 1, anchor_tail[0].shape[4], anchor_tail[0].shape[3],
+                            _exp_w, _exp_h,
+                        )
+                    # ledger 规则（R1-B 发现3：键在锚点尾哈希与链式整窗哈希间摆动
+                    # → 编辑区间第二轮全 miss 且草稿被改写）：只在本镜台账记录的
+                    # carry 就是该锚点（= 草稿时代以锚点续接生成）时才锚定——
+                    # 编辑区间内的镜（台账=链式哈希）保持链式命中，区间语义跨轮稳定。
+                    elif bundle_mod.pair_hash(*anchor_tail) == _entry.get("carry_hash"):
+                        carry_samples = comfy.nested_tensor.NestedTensor(anchor_tail)
+                        if logging.getLogger().isEnabledFor(logging.INFO):
+                            logging.info("[LKH3] 镜头%d 续接 = 锚点库固定上文（未编辑：区间截断）", index + 1)
             if carry_samples is not None:
                 pv, pa = carry_samples.unbind()
                 cache_carry = bundle_mod.pair_hash(pv, pa)
@@ -1308,29 +1669,53 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                 carried = carry_t > 0
             seg_model = None
         else:
-            seg_model = _apply_model_loras(model, segment.get("loras") or [], lora_cache)
-            carried = bool(latent_continue and carry_samples is not None)
-            if carried:
-                bundle = dict(bundle)
-                bundle["av_latent"], carry_t, carry_a = _carry_latent(
-                    carry_samples, bundle["av_latent"], context_noise=float(context_noise)
-                )
-                carried = carry_t > 0
-            _seg_v = nested_av_parts(bundle["av_latent"])[0]
-            ledger.begin(
-                f"一采(镜头{index + 1})",
-                tokens=int(_seg_v.shape[2]) * int(_seg_v.shape[3]) * int(_seg_v.shape[4]),
-            )
-            samples = _sample_bundle(
-                seg_model, bundle,
-                steps=int(steps), shift_video=float(shift_video), shift_audio=float(shift_audio),
-                sampler_name=sampler_name, scheduler=scheduler, seed=seg_seed, cfg=float(cfg),
-                progress=progress,
-                external_noise=external_noise, external_sigmas=external_sigmas,
-                external_sampler=external_sampler, schedule_tag=f"(一采镜头{index + 1})",
-            )
-            ledger.end()
-            del _seg_v
+            # 无人值守自愈：权重预取瞬时失败 → 清理状态重试本镜（同种子确定性
+            # 重生成，最多 2 次重试）。缓存落盘只发生在成功之后。
+            for _attempt in range(3):
+                try:
+                    seg_model = _apply_model_loras(model, segment.get("loras") or [], lora_cache)
+                    carried = bool(latent_continue and carry_samples is not None)
+                    if carried:
+                        bundle = dict(bundle)
+                        bundle["av_latent"], carry_t, carry_a = _carry_latent(
+                            carry_samples, bundle["av_latent"], context_noise=float(context_noise)
+                        )
+                        carried = carry_t > 0
+                    _seg_v = nested_av_parts(bundle["av_latent"])[0]
+                    ledger.begin(
+                        f"一采(镜头{index + 1})",
+                        tokens=int(_seg_v.shape[2]) * int(_seg_v.shape[3]) * int(_seg_v.shape[4]),
+                    )
+                    samples = _sample_bundle(
+                        seg_model, bundle,
+                        steps=int(steps), shift_video=float(shift_video), shift_audio=float(shift_audio),
+                        sampler_name=sampler_name, scheduler=scheduler, seed=seg_seed, cfg=float(cfg),
+                        progress=progress,
+                        external_noise=external_noise, external_sigmas=external_sigmas,
+                        external_sampler=external_sampler, schedule_tag=f"(一采镜头{index + 1})",
+                    )
+                    ledger.end()
+                    del _seg_v
+                    break
+                except RuntimeError as e:
+                    ledger.end()
+                    if _attempt >= 2 or not _is_transient_prefetch_error(e):
+                        raise
+                    # aimdo 编译类错误（memory compile error / malloc_graph_abort）
+                    # 在该装载序列上确定性复现——重试无意义，直接降级 malloc graph
+                    # （模型装载回退普通路径）后重试。
+                    if "aimdo" in str(e).lower() or "malloc_graph" in str(e).lower():
+                        _degrade_aimdo_malloc_graph()
+                    logging.warning(
+                        "[LKH3] 镜头%d 遇到瞬时权重预取失败（%s）——清理编译状态后重试 %d/2",
+                        index + 1, str(e)[:100], _attempt + 1,
+                    )
+                    try:
+                        comfy.model_prefetch.cleanup_prefetch_queues()
+                    except Exception:
+                        pass  # 清理自身失败不掩盖重试机会
+                    model_management.soft_empty_cache()
+                    gc.collect()
             if cache_on:
                 sv, sa = samples["samples"].unbind()
                 if bundle_mod.save_segment(bundle_dir, bundle_mod.PASS_FIRST, index, sv, sa,
@@ -1351,6 +1736,7 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                 bundle_mod.save_anchor_tail(
                     bundle_dir, index,
                     _av[..., -CARRY_TOKENS:], _aa[..., -CARRY_AUDIO_STEPS:],
+                    film_key=plan.get("film_key"),
                 )
             # ``samples`` is the segment's output dict; carry its nested latent
             # tensor into the next segment.
@@ -1376,7 +1762,15 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
         seg_video, seg_audio = nested_av_parts(samples)
         seg_vmask, seg_amask = _collapse_av_mask(samples)
         absolute_start = None
-        if carried:
+        # run 首段（index==start）不裁头：裁头是为「段间拼接 1:1」服务的——
+        # run 输出的第一段若裁头，成片以裁剪跨度起步（起点相位 0、内容原生
+        # 相位 2），解码网格错位 → 17 帧周期频闪（2026-11-20 实测定案，单镜
+        # 与区间 run 同病）。改为首段整窗输出 + layout 记录 head_trim，
+        # AVDecode 解码整窗（相位对齐）后裁掉头帧/头音频。首段整窗 ≡2、后续
+        # 裁剪跨度 ≡0 → 后续段起点恒 ≡2 = 裁剪段期望相位，全链对齐（归纳
+        # 可证）。后续段（index>start）照旧裁头（段间拼接 1:1 语义）。
+        is_first_segment = (index == start)
+        if carried and not is_first_segment:
             seg_video = seg_video[..., carry_t:, :, :]
             seg_audio = seg_audio[..., carry_a:]
             if seg_vmask is not None:
@@ -1422,6 +1816,8 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
             "audio": seg_audio.detach().to("cpu"),
             "video_mask": None if seg_vmask is None else seg_vmask.detach().to("cpu"),
             "audio_mask": None if seg_amask is None else seg_amask.detach().to("cpu"),
+            "cropped": bool(carried) and not is_first_segment,
+            "_head_kept": bool(carried) and is_first_segment and carry_t > 0,
         })
         # No per-segment decode here: the packed AV latent is the node's output
         # and decoding happens in the downstream AV 解码 node.
@@ -1517,7 +1913,7 @@ class _SegmentedAVGuider:
     def __init__(self, model_patcher, plan, *, steps, shift_video, shift_audio,
                  sampler_name, scheduler, seed_policy, context_noise,
                  release_clip, free_between_segments, video_vae, audio_vae, prebuilt,
-                 sharpness_anchor=False, model_tag=""):
+                 model_tag=""):
         self.model_patcher = model_patcher
         self._plan = plan
         self._steps = int(steps)
@@ -1533,7 +1929,6 @@ class _SegmentedAVGuider:
         self._video_vae = video_vae
         self._audio_vae = audio_vae
         self._prebuilt = prebuilt
-        self._sharpness_anchor = bool(sharpness_anchor)
         self._model_tag = str(model_tag or "")
 
     def sample(self, noise, latent_image, sampler, sigmas,
@@ -1548,7 +1943,6 @@ class _SegmentedAVGuider:
             context_noise=self._context_noise,
             video_vae=self._video_vae, audio_vae=self._audio_vae,
             prebuilt=self._prebuilt,
-            sharpness_anchor=self._sharpness_anchor,
             model_tag=self._model_tag,
             # The SCA sampler is the whole-film contract object; per-segment
             # dual-clock samplers must be rebuilt against each segment's own
@@ -1603,14 +1997,6 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
                     tooltip="保持关闭（默认）：卸载后重新装载 int8 量化的 32B 文本编码器，热重载的量化状态与首次不一致，参考嵌入会退化——表现为首轮参考正常、后续排队参考丢失。开启仅省显存，代价是参考稳定性。",
                 ),
                 io.Boolean.Input("free_between_segments", default=True, advanced=True),
-                io.Boolean.Input(
-                    "sharpness_anchor", default=False, advanced=True,
-                    tooltip="锐度锚（长片防软化，实测有效）：每镜采样后解码其末帧，作为下一镜的附加参考图——时间注意力按上一镜真实锐度匹配，阻断逐镜向软漂移。与手动参考并存（占下一个空闲参考槽）。",
-                ),
-                io.String.Input(
-                    "model_tag", default="", advanced=True,
-                    tooltip="模型/外接LoRA标识：模型经 io.Model 连线后本包无法感知检查点与外接 LoraLoaderModelOnly 的任何变更（换检查点、调外接 LoRA 强度都不会 miss 缓存）。做了这类改动后把这里改成任意新值即可强制逐镜缓存 miss；留空 = 不参与缓存键。",
-                ),
                 io.Custom(RUNTIME_TYPE).Input(
                     "runtime", optional=True, display_name="解码设置",
                     tooltip="CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线即可。未连接时按模型设置名字加载。",
@@ -1637,7 +2023,7 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
                 sampler_name, scheduler,
                 seed_policy, context_noise,
                 release_clip=False, free_between_segments=True,
-                runtime=None, sharpness_anchor=False, model_tag=""):
+                runtime=None, model_tag=""):
         plan = segments
         if not isinstance(plan, dict) or not plan.get("segments"):
             raise ValueError("Connect the storyboard node's 'segments' output to the segment guider.")
@@ -1661,7 +2047,7 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
             release_clip=release_clip, free_between_segments=free_between_segments,
             video_vae=video_vae, audio_vae=audio_vae,
             prebuilt=None,
-            sharpness_anchor=sharpness_anchor, model_tag=model_tag,
+            model_tag=model_tag,
         )
         # The sampler contract is built HERE from the same steps/shifts recipe
         # the loop uses — one source of truth, no separate contract node whose
@@ -1736,11 +2122,18 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
     carry_desc = (
         f"hybrid(blend={carry_blend:.2f})" if carry_source == "hybrid" else carry_source
     )
+    _degrade_aimdo_malloc_graph()
+    # 外接 SIGMAS 时 base/coarse 控件不参与调度（实际步数 = 外接 σ 表长度-1）
+    # ——日志写实际生效值防误导（与一跑启动行同款，2026-11-20 用户反馈）。
+    if external_sigmas is not None:
+        _steps_desc = f"步数={len(external_sigmas) - 1}(外接调度)"
+    else:
+        _steps_desc = f"base={int(base_steps)} coarse={int(coarse_steps)}"
     logging.info(
-        "[LKH3] 二跑精修启动: 镜头%d-%d base=%d coarse=%d denoise=%.2f 续接=%s "
+        "[LKH3] 二跑精修启动: 镜头%d-%d %s denoise=%.2f 续接=%s "
         "release_clip=%s audio=%s | 潜空间形状=%s",
         int(plan["range"]["start"]), int(plan["range"]["end"]),
-        int(base_steps), int(coarse_steps), float(refine_entry_sigma), carry_desc,
+        _steps_desc, float(refine_entry_sigma), carry_desc,
         bool(release_clip), audio_policy,
         tuple(refined_latent["samples"].shape) if hasattr(refined_latent["samples"], "shape") else "nested",
     )
@@ -1917,6 +2310,9 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
     # 二跑分段缓存（项目束，同一跑 的开关；键额外含一跑本段切片 hash）。
     bundle_dir = plan.get("bundle_dir")
     cache_on = bool(plan.get("cache_enabled")) and bool(bundle_dir)
+    if cache_on:
+        # 与一跑同款可见性：束路径每轮必打（防 project_dir 摇摆静默换账本）。
+        logging.info("[LKH3] 精修项目束：%s", bundle_dir)
     cache_manifest = None
     second_entries = {}
     if cache_on:
@@ -2229,36 +2625,57 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
         bundle["av_latent"] = seg_latent
 
         segment = plan["segments"][index]
-        seg_model = _apply_model_loras(model, segment.get("loras") or [], lora_cache)
-        # The window's noise = this film region's slice of the global field
-        # (head range included when a carry head extends the window).
-        noise_video = g_video[..., v0:v0 + vt, :, :]
-        noise_audio = g_audio[..., a0:a0 + at]
-        if carry_t > 0:
-            noise_video = torch.cat(
-                [g_video[..., v0 - carry_t:v0, :, :], noise_video], dim=2
-            )
-            if carry_a > 0:
-                noise_audio = torch.cat(
-                    [g_audio[..., a0 - carry_a:a0], noise_audio], dim=-1
+        # 无人值守自愈（与一跑同款）：权重预取瞬时失败 → 清理状态重试本窗。
+        samples = None
+        for _attempt in range(3):
+            try:
+                seg_model = _apply_model_loras(model, segment.get("loras") or [], lora_cache)
+                # The window's noise = this film region's slice of the global field
+                # (head range included when a carry head extends the window).
+                noise_video = g_video[..., v0:v0 + vt, :, :]
+                noise_audio = g_audio[..., a0:a0 + at]
+                if carry_t > 0:
+                    noise_video = torch.cat(
+                        [g_video[..., v0 - carry_t:v0, :, :], noise_video], dim=2
+                    )
+                    if carry_a > 0:
+                        noise_audio = torch.cat(
+                            [g_audio[..., a0 - carry_a:a0], noise_audio], dim=-1
+                        )
+                window_noise = comfy.nested_tensor.NestedTensor((noise_video, noise_audio))
+                _wv = nested_av_parts(bundle["av_latent"])[0]
+                ledger.begin(
+                    f"精修(窗口{index + 1})",
+                    tokens=int(_wv.shape[2]) * int(_wv.shape[3]) * int(_wv.shape[4]),
                 )
-        window_noise = comfy.nested_tensor.NestedTensor((noise_video, noise_audio))
-        _wv = nested_av_parts(bundle["av_latent"])[0]
-        ledger.begin(
-            f"精修(窗口{index + 1})",
-            tokens=int(_wv.shape[2]) * int(_wv.shape[3]) * int(_wv.shape[4]),
-        )
-        samples = _sample_bundle(
-            seg_model, bundle,
-            steps=int(base_steps), shift_video=float(shift_video), shift_audio=float(shift_audio),
-            sampler_name=sampler_name, scheduler=scheduler, seed=seg_seed, cfg=float(cfg),
-            progress=progress,
-            external_noise=external_noise, external_sigmas=external_sigmas,
-            external_sampler=external_sampler, external_noise_tensor=window_noise,
-            schedule_tag=f"(二跑窗口{index + 1})",
-        )
-        ledger.end()
-        del _wv
+                samples = _sample_bundle(
+                    seg_model, bundle,
+                    steps=int(base_steps), shift_video=float(shift_video), shift_audio=float(shift_audio),
+                    sampler_name=sampler_name, scheduler=scheduler, seed=seg_seed, cfg=float(cfg),
+                    progress=progress,
+                    external_noise=external_noise, external_sigmas=external_sigmas,
+                    external_sampler=external_sampler, external_noise_tensor=window_noise,
+                    schedule_tag=f"(二跑窗口{index + 1})",
+                )
+                ledger.end()
+                del _wv
+                break
+            except RuntimeError as e:
+                ledger.end()
+                if _attempt >= 2 or not _is_transient_prefetch_error(e):
+                    raise
+                if "aimdo" in str(e).lower() or "malloc_graph" in str(e).lower():
+                    _degrade_aimdo_malloc_graph()
+                logging.warning(
+                    "[LKH3] 精修窗口%d 遇到瞬时权重预取失败（%s）——清理编译状态后重试 %d/2",
+                    index + 1, str(e)[:100], _attempt + 1,
+                )
+                try:
+                    comfy.model_prefetch.cleanup_prefetch_queues()
+                except Exception:
+                    pass
+                model_management.soft_empty_cache()
+                gc.collect()
         out_video, out_audio = nested_av_parts(samples)
         if logging.getLogger().isEnabledFor(logging.INFO):
             _now = time.perf_counter()
@@ -2421,7 +2838,10 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
                 io.Boolean.Input("free_between_segments", default=True, advanced=True),
                 io.Combo.Input(
                     "carry_source", options=["anchor", "chained", "hybrid", "none"], default="anchor",
-                    tooltip="每镜续接上下文的来源。anchor = 取自放大的首采潜空间（固定质量锚点，逐镜不复利，8 镜以上全片质量均匀）；chained = 取上一镜的精修输出（接缝与精修结果严格连续，但逐镜链式累积）；none = 不续接，每镜独立精修（诊断用——若 none 干净而其他模式闪烁，问题在续接头机制）。三种模式的续接内容都是上一镜末帧——分镜各自参考不同图片不受影响，参考从不进入续接。",
+                    tooltip="精修窗口的接缝策略（默认 锚定一采）：anchor = 每窗头取放大草稿的上一镜尾——改一跑某镜后，"
+                            "二跑只重采该镜、其余全部命中，且精修质量不逐镜漂移；chained = 取上一镜精修输出尾（接缝与成片"
+                            "完全连续，但改一镜后下游全部级联重采）；hybrid = 两者混合；none = 不续接（诊断用）。"
+                            "与一跑编排的 续接来源 是两回事：那个管草稿重采范围，这个管精修接缝。",
                 ),
                 io.Float.Input(
                     "context_noise", default=0.15, min=0.0, max=1.0, step=0.05,
@@ -2446,10 +2866,6 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
                 io.Custom(RUNTIME_TYPE).Input(
                     "runtime", optional=True, display_name="解码设置",
                     tooltip="CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线即可。未连接时按模型设置名字加载。",
-                ),
-                io.String.Input(
-                    "model_tag", default="", advanced=True,
-                    tooltip="模型/外接LoRA标识：模型经 io.Model 连线后本包无法感知检查点与外接 LoraLoaderModelOnly 的任何变更（换检查点、调外接 LoRA 强度都不会 miss 缓存）。做了这类改动后把这里改成任意新值即可强制逐镜缓存 miss；留空 = 不参与缓存键。",
                 ),
                 # No external sigmas socket here ON PURPOSE: the refine is a
                 # polish layer whose schedule must be a low-sigma tail.  A

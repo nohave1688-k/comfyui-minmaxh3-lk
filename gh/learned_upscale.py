@@ -29,6 +29,7 @@ import gc
 import json
 import logging
 import math
+import hashlib
 import os
 import time
 from dataclasses import dataclass
@@ -46,6 +47,8 @@ from comfy_api.latest import io
 
 from .core import nested_av_parts
 from .latent_upscale import _upscale_video_chunk
+from . import bundle as bundle_mod
+from .core import CARRY_TOKENS
 
 # Per-channel latent normalization the checkpoints were trained against
 # (ported verbatim from the T8 reference implementation).
@@ -336,8 +339,32 @@ def _forward_chunk_plan(total_t, layout, mode, window):
                 and all(spans[i][1] == spans[i + 1][0] for i in range(len(spans) - 1))
                 and spans[-1][1] == total_t):
             return spans, "segments"
-        # 布局漂移（过期 layout / 契约模板透传 / 非本包 latent）：回退固定窗口，
-        # 别让长片炸显存。回退事实记入 report["chunks"]["effective_mode"/"fallback"]。
+        # 布局漂移治愈：模板布局（空白AV模板/SCA 输出透传）记录的是含续接头
+        # 的全时长窗口跨度，而张量已按每续接镜 -7 tokens 裁剪。差值恰为 7 的
+        # 整数倍且 0 ≤ 携带段数 ≤ 段数时，从尾部反推携带段数、光标重排真实
+        # 跨度（与精修治愈/接力载入同规则：offset 重排而非原起点截尾——原起点
+        # 截尾只能治愈 carried=1，中段起跑的 carried≥2 会被连续性校验拒掉）。
+        # 不治愈则多镜片恒回退固定窗：分镜对齐上下文前向与逐段缓存双双失效。
+        _diff = (sum(int(s.get("video_tokens") or 0) for s in (layout or {}).get("segments") or [])
+                 - total_t) if spans else 0
+        _n = len(spans)
+        if _n > 0 and _diff > 0 and _diff % CARRY_TOKENS == 0 and _diff // CARRY_TOKENS <= _n:
+            _carried = _diff // 7
+            healed = []
+            _cur = 0
+            for i, (_s0, _s1) in enumerate(spans):
+                _tok = (_s1 - _s0) - (CARRY_TOKENS if i >= _n - _carried else 0)
+                healed.append((_cur, _cur + _tok))
+                _cur += _tok
+            if (healed[-1][1] == total_t
+                    and all(e - s > 0 for s, e in healed)):
+                logging.info(
+                    "[LKH3] 分批放大：lk_layout 为含续接头窗口（Σ%d vs 张量 %d，携带 %d 段"
+                    "×%d）——已重推导真实分段", total_t + _diff, total_t, _carried, CARRY_TOKENS,
+                )
+                return healed, "segments"
+        # 布局漂移（过期 layout / 非本包 latent）：回退固定窗口，别让长片炸显存。
+        # 回退事实记入 report["chunks"]["effective_mode"/"fallback"]。
         logging.warning(
             "[LKH3] 分批放大：lk_layout 与潜空间长度不一致（T=%d），回退固定窗口 %d",
             total_t, window,
@@ -366,9 +393,14 @@ def learned_upscale_h3_av_latent(
     # lk_layout 只做只读透传 + video_hw 更新：非 dict（手改/外来 latent）按空
     # 布局处理，与 _forward_chunk_plan 的容错同口径——绝不在跑完整片前向之后
     # 才因 dict(非dict) 崩溃。
+    # 布局来源优先级：【潜空间自带的 lk_layout】优先——它是随这张张量走的最
+    # 权威描述（一跑 pack/精修/接力载入的跨度已按续接头裁剪、Σ==张量，直接
+    # 可用）；潜空间没有布局时才退分镜计划线（外来 latent 的布局后备）。
+    # 旧序（计划线的 template 全时长布局无条件覆盖）会让诚实布局被判漂移
+    # → 恒回退固定窗 → 逐段缓存永不生效（R1-C 发现2）。
     raw_layout = av_latent.get("lk_layout")
-    if seg_plan and isinstance(seg_plan.get("lk_layout"), dict):
-        raw_layout = seg_plan["lk_layout"]  # SCA 输出只有 samples——布局从分镜计划取
+    if not isinstance(raw_layout, dict) and seg_plan and isinstance(seg_plan.get("lk_layout"), dict):
+        raw_layout = seg_plan["lk_layout"]
     layout = dict(raw_layout) if isinstance(raw_layout, dict) else {}
     src_h, src_w = int(video.shape[3]), int(video.shape[4])
     # H3 条件化画布必须 /32（32px = 2 个 latent token）。NaN/Inf 的 scale_by
@@ -380,14 +412,17 @@ def learned_upscale_h3_av_latent(
         )
         scale_by_f = 1.5
     scale = min(4.0, max(1.0, scale_by_f))
-    # 目标 latent = 一跑 latent × scale，各轴独立取偶（画布自动 /32）；round 的
-    # banker's rounding 会在 .5 边界给出各向异性最差的组合（46x26 @1.5 →
-    # (68,40)，两轴倍率差 4%），改为在 2x2 偶数邻域里选两轴倍率最接近的组合
-    # ——大画布典型各向异性 <2%，小/极端画幅可超。
+    # 目标 latent = 一跑 latent × scale，各轴独立取到 4 的倍数（画布自动 /32
+    # 依旧成立：latent mod4 → 像素 mod64）。**为什么必须 mod4 而不是 mod2**：
+    # DiT patch 2×2 → token 网格 = latent/2——latent 仅偶数时 token 可能奇数
+    # （70/2=35），sage 的 qk_int8_pv_fp8 CUDA 内核对奇 token 网格直接 abort
+    # （Fatal Python error，进程死、不可捕获）——2026-11-20 用户实测 1.5×
+    # （候选 70×40 → 35×20 奇宽）必崩、1.25×（56×32 → 28×16 全偶）安全。
+    # 在 2x2 mod4 邻域里选两轴倍率最接近的组合；各向异性阈值告警不变。
     base_h, base_w = src_h * scale / 2.0, src_w * scale / 2.0
     best = None
-    for h in (max(2, math.floor(base_h)) * 2, max(2, math.ceil(base_h)) * 2):
-        for w in (max(2, math.floor(base_w)) * 2, max(2, math.ceil(base_w)) * 2):
+    for h in (max(4, math.floor(base_h / 2) * 4), max(4, math.ceil(base_h / 2) * 4)):
+        for w in (max(4, math.floor(base_w / 2) * 4), max(4, math.ceil(base_w / 2) * 4)):
             # 收缩守卫：学过放大器不喂缩小候选——奇数尺寸外来 latent 在
             # scale≈1.0 时 floor 候选可能小于源，静默缩图会让嵌入落在
             # 训练域（scale-1 ≥ 0）之外。包内画布 /32 对齐不会触发，
@@ -459,28 +494,65 @@ def learned_upscale_h3_av_latent(
             # 峰值 O(单窗) 而非 O(全片)——整片前向时单条 GroupNorm 激活就有
             # ~2.9GiB（13 镜 @1.5×），16GB 卡必炸（2026-11-10 9071.log 实录）。
             # intermediate_device 默认 CPU；--gpu-only 时驻留 GPU，峰值退回 O(全片)。
+            # 逐段缓存（仅 segments 模式——键按段稳定；固定窗回退键随窗口漂移，
+            # 不缓存）。键 = 输入切片内容哈希+全部几何/模型参数：草稿之后没改一跑
+            # 的段在接力队列里直接命中，免去最贵的 dense 前向。
+            cache_up = (cache_on and effective_mode == "segments")
+            cache_hits = 0
+            # 模型文件内容标识（同名覆盖检查点时旧缓存必须过期——R1-C 发现7）
+            _model_path = None
+            try:
+                import folder_paths as _fp
+                _model_path = _fp.get_full_path("latent_upscale_models", model_name)
+            except Exception:
+                _model_path = None
+            _model_sig = ""
+            if _model_path and os.path.isfile(_model_path):
+                _model_sig = f"|{os.path.getmtime(_model_path):.0f}|{os.path.getsize(_model_path)}"
             for order, (first, last) in enumerate(spans):
-                # 上下文头：窗首之前至多 _CONTEXT_FRAMES 帧真实内容一并喂入，输出侧
-                # 裁掉——只补"过去"方向：下一窗的头能看到上一窗的真实尾部，各窗自己
-                # 的尾帧仍无"未来"上下文（零填充，全片末帧本来就如此）。理论时序
-                # 感受野单边 74 token，8 帧只覆盖近端（减轻而非消除边界效应）；
-                # 随机初始化权重实测全局余弦 ~0.99、近缝逐帧余弦 ≥0.8，真实检查点
-                # 漂移更小（tests/test_learned_upscale.py）。
-                context = min(_CONTEXT_FRAMES, first)
-                normalized = (video[:, :, first - context:last].to(device=device, dtype=dtype) - mean) / std
-                chunk = _dense_network_forward(
-                    entry.model, normalized, effective_scale, tgt_latent_h, tgt_latent_w,
-                ) * std + mean
-                if context:
-                    chunk = chunk[:, :, context:]
-                if not torch.isfinite(chunk).all():
-                    raise RuntimeError(
-                        f"学习型放大器产生了 NaN/Inf 输出（窗 {order + 1}/{len(spans)}）"
-                    )
+                chunk = None
+                key12 = None
+                if cache_up:
+                    # 键哈希覆盖【实际前向输入】：段切片 + 窗首前的上下文帧
+                    # （上下文由 first 唯一确定；只哈希段会让"上一镜内容变了、
+                    # 本段命中旧块"——R1-C 发现3）
+                    _ctx0 = first - min(_CONTEXT_FRAMES, first)
+                    slice_hash = bundle_mod.sha256_tensor(video[:, :, _ctx0:last])
+                    key12 = hashlib.sha256(
+                        (f"{slice_hash}|{effective_scale:.6f}|{tgt_latent_h}x{tgt_latent_w}"
+                         f"|{model_name}{_model_sig}|{precision}|{last - first}").encode("utf-8")
+                    ).hexdigest()[:12]
+                    cached = bundle_mod.load_upscale_chunk(bundle_dir, order, key12)
+                    if cached is not None:
+                        if not torch.isfinite(cached).all():
+                            logging.warning("[LKH3] 放大缓存段%d 含 NaN/Inf，忽略缓存重算", order + 1)
+                        else:
+                            chunk = cached
+                            cache_hits += 1
+                if chunk is None:
+                    # 上下文头：窗首之前至多 _CONTEXT_FRAMES 帧真实内容一并喂入，输出侧
+                    # 裁掉——只补"过去"方向：下一窗的头能看到上一窗的真实尾部，各窗自己
+                    # 的尾帧仍无"未来"上下文（零填充，全片末帧本来就如此）。理论时序
+                    # 感受野单边 74 token，8 帧只覆盖近端（减轻而非消除边界效应）；
+                    # 随机初始化权重实测全局余弦 ~0.99、近缝逐帧余弦 ≥0.8，真实检查点
+                    # 漂移更小（tests/test_learned_upscale.py）。
+                    context = min(_CONTEXT_FRAMES, first)
+                    normalized = (video[:, :, first - context:last].to(device=device, dtype=dtype) - mean) / std
+                    chunk = _dense_network_forward(
+                        entry.model, normalized, effective_scale, tgt_latent_h, tgt_latent_w,
+                    ) * std + mean
+                    if context:
+                        chunk = chunk[:, :, context:]
+                    if not torch.isfinite(chunk).all():
+                        raise RuntimeError(
+                            f"学习型放大器产生了 NaN/Inf 输出（窗 {order + 1}/{len(spans)}）"
+                        )
+                    if cache_up and key12:
+                        bundle_mod.save_upscale_chunk(bundle_dir, order, key12, chunk)
                 parts.append(chunk.to(
                     device=comfy.model_management.intermediate_device(), dtype=video.dtype,
                 ))
-                del normalized, chunk
+                del chunk
         # 无条件 cat（单窗也拷一次）：块内 .to() 产出的是 inference tensor，cat 在
         # 块外执行才让 output_video 回归普通张量——与旧实现的输出契约一致，下游
         # （本包 refine/AVDecode 之外还有任意第三方节点）可能对它做就地写。
@@ -557,6 +629,9 @@ def learned_upscale_h3_av_latent(
         src_h, src_w, scale, tgt_latent_h, tgt_latent_w, effective_scale, tgt_w, tgt_h,
         label, len(spans), peak_note, elapsed,
     )
+    if cache_up and len(spans):
+        logging.info("[LKH3] 学习型放大缓存：%d/%d 段命中（bundle %s）",
+                     cache_hits, len(spans), os.path.basename(bundle_dir or ""))
     return out, tgt_w, tgt_h, json.dumps(report, ensure_ascii=False, sort_keys=True)
 
 

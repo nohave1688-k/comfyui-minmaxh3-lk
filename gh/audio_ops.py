@@ -6,18 +6,19 @@ import hashlib
 import logging
 import os
 import queue
+import contextlib
 import shutil
 import subprocess
 import threading
 import time
 import weakref
-from collections import deque
 
 import torch
 import torch.nn.functional as torch_functional
 import torchaudio
 
 import comfy.utils
+import comfy.model_prefetch
 import folder_paths
 from comfy import model_management
 from comfy_api.latest import VideoFromFile, io, ui
@@ -187,21 +188,267 @@ def _decode_audio_in_chunks(audio_vae, audio, chunk_steps, ov_steps):
     return waveform, sample_rate
 
 
-def decode_av_latent(av_latent: dict, video_vae, audio_vae):
+# ---------------------------------------------------------------- 写入替身
+# 整片单次 decode_temporal + 输出缓冲替身：decode_temporal 对缓冲的全部操作 =
+# 读 dec.shape[2] 与 dec[:, :, w:w+n, :, :].copy_(finalize 后的 fp32 part)
+# （顺序、一次性、从不回读）。替身实现这两个接口，把每个写块立即转 uint8 喂给
+# frame_consumer —— RAM = 一个写块，而解码环境（显存请求、装载、tiled 分块决策）
+# 与用户实测不闪的整片官方路径完全相同：全局 chunk 格纹一字不差。
+
+
+# AV解码 出帧/落盘策略：整片张量路径的输出缓冲 = 帧数×H×W×3×fp32。缓冲超过
+# 上限（默认 2 GiB，环境变量 LKH3_AV_TENSOR_LIMIT 字节可调）时自动切换替身
+# 流式落盘——解码数值与张量路径逐位一致（test_decode_sink 钉死），只是交付
+# 形态不同。MODE 三值：auto=按缓冲判定；tensor=强制出帧；file=强制落盘。
+DEFAULT_TENSOR_LIMIT = 2 << 30
+
+
+def _av_decode_plan(video_vae, video):
+    model = getattr(video_vae, "first_stage_model", None)
+    if model is None or not callable(getattr(model, "decode_output_shape", None)):
+        raise ValueError("AV解码需要本包 MiniMax H3 视频 VAE（含 decode_output_shape 协议）。")
+    shape = (1, int(video.shape[1]), int(video.shape[2]), int(video.shape[3]), int(video.shape[4]))
+    out = model.decode_output_shape(shape)
+    total, out_h, out_w = int(out[2]), int(out[3]), int(out[4])
+    buffer_bytes = total * out_h * out_w * 3 * 4  # fp32 中间缓冲（官方张量路径的形态）
+    return total, out_h, out_w, buffer_bytes
+
+
+def _choose_decode_mode(mode: str, buffer_bytes: int) -> str:
+    import os as _os
+    raw = _os.environ.get("LKH3_AV_TENSOR_LIMIT")
+    limit = DEFAULT_TENSOR_LIMIT
+    if raw:
+        try:
+            limit = int(raw)
+        except ValueError:
+            logging.warning(
+                "[LKH3] LKH3_AV_TENSOR_LIMIT=%r 不是整数，回退默认 %d 字节",
+                raw, DEFAULT_TENSOR_LIMIT,
+            )
+    # limit ≤ 0 = 不设张量上限（auto 恒走流式落盘）——合法的强制落盘用法
+    m = str(mode or "")
+    if m.startswith("张量"):
+        return "tensor"
+    if m.startswith("落盘"):
+        return "file"
+    return "tensor" if buffer_bytes <= limit else "file"
+
+
+# NVENC 可用性探测结果缓存（进程级）：探测 = 跑一次 0.2s 的黑帧硬编，
+# 编译带 nvenc + 驱动可用 + 会话能开 三者齐备才算可用。落盘分支的编码是
+# 流水（帧边解边喂，无法中途换编码器），必须预先确定——不能编码失败再回退。
+_NVENC_PROBE: dict[str, bool] = {}
+
+
+def _video_encoder_args(ffmpeg: str, encoder: str, crf: int) -> tuple[list[str], str]:
+    """按用户选择返回视频编码参数段；nvenc 不可用（探测失败）时回退
+    libx264 并告警（进程级一次）。返回 (args, 实际使用的编码器名)。"""
+    if str(encoder or "").startswith("h264_nvenc"):
+        if _NVENC_PROBE.get(ffmpeg) is None:
+            _reason = None
+            try:
+                import subprocess as _sp
+                probe = _sp.run(
+                    [ffmpeg, "-v", "error", "-f", "lavfi",
+                     "-i", "color=black:s=256x256:d=0.2:r=24",
+                     "-c:v", "h264_nvenc", "-preset", "p4",
+                     "-rc", "vbr", "-cq", "18", "-b:v", "0",
+                     "-f", "null", "-"],
+                    stdin=_sp.DEVNULL, stdout=_sp.DEVNULL, stderr=_sp.PIPE,
+                    timeout=30,
+                )
+                _NVENC_PROBE[ffmpeg] = (probe.returncode == 0)
+                if not _NVENC_PROBE[ffmpeg]:
+                    _reason = "ffmpeg 未编译 nvenc / 驱动缺失 / 会话上限"
+            except Exception as exc:  # noqa: BLE001 — 探测任何异常都按不可用
+                _NVENC_PROBE[ffmpeg] = False
+                _reason = f"探测异常（{exc}）"
+            if _reason:
+                logging.warning(
+                    "[LKH3] h264_nvenc 不可用（%s）——回退 libx264 CPU 编码。", _reason
+                )
+        if _NVENC_PROBE[ffmpeg]:
+            # -cq 语义近似 x264 的 -crf（同值画质略有差异）；-b:v 0 = 纯质量模式
+            return (["-c:v", "h264_nvenc", "-preset", "p4",
+                     "-rc", "vbr", "-cq", str(int(crf)), "-b:v", "0"], "h264_nvenc")
+        return (["-c:v", "libx264", "-preset", "veryfast",
+                 "-crf", str(int(crf))], "libx264")
+    return (["-c:v", "libx264", "-preset", "veryfast",
+             "-crf", str(int(crf))], "libx264")
+
+
+def _head_trim_from_layout(av_latent) -> tuple[int, int]:
+    """读取单镜 run 的头裁剪标记（run_long_video 的整窗输出）：返回
+    (头视频帧数, 头音频 latent 步数)。无标记返回 (0, 0)——多镜/外来 latent。"""
+    layout = av_latent.get("lk_layout") or {}
+    trim = layout.get("head_trim") or {}
+    try:
+        ht_f = max(0, int(trim.get("video_frames") or 0))
+        ht_a = max(0, int(trim.get("audio_steps") or 0))
+    except (TypeError, ValueError):
+        return 0, 0
+    return ht_f, ht_a
+
+
+def _head_audio_samples(total_audio_steps: int, wave_len: int, head_steps: int) -> int:
+    """头音频步数 → waveform 采样数（按整窗比例换算，无需知道确切步率）。"""
+    if head_steps <= 0 or total_audio_steps <= 0 or wave_len <= 0:
+        return 0
+    return min(wave_len, int(round(wave_len * head_steps / total_audio_steps)))
+
+
+def _node_hidden(cls) -> tuple[object, object]:
+    """V3 hidden 读取：输出节点的 prompt/extra_pnginfo 由执行器注入类属性
+    cls.hidden（HiddenHolder）——不走 execute kwargs（V1 语义）。"""
+    hidden = getattr(cls, "hidden", None)
+    if hidden is None:
+        return None, None
+    return getattr(hidden, "prompt", None), getattr(hidden, "extra_pnginfo", None)
+
+
+def _save_workflow_png(path: str, frame_u8, prompt, extra_pnginfo) -> bool:
+    """伴生工作流图：成片首帧画面 + PngInfo 嵌完整工作流（prompt = API 格式，
+    workflow = 画布格式）——拖入 ComfyUI 即可恢复并复用该视频的生成工作流。
+    写入失败不影响出片（告警不抛）。"""
+    try:
+        from PIL import Image
+        from PIL.PngImagePlugin import PngInfo
+        img = Image.fromarray(frame_u8)
+        meta = PngInfo()
+        if prompt is not None:
+            meta.add_text("prompt", json.dumps(prompt))
+        if isinstance(extra_pnginfo, dict):
+            for key, value in extra_pnginfo.items():
+                if isinstance(value, (dict, list)):
+                    meta.add_text(key, json.dumps(value))
+        img.save(path, pnginfo=meta)
+        return True
+    except Exception as exc:  # noqa: BLE001 — 元数据图失败不影响出片
+        logging.warning("[LKH3] 工作流伴生图写入失败（%s）：%s",
+                        os.path.basename(path), exc)
+        return False
+
+
+class _DecodeSinkView:
+    def __init__(self, sink, start, frames):
+        self._sink = sink
+        self._start = int(start)
+        self._frames = int(frames)
+
+    def copy_(self, part, non_blocking=False):
+        if self._frames > 0 and part is not None:
+            self._sink._emit(part, self._start)
+        return self
+
+    def __setitem__(self, key, value):
+        self.copy_(value)
+        return self
+
+
+class _DecodeSink:
+    def __init__(self, total_frames, channels, height, width, on_part):
+        self._total = int(total_frames)
+        self._channels = int(channels)
+        self._height = int(height)
+        self._width = int(width)
+        self._on_part = on_part
+        self.shape = torch.Size((1, self._channels, self._total, self._height, self._width))
+
+    def __getitem__(self, item):
+        # decode_temporal：dec[:, :, w:w+n, :, :]（5 元组）；decode_noncausal：
+        # dec[i:i+1, :, f0:f0+n]（3 元组）与 dec[i:i+1]（单 slice）。其余形态
+        # （负步长/负起点/整数索引）不受支持，显式报错。
+        t = None
+        if isinstance(item, tuple) and len(item) >= 3 and isinstance(item[2], slice):
+            t = item[2]
+        elif isinstance(item, slice):
+            t = item
+        if t is None or t.step is not None:
+            raise RuntimeError("DecodeSink: 未预期的缓冲访问形态（decode 协议外）")
+        start = 0 if t.start is None else int(t.start)
+        stop = self._total if t.stop is None else int(t.stop)
+        if start < 0 or stop < start:
+            raise RuntimeError(f"DecodeSink: 不支持的缓冲切片 [{start}:{stop}]")
+        return _DecodeSinkView(self, start, max(0, min(stop, self._total) - start))
+
+    def copy_(self, dec, non_blocking=False):
+        # decode 的 T==1 still 分支（output_buffer.copy_(dec)）。分镜/长片 latent
+        # 恒 T>=2 走不到这里；实现仅为协议完备性。
+        self._emit(dec.detach(), 0)
+        return self
+
+    def _emit(self, part, start):
+        # part: [B,C,F,H,W] fp32，已 _finalize_pixels（像素反归一 + clamp [0,1]）
+        x = part.detach()
+        if x.device.type != "cpu":
+            x = x.to("cpu", torch.float32)
+        x = x[0].permute(1, 2, 3, 0).clamp_(0.0, 1.0)
+        frames = (x * 255.0).round().to(torch.uint8).numpy()
+        self._on_part(frames, int(start))
+
+
+def _decode_streaming(video, video_vae, on_frames):
+    """整片单次 decode_temporal + 写入替身。解码环境（load_models_gpu 的显存
+    请求、装载模式、tiled 分块决策）与整片官方路径完全相同——A/B 实测不闪的
+    数值环境。帧 finalize 后立即经 on_frames(frames_u8, start) 交出。"""
+    model = getattr(video_vae, "first_stage_model", None)
+    if model is None or not callable(getattr(model, "decode", None)):
+        raise ValueError("流式解码需要本包 MiniMax H3 视频 VAE。")
+    if getattr(model, "noncausal", False):
+        # Sol 系非因果解码器的缓冲访问形态（单 slice / 3 元组）不在替身协议内，
+        # 且整 clip 一次前向的语义本就不该切——受控报错引导走张量路径。
+        raise ValueError(
+            "当前视频 VAE 是非因果（Sol 系）解码器，不支持替身流式落盘——"
+            "请把 decode_mode 切到 张量（强制出帧），或换用因果版 H3 视频 VAE。"
+        )
+    _c, _t, _h, _w = (int(video.shape[1]), int(video.shape[2]),
+                      int(video.shape[3]), int(video.shape[4]))
+    plan_shape = (1, _c, _t, _h, _w)
+    total = int(model.decode_output_shape(plan_shape)[2])
+    sink = _DecodeSink(total, _c, _h, _w, on_frames)
+    memory_used = video_vae.memory_used_decode(plan_shape, video_vae.vae_dtype)
+    with comfy.model_prefetch.pause_malloc_graph():
+        model_management.load_models_gpu(
+            [video_vae.patcher], memory_required=memory_used,
+            force_full_load=bool(video_vae.disable_offload),
+        )
+    with comfy.model_management.cuda_device_context(video_vae.device), torch.inference_mode():
+        z = video.to(device=video_vae.device, dtype=video_vae.vae_dtype)
+        model.decode(z, output_buffer=sink)
+    return total
+
+
+def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None):
+    """整片 AV 解码。frame_consumer=None 时走官方整片缓冲路径（返回 fp32 帧）；
+    传入 frame_consumer(frames_u8, start_frame) 时走写入替身：整片单次
+    decode_temporal（解码环境与官方逐位相同），帧 finalize 后立即流式交出，
+    返回 images=None（超长片 RAM=一个写块）。"""
     ledger = VramLedger("AV解码")
     try:
         video, audio = nested_av_parts(av_latent)
-        ledger.begin(
-            "视频解码(全片)",
-            tokens=int(video.shape[2]) * int(video.shape[3]) * int(video.shape[4]),
-        )
-        # inference_mode：VAE 权重保持 requires_grad=True，不关 autograd 会让
-        # 激活显存翻倍（2 分钟音频整段解码曾因此 OOM）。
-        with torch.inference_mode():
-            images = video_vae.decode(video)
-        ledger.end()
-        if images.ndim == 5:
-            images = images.reshape(-1, *images.shape[-3:])
+        images = None
+        if frame_consumer is None:
+            ledger.begin(
+                "视频解码(全片)",
+                tokens=int(video.shape[2]) * int(video.shape[3]) * int(video.shape[4]),
+            )
+            # inference_mode：VAE 权重保持 requires_grad=True，不关 autograd 会让
+            # 激活显存翻倍（2 分钟音频整段解码曾因此 OOM）。
+            with torch.inference_mode():
+                images = video_vae.decode(video)
+            ledger.end()
+            if images.ndim == 5:
+                images = images.reshape(-1, *images.shape[-3:])
+        else:
+            ledger.begin(
+                "视频解码(整片流式)",
+                tokens=int(video.shape[2]) * int(video.shape[3]) * int(video.shape[4]),
+            )
+            try:
+                _decode_streaming(video, video_vae, frame_consumer)
+            finally:
+                ledger.end()
 
         # ── 音频解码：分块（限峰）+ 内容缓存（去重）─────────────────────────
         # v14 两跑拓扑会对同一个音频 latent 解码两次（精修 keep 语义逐位透传
@@ -375,46 +622,267 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3AVDecode",
-            display_name="MiniMax-H3 AV解码（LK）",
+            display_name="MiniMax-H3 AV解码出片（LK）",
             category="LK/MiniMax H3 Integration",
-            description="Decodes the packed AV latent into frames and audio.",
+            # is_output_node：本节点即保存器（自带 mp4 落盘 + 节点内预览）——
+            # 没有它，下游无消费者时整节点被惰性求值跳过，队列也会报
+            # 「工作流未包含任何输出节点」。
+            is_output_node=True,
+            description="Decode + save in one node: unpacks the packed AV latent into frames/audio AND writes the finished MP4 itself (self-saving; no extra save node needed).",
             inputs=[
                 io.Latent.Input(
                     "av_latent",
-                    tooltip="长视频分段采样（或下游采样链）输出的嵌套 AV 潜空间。",
+                    tooltip="长视频分段采样（或下游采样链）输出的嵌套 AV 潜空间。本节点自带 mp4 落盘与预览——后面不需要再接任何保存节点。",
                 ),
                 io.Custom(RUNTIME_TYPE).Input(
                     "runtime", display_name="解码设置",
                     tooltip="CLIP + 视频/音频 VAE 捆绑 — 从 MiniMaxH3 长视频编排 的 解码设置 连一根线。",
                 ),
+                io.String.Input(
+                    "filename_prefix", default="LK_H3/MiniMaxH3",
+                    tooltip="落盘模式的输出文件名前缀（可含子目录），遵循 ComfyUI 计数命名。",
+                ),
+                io.Int.Input(
+                    "crf", default=18, min=0, max=51, step=1,
+                    tooltip="落盘模式的 H.264 质量（越低画质越好），0 = 无损。",
+                ),
+                io.Combo.Input(
+                    "decode_mode",
+                    options=["auto（默认：小片出帧，超长片自动落盘）", "张量（强制出帧）", "落盘（强制 mp4 流式）"],
+                    default="auto（默认：小片出帧，超长片自动落盘）",
+                    tooltip="auto：小片张量出帧，超长片自动替身流式落盘（解码逐位一致、RAM=一个写块、不 OOM）——"
+                            "落盘时图像口为空，成片走 视频(mp4) 口。每条片自动伴生 {成片名}_workflow.png（拖入 ComfyUI 即恢复该工作流）。"
+                            "阈值可用环境变量 LKH3_AV_TENSOR_LIMIT 调整。",
+                ),
+                io.Combo.Input(
+                    "video_encoder",
+                    options=["h264_nvenc（NVIDIA 硬编，速度优先）", "libx264（CPU，画质优先）"],
+                    default="h264_nvenc（NVIDIA 硬编，速度优先）",
+                    tooltip="视频编码器。h264_nvenc = NVIDIA 显卡硬件编码（默认：RTX 显卡编码速度约 5-10 倍，"
+                            "4 分钟片约省 7-9 分钟；CRF 值映射为 NVENC 的 -cq，同值画质与 libx264 略有差异，可按需微调）；"
+                            "libx264 = CPU 软编（画质同 CRF 下最佳，追求极致画质时选）。探测失败（无 N 卡/驱动/"
+                            "ffmpeg 不带 nvenc）自动回退 libx264 并告警一次，无需手动处理。",
+                ),
             ],
             outputs=[
                 io.Image.Output(
                     "frames", display_name="图像",
-                    tooltip="解码后的全部帧（1 帧 = 1 张图）。",
+                    tooltip="解码后的全部帧（张量模式；落盘模式此口为空——超长片的帧无法整片进内存）。",
                 ),
                 io.Audio.Output(
                     "audio", display_name="音频",
                     tooltip="解码后的整段音频。",
                 ),
+                io.Video.Output(
+                    "video_mp4", display_name="视频(mp4)",
+                    tooltip="成片 mp4（含音轨，输出目录内）——两种模式都交付文件；落盘模式下超长片不占整片内存。",
+                ),
             ],
         )
 
     @classmethod
-    def execute(cls, av_latent, runtime):
+    def execute(cls, av_latent, runtime, filename_prefix="LK_H3/MiniMaxH3",
+                crf=18, decode_mode="auto（默认：小片出帧，超长片自动落盘）",
+                video_encoder="h264_nvenc（NVIDIA 硬编，速度优先）"):
+        # V3 hidden（输出节点自动注入）：工作流元数据经类属性读取
+        prompt, extra_pnginfo = _node_hidden(cls)
         _clip, video_vae, audio_vae = runtime_parts(runtime)
         if video_vae is None or audio_vae is None:
             raise ValueError(
                 "AV解码 缺少 解码设置 —— 请把 MiniMaxH3 长视频编排 的 解码设置 输出连到本节点。"
             )
-        frames, audio, _video_latent, _audio_latent = decode_av_latent(
-            av_latent, video_vae, audio_vae
+        video, _audio_probe = nested_av_parts(av_latent)
+        total, out_h, out_w, buffer_bytes = _av_decode_plan(video_vae, video)
+        branch = _choose_decode_mode(decode_mode, buffer_bytes)
+
+        # 张量分支（小片，与旧版逐位相同的已验证路径）。交付与落盘分支同构：
+        # 帧→mp4 文件（秒级），视频口恒为文件对象——下游 SaveVideo 对长短片
+        # 完全同构（文件流复制/转码皆可），不再有内存组件/文件两种形态。
+        if branch == "tensor":
+            frames, audio, _vl, _al = decode_av_latent(av_latent, video_vae, audio_vae)
+            frames = frames.detach().to("cpu")
+            # 单镜 run 的整窗输出：裁掉头帧/头音频（run_long_video 的 head_trim
+            # 标记）。裁在解码之后——解码按整窗网格对齐，画面与整片逐位一致。
+            ht_f, ht_a = _head_trim_from_layout(av_latent)
+            if ht_f > 0 and frames.shape[0] > ht_f:
+                frames = frames[ht_f:]
+            if audio is not None and audio.get("waveform") is not None:
+                audio = dict(audio)
+                audio["waveform"] = audio["waveform"].detach().to("cpu")
+                if ht_a > 0:
+                    wave_len = int(audio["waveform"].shape[-1])
+                    steps_total = int(_al["samples"].shape[-1]) if _al else 0
+                    hs = _head_audio_samples(steps_total, wave_len, ht_a)
+                    if hs > 0:
+                        audio["waveform"] = audio["waveform"][..., hs:]
+            ffmpeg = _resolve_ffmpeg()
+            full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
+                filename_prefix, folder_paths.get_output_directory()
+            )
+            os.makedirs(full_output_folder, exist_ok=True)
+            base_name = f"{filename}_{counter:05}"
+            encode_path = os.path.join(full_output_folder, f"{base_name}_video.mp4")
+            final_path = os.path.join(full_output_folder, f"{base_name}.mp4")
+            wave, sample_rate = validate_audio(audio, "decoded_audio")
+            _fh, _fw = int(frames.shape[1]), int(frames.shape[2])
+            _codec_args, _enc_used = _video_encoder_args(ffmpeg, video_encoder, crf)
+
+            def _frame_bytes():
+                # 逐 slab 非原地转换：frames 本体还要从图像口交付（fp32 [0,1]）
+                slab = 16
+                for s in range(0, int(frames.shape[0]), slab):
+                    f8 = frames[s:s + slab].clamp(0.0, 1.0).mul(255.0).round().to(torch.uint8)
+                    yield f8.numpy().tobytes()
+
+            def _encode_and_mux():
+                _run_ffmpeg(
+                    [
+                        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                        "-f", "rawvideo", "-pix_fmt", "rgb24",
+                        "-s", f"{_fw}x{_fh}", "-r", str(FPS),
+                        "-i", "pipe:",
+                        "-an", *_codec_args, "-pix_fmt", "yuv420p",
+                        encode_path,
+                    ],
+                    feed=_frame_bytes(),
+                )
+                _run_ffmpeg(
+                    [
+                        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                        "-i", encode_path,
+                        "-f", "f32le", "-ar", str(sample_rate),
+                        "-ac", str(int(wave.shape[1])), "-i", "pipe:",
+                        "-map", "0:v:0", "-map", "1:a:0",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                        "-movflags", "+faststart",
+                        final_path,
+                    ],
+                    feed=_pcm_bytes(wave),
+                )
+                with contextlib.suppress(OSError):
+                    os.remove(encode_path)
+
+            try:
+                _encode_and_mux()
+            except BaseException:
+                # 失败取证：保留非空 encode_path，只清空文件（同落盘分支）。
+                with contextlib.suppress(OSError):
+                    if os.path.isfile(encode_path) and os.path.getsize(encode_path) == 0:
+                        os.remove(encode_path)
+                raise
+            logging.info("[LKH3] AV解码：整片 %d 帧（缓冲 %.2f GiB）张量路径出片 %s（编码器 %s）",
+                         total, buffer_bytes / (1 << 30), os.path.basename(final_path), _enc_used)
+            # 伴生工作流图（首帧 + 嵌 prompt/workflow）：拖入 ComfyUI 即恢复
+            # 该视频的生成工作流。与成片同目录同名 + _workflow 后缀。
+            frame0 = frames[0].clamp(0.0, 1.0).mul(255.0).round().to(torch.uint8).cpu().numpy()
+            _wf_png = os.path.join(full_output_folder, f"{base_name}_workflow.png")
+            if _save_workflow_png(_wf_png, frame0, prompt, extra_pnginfo):
+                logging.info("[LKH3] 伴生工作流图：%s（拖入 ComfyUI 可复用工作流）",
+                             os.path.basename(_wf_png))
+            return io.NodeOutput(
+                frames, audio,
+                VideoFromFile(final_path),
+                ui=ui.PreviewVideo([ui.SavedResult(f"{base_name}.mp4", subfolder, io.FolderType.output)]),
+            )
+
+        # 落盘分支（超长片）：整片单次 decode_temporal + 写入替身——解码环境与
+        # 张量路径完全相同（数值逐位一致），帧 finalize 后立即流式喂编码器
+        #（RAM = 一个写块）。
+        ffmpeg = _resolve_ffmpeg()
+        full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
+            filename_prefix, folder_paths.get_output_directory()
         )
-        frames = frames.detach().to("cpu")
-        if audio is not None and audio.get("waveform") is not None:
-            audio = dict(audio)
-            audio["waveform"] = audio["waveform"].detach().to("cpu")
-        return io.NodeOutput(frames, audio)
+        os.makedirs(full_output_folder, exist_ok=True)
+        base_name = f"{filename}_{counter:05}"
+        encode_path = os.path.join(full_output_folder, f"{base_name}_video.mp4")
+        final_path = os.path.join(full_output_folder, f"{base_name}.mp4")
+        progress = comfy.utils.ProgressBar(total)
+        _codec_args, _enc_used = _video_encoder_args(ffmpeg, video_encoder, crf)
+        logging.info("[LKH3] 落盘编码器：%s（CRF/cq=%d，%d 帧）", _enc_used, int(crf), total)
+        handle = _BackgroundEncode([
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{out_w}x{out_h}", "-r", str(FPS),
+            "-i", "pipe:",
+            "-an", *_codec_args, "-pix_fmt", "yuv420p",
+            encode_path,
+        ])
+
+        # 单镜 run 的整窗输出：裁头帧（run_long_video 的 head_trim 标记）。
+        # 裁在写入侧——解码按整窗网格对齐（不闪），头帧不进 mp4。
+        ht_f, ht_a = _head_trim_from_layout(av_latent)
+
+        def _consumer(frames_u8, _start):
+            offset = max(0, ht_f - int(_start)) if ht_f > 0 else 0
+            kept = frames_u8.shape[0] - offset
+            if kept > 0:
+                for k in range(offset, frames_u8.shape[0]):
+                    handle.put(frames_u8[k].tobytes())
+                progress.update(kept)
+
+        first_frame_u8 = None
+
+        def _first_frame_grab(frames_u8, _start):
+            # 伴生工作流图用：抓成片首帧（头裁剪后的第一帧；uint8 [H,W,3]）
+            nonlocal first_frame_u8
+            if first_frame_u8 is None:
+                offset = max(0, ht_f - int(_start)) if ht_f > 0 else 0
+                if frames_u8.shape[0] > offset:
+                    first_frame_u8 = frames_u8[offset].copy()
+
+        try:
+            _frames, audio, _vl, _al = decode_av_latent(
+                av_latent, video_vae, audio_vae,
+                frame_consumer=lambda f, s: (_first_frame_grab(f, s), _consumer(f, s)),
+            )
+            # finish（而非 close）：等待 feeder 排空 + ffmpeg 退出 + 校验退出码
+            # ——mp4 的 moov atom 在收尾时才写，不等完成就 mux 必报
+            # "moov atom not found"（R1-A 发现1）。
+            handle.finish("AV解码 落盘")
+            wave, sample_rate = validate_audio(audio, "decoded_audio")
+            if ht_a > 0:
+                steps_total = int(_al["samples"].shape[-1]) if _al else 0
+                hs = _head_audio_samples(steps_total, int(wave.shape[-1]), ht_a)
+                if hs > 0:
+                    wave = wave[..., hs:]
+            _run_ffmpeg(
+                [
+                    ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+                    "-i", encode_path,
+                    "-f", "f32le", "-ar", str(sample_rate),
+                    "-ac", str(int(wave.shape[1])), "-i", "pipe:",
+                    "-map", "0:v:0", "-map", "1:a:0",
+                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                    "-movflags", "+faststart",
+                    final_path,
+                ],
+                feed=_pcm_bytes(wave),
+            )
+            with contextlib.suppress(OSError):
+                os.remove(encode_path)
+            # 伴生工作流图（首帧 + 嵌 prompt/workflow）：拖入 ComfyUI 即恢复
+            # 该视频的生成工作流。与成片同目录同名 + _workflow 后缀。
+            if first_frame_u8 is not None:
+                _wf_png = os.path.join(full_output_folder, f"{base_name}_workflow.png")
+                if _save_workflow_png(_wf_png, first_frame_u8, prompt, extra_pnginfo):
+                    logging.info("[LKH3] 伴生工作流图：%s（拖入 ComfyUI 可复用工作流）",
+                                 os.path.basename(_wf_png))
+        except BaseException:
+            handle.abort()
+            # 失败取证：保留 encode_path（半截片可定位出错段），只清空文件。
+            with contextlib.suppress(OSError):
+                if os.path.isfile(encode_path) and os.path.getsize(encode_path) == 0:
+                    os.remove(encode_path)
+            raise
+        logging.info(
+            "[LKH3] AV解码：整片 %d 帧（缓冲 %.2f GiB 超限）走替身流式落盘——解码环境与张量路径相同",
+            total, buffer_bytes / (1 << 30),
+        )
+        return io.NodeOutput(
+            None, audio,
+            VideoFromFile(final_path),
+            ui=ui.PreviewVideo([ui.SavedResult(f"{base_name}.mp4", subfolder, io.FolderType.output)]),
+        )
 
 
 def _resolve_ffmpeg() -> str:
@@ -426,7 +894,7 @@ def _resolve_ffmpeg() -> str:
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         except Exception as exc:
             raise RuntimeError(
-                "AV落盘解码 找不到可用的 ffmpeg：请安装系统 ffmpeg，"
+                "AV解码 出片需要 ffmpeg：请安装系统 ffmpeg，"
                 f"或在本环境 pip install imageio-ffmpeg。（{exc}）"
             ) from exc
     return ffmpeg
@@ -434,10 +902,6 @@ def _resolve_ffmpeg() -> str:
 
 _SUBPROCESS_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-
-def _concat_entry(path: str) -> str:
-    """One concat-demuxer list line; forward slashes + apostrophe escaping."""
-    return "file '" + path.replace(os.sep, "/").replace("'", "'\\''") + "'\n"
 
 
 def _run_ffmpeg(command, feed=None):
@@ -591,7 +1055,17 @@ class _BackgroundEncode:
     def close(self):
         if not self._closed:
             self._closed = True
-            self._queue.put(_FEED_DONE)
+            # put_nowait + 死亡轮询（abort 同款）：无界 put(_FEED_DONE) 在
+            # "最后一次 put 通过 poll 后 ffmpeg 立即死亡"的窄竞态下会永久
+            # 挂死（队列满、feeder 已死、无消费者）——R1-A 发现4。
+            while True:
+                if self.is_dead() or self._feed_error is not None:
+                    return
+                try:
+                    self._queue.put_nowait(_FEED_DONE)
+                    return
+                except Exception:
+                    time.sleep(0.01)
 
     def is_dead(self):
         return self._process.poll() is not None
@@ -644,354 +1118,3 @@ class _BackgroundEncode:
             self._process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
-
-
-class _TemporalChunkStream:
-    """Stream-decode one packed segment through the H3 VAE's own temporal
-    chunk protocol, yielding rgb24 byte slabs.
-
-    ``MiniMaxH3VideoVAE.decode_temporal`` decodes causally in
-    ``tokens_chunk_size``-latent chunks with a ``token_overlap``-latent /
-    ``frame_overlap``-frame cross-fade between neighbours — but it writes
-    into one full-segment CPU buffer.  This class walks the SAME loop at the
-    node level: the segment is padded up front exactly like decode_temporal
-    (``_decode_temporal_chunks`` decides the chunk count), each protocol
-    chunk is fetched with one ``video_vae.decode()`` call on its full
-    ``chunk+overlap``-token slice from the padded stream, joins cross-fade
-    through the model's own ``blend``, and the final tail overlap is written
-    verbatim with the same plan clipping — so the assembled frames match a
-    whole-segment decode while RAM stays at one decoded chunk (~22 frames
-    for the stock 5+2 protocol).  A whole film never exists as one tensor,
-    which removes the in-RAM decode's film-length ceiling.
-
-    One known, bounded divergence from a whole-segment decode: the model
-    blends raw pre-normalization part values at joins, while this stream
-    blends the per-chunk finalized frames the wrapper returns — pixels that
-    saturate the decoder's output range inside a join's ``frame_overlap``
-    band can differ slightly.  Everything else (counts, chunk placement,
-    blends, clipping) is protocol-identical.
-
-    Models without the chunk protocol (or Sol-style non-causal decoders,
-    which attend across the whole clip and must not be sliced) fall back to
-    a single whole-segment decode — byte-identical to the plain path.
-    """
-
-    def __init__(self, video_vae, seg_video, slab_frames=8):
-        self._vae = video_vae
-        self._seg = seg_video
-        self._slab = max(1, int(slab_frames))
-        self.height = 0
-        self.width = 0
-        self.frame_count = 0
-        self.max_chunk_frames = 0
-        self.source_tokens = int(seg_video.shape[2])
-        self.source_channels = int(seg_video.shape[1])
-        self.source_h = int(seg_video.shape[3])
-        self.source_w = int(seg_video.shape[4])
-
-    def _decode(self, chunk):
-        images = self._vae.decode(chunk)
-        if images.ndim == 5:
-            images = images.reshape(-1, *images.shape[-3:])
-        return images.detach().to("cpu").to(torch.float32)
-
-    def _emit(self, frames):
-        """Finalize decoded frames into rgb24 byte slabs (bounded RAM)."""
-        array = (frames.clamp_(0.0, 1.0).mul_(255.0).round_().to(torch.uint8)
-                 .contiguous())
-        self.height, self.width = int(array.shape[1]), int(array.shape[2])
-        for start in range(0, int(array.shape[0]), self._slab):
-            block = array[start:start + self._slab]
-            self.frame_count += int(block.shape[0])
-            yield block.numpy().tobytes()
-
-    def __iter__(self):
-        seg = self._seg
-        tokens = int(seg.shape[2])
-        model = getattr(self._vae, "first_stage_model", None)
-        chunk_tokens = getattr(model, "tokens_chunk_size", None)
-        overlap_tokens = getattr(model, "token_overlap", None)
-        frame_overlap = getattr(model, "frame_overlap", None)
-        # 协议属性必须齐全才走分块：缺任何一个（第三方/部分实现的 VAE）都
-        # 回退整段解码——与普通路径逐字节一致，绝不带着半套协议硬切。
-        if (not chunk_tokens or overlap_tokens is None or frame_overlap is None
-                or getattr(model, "noncausal", False) or tokens <= 1
-                or not callable(getattr(model, "blend", None))
-                or not hasattr(model, "vae_ratio_t")
-                or not hasattr(model, "frame_pre_padding")
-                or not hasattr(model, "_decode_temporal_chunks")
-                or not hasattr(model, "decode_output_shape")
-                or getattr(model, "token_drop", 0) > chunk_tokens):
-            # No chunk protocol, or a Sol-style whole-clip decoder that must
-            # not be sliced: one whole-segment decode, exactly the plain path.
-            yield from self._emit(self._decode(seg))
-            return
-        body_frames = chunk_tokens * model.vae_ratio_t - model.frame_pre_padding
-        pad_tokens, num_chunks = model._decode_temporal_chunks(tokens)
-        plan_total = int(model.decode_output_shape(
-            (1, int(self.source_channels), tokens, int(self.source_h), int(self.source_w))
-        )[2])
-        padded = seg
-        if pad_tokens > 0:
-            padded = torch.cat([seg, seg[:, :, -1:].repeat(1, 1, pad_tokens, 1, 1)], dim=2)
-
-        emitted = 0
-        carried = None  # previous chunk's tail overlap: [frame_overlap, H, W, C]
-        for index in range(num_chunks):
-            start = index * chunk_tokens
-            frames = self._decode(padded[:, :, start:start + chunk_tokens + overlap_tokens])
-            self.max_chunk_frames = max(self.max_chunk_frames, int(frames.shape[0]))
-            body_len = min(body_frames, int(frames.shape[0]))
-            head = frames[:body_len]
-            tail = frames[body_len:]
-            if carried is not None and head.shape[0] > 0:
-                # Same cross-fade decode_temporal applies between neighbours.
-                head = model.blend(carried, head, frame_overlap, dim=0)
-            if index == num_chunks - 1:
-                # decode_temporal writes the final tail overlap verbatim,
-                # clipped by the segment's decode plan.
-                out = torch.cat([head, tail], dim=0) if tail.shape[0] else head
-                remaining = plan_total - emitted
-                if int(out.shape[0]) > remaining:
-                    out = out[:remaining]
-                yield from self._emit(out)
-                emitted += int(out.shape[0])
-            else:
-                yield from self._emit(head)
-                emitted += int(head.shape[0])
-                carried = tail.clone() if tail.shape[0] else None
-
-
-class MiniMaxH3AVDiskDecodeGH(io.ComfyNode):
-    """Decodes the packed AV latent segment-by-segment straight to disk.
-
-    Same contract as LKH3AVDecode, but the film never lives in RAM as one
-    tensor: each ``lk_layout`` segment is decoded through the H3 VAE's own
-    temporal chunk protocol (one decode call per protocol chunk, the model's
-    own cross-fade across chunk joins — protocol-identical to a
-    whole-segment decode, except pixels saturating the decoder range inside
-    a join's overlap band) and piped chunk-by-chunk into an incremental
-    H.264 encode that runs beside the GPU — the tail of one segment keeps
-    encoding while the next one decodes.  The concat demuxer then assembles
-    the final MP4 with a video stream copy.  This removes the in-RAM
-    decode's film-length ceiling and keeps GPU and CPU busy in parallel.
-    """
-
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="LKH3AVDiskDecode",
-            display_name="MiniMax-H3 AV落盘解码（LK）",
-            category="LK/MiniMax H3 Integration",
-            description=(
-                "Decodes the packed AV latent segment-by-segment into one MP4 "
-                "on disk (model-protocol chunking, decode/encode pipelined)."
-            ),
-            inputs=[
-                io.Latent.Input(
-                    "av_latent",
-                    tooltip="长视频分段采样（或二跑精修）输出的打包 AV 潜空间，需携带 lk_layout。",
-                ),
-                io.Custom(RUNTIME_TYPE).Input(
-                    "runtime", display_name="解码设置",
-                    tooltip="CLIP + 视频/音频 VAE 捆绑 — 从 MiniMaxH3 长视频编排 的 解码设置 连一根线。",
-                ),
-                io.String.Input(
-                    "filename_prefix", default="LK_H3/MiniMaxH3",
-                    tooltip="输出文件名前缀，可含子目录（如 LK_H3/MiniMaxH3），遵循 ComfyUI 计数命名。",
-                ),
-                io.Int.Input(
-                    "crf", default=18, min=0, max=51, step=1,
-                    tooltip="H.264 质量（越低画质越好、文件越大），0 为无损。",
-                ),
-                io.Boolean.Input(
-                    "keep_segments", default=False,
-                    tooltip="保留逐段编码的临时 mp4 与 concat 列表（排查接缝问题时打开）。",
-                ),
-            ],
-            outputs=[
-                io.Video.Output(
-                    "video", display_name="视频",
-                    tooltip="落盘完成的整片 MP4。文件已写入输出目录且节点自带预览；"
-                            "此输出口只给需要视频对象的下游（再接 保存视频 会二次转码，没必要）。",
-                ),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, av_latent, runtime, filename_prefix="LK_H3/MiniMaxH3",
-                crf=18, keep_segments=False):
-        _clip, video_vae, audio_vae = runtime_parts(runtime)
-        if video_vae is None or audio_vae is None:
-            raise ValueError(
-                "AV落盘解码 缺少 解码设置 —— 请把 MiniMaxH3 长视频编排 的 解码设置 输出连到本节点。"
-            )
-        layout = av_latent.get("lk_layout") if isinstance(av_latent, dict) else None
-        entries = layout.get("segments") if isinstance(layout, dict) else None
-        if not entries:
-            raise ValueError(
-                "AV落盘解码 需要本包分段采样输出的打包 AV latent（携带 lk_layout）。"
-                "非 LK latent 请改用 MiniMax-H3 AV解码（LK）。"
-            )
-        video, audio = nested_av_parts(av_latent)
-        audio_mode = av_latent.get("gh_h3_audio_mode")
-        ffmpeg = _resolve_ffmpeg()
-        full_output_folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(
-            filename_prefix, folder_paths.get_output_directory()
-        )
-        os.makedirs(full_output_folder, exist_ok=True)
-        base_name = f"{filename}_{counter:05}"
-        final_path = os.path.join(full_output_folder, f"{base_name}.mp4")
-        list_path = os.path.join(full_output_folder, f"{base_name}_concat.txt")
-        progress = comfy.utils.ProgressBar(len(entries) + 1)
-
-        # At most two encodes stay in flight: the oldest is reaped before a
-        # new one starts.  Video chunks decode on the main thread while the
-        # previous segments' x264 processes keep encoding in the background,
-        # so the GPU never waits on the encoder.
-        active = deque()
-
-        def reap(item):
-            handle, stream, expected, seg_index = item
-            handle.finish(f"镜头{seg_index + 1}")
-            actual = int(stream.frame_count)
-            if expected is not None and int(expected) == actual:
-                return
-            # The chunk protocol is frame-exact, so first compare against the
-            # model's own decode plan: a mismatch there is a real defect.
-            model = getattr(video_vae, "first_stage_model", None)
-            model_truth = None
-            if model is not None and stream.source_tokens > 0:
-                try:
-                    shape = (1, int(stream.source_channels), stream.source_tokens,
-                             int(stream.source_h), int(stream.source_w))
-                    model_truth = int(model.decode_output_shape(shape)[2])
-                except Exception:
-                    model_truth = None
-            if model_truth is not None and model_truth != actual:
-                raise RuntimeError(
-                    f"AV落盘解码 镜头{seg_index + 1} 解码帧数 {actual} 与模型时间维协议应有帧数 "
-                    f"{model_truth} 不一致 —— 分块解码与模型整段解码协议必须帧数一致，"
-                    "请检查 VAE/latent 后重试（可用 MiniMax-H3 AV解码（LK）对照定位）。"
-                )
-            logging.info(
-                "[LKH3] 落盘解码 镜头%d 解码帧数 %d 与 layout 记录 %d 不同（模型时间维协议 %s，按实际帧数编码）",
-                seg_index + 1, actual, int(expected),
-                "一致" if model_truth == actual else model_truth,
-            )
-
-        try:
-            seg_paths = []
-            waveforms = []
-            sample_rate = None
-            for index, entry in enumerate(entries):
-                v0, vt = int(entry["video_offset"]), int(entry["video_tokens"])
-                a0, at = int(entry["audio_offset"]), int(entry["audio_steps"])
-                seg_video = video[..., v0:v0 + vt, :, :].contiguous()
-                seg_audio = audio[..., a0:a0 + at].contiguous()
-
-                stream = _TemporalChunkStream(video_vae, seg_video)
-                blocks = iter(stream)
-                try:
-                    probe = next(blocks)
-                except StopIteration:
-                    raise ValueError(f"AV落盘解码：镜头{index + 1} 解码出 0 帧。") from None
-
-                # The first chunk fixes the canvas; from here on every
-                # following chunk decodes while ffmpeg drains and encodes in
-                # the background.
-                seg_path = os.path.join(full_output_folder, f"{base_name}_seg{index + 1:03d}.mp4")
-                while len(active) >= 2:
-                    reap(active.popleft())
-                if active and active[0][0].is_dead():
-                    reap(active.popleft())  # surface an early ffmpeg death now
-                handle = _BackgroundEncode([
-                    ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "rawvideo", "-pix_fmt", "rgb24",
-                    "-s", f"{stream.width}x{stream.height}", "-r", str(FPS),
-                    "-i", "pipe:",
-                    "-an", "-c:v", "libx264", "-preset", "veryfast",
-                    "-crf", str(int(crf)), "-pix_fmt", "yuv420p",
-                    seg_path,
-                ])
-                active.append((handle, stream, entry.get("frames"), index))
-                handle.put(probe)
-                del probe
-                for block in blocks:
-                    handle.put(block)
-                handle.close()
-                # Release the stream's latent reference before the segment
-                # release below can actually free anything.
-                blocks = None
-                stream = None
-
-                # Audio waveforms are tiny; keep them for ONE whole-film
-                # clean + encode: the start-burst cleaner analyses the first
-                # 0.9s only, so a per-segment application would wipe every
-                # carried audio head.  Segments decode RAW (no per-segment
-                # std normalization) — the whole-film normalization is applied
-                # once after the concat, matching the in-RAM decode path.
-                with torch.inference_mode():
-                    wave = audio_vae.decode(seg_audio).movedim(-1, 1)[0].to("cpu", torch.float32)
-                waveforms.append(wave)
-                sample_rate = int(getattr(audio_vae, "audio_sample_rate_output",
-                                          getattr(audio_vae, "audio_sample_rate", 44100)))
-                seg_paths.append(seg_path)
-                del seg_video, seg_audio, wave
-
-                # Per-segment release keeps VRAM/RAM flat across arbitrarily
-                # long films; background encodes hold no torch state.
-                gc.collect()
-                model_management.soft_empty_cache()
-                progress.update(1)
-
-            while active:
-                reap(active.popleft())
-
-            # 分段为 RAW 解码（无归一化）——整片 std 归一化在拼接后统一做一次，
-            # 与张量式 AV解码 的整片口径一致（避免分段间响度台阶）。
-            full_audio = {"waveform": torch.cat(waveforms, dim=-1), "sample_rate": sample_rate}
-            std = torch.std(full_audio["waveform"], dim=[1, 2], keepdim=True) * 5.0
-            std[std < 1.0] = 1.0
-            full_audio["waveform"] = full_audio["waveform"] / std
-            del waveforms
-            if audio_mode in {"native", "reference_only"}:
-                full_audio = clean_generated_audio_start(full_audio)
-            wave, sample_rate = validate_audio(full_audio, "decoded_audio")
-
-            with open(list_path, "w", encoding="utf-8") as list_handle:
-                for seg_path in seg_paths:
-                    list_handle.write(_concat_entry(seg_path))
-
-            _run_ffmpeg(
-                [
-                    ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                    "-f", "concat", "-safe", "0", "-i", list_path,
-                    "-f", "f32le", "-ar", str(sample_rate),
-                    "-ac", str(int(wave.shape[1])), "-i", "pipe:",
-                    "-map", "0:v:0", "-map", "1:a:0",
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                    "-movflags", "+faststart",
-                    final_path,
-                ],
-                feed=_pcm_bytes(wave),
-            )
-
-            # Cleanup only on success — on failure the segment files stay on
-            # disk as forensic material for whichever segment broke.
-            if not keep_segments:
-                for stale in seg_paths + [list_path]:
-                    try:
-                        os.remove(stale)
-                    except OSError:
-                        pass
-        except BaseException:
-            while active:
-                active.popleft()[0].abort()
-            raise
-
-        progress.update(1)
-        return io.NodeOutput(
-            VideoFromFile(final_path),
-            ui=ui.PreviewVideo([ui.SavedResult(f"{base_name}.mp4", subfolder, io.FolderType.output)]),
-        )

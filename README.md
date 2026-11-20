@@ -42,8 +42,8 @@ huge thanks to both. Full docs below are in Chinese.
 | `LKH3SegmentGuider` | MiniMax-H3 分段引导（LK） | 一跑 GUIDER：持有分段循环（逐镜条件化 + LoRA + latent 续接），自带 SAMPLER/SIGMAS |
 | `LKH3RefineSegments` | MiniMax-H3 二跑分段精修（LK） | 二跑：放大后的整条潜空间逐镜精修（HD 条件化重编码、精修调度、一跑音频原样保留） |
 | `LKH3AVLearnedUpscale` | MiniMax-H3 AV学习型放大（LK） | 用 H3 放大检查点做 T8 dense 前向（相位校正栅格，连续倍率可用）；前向默认按分镜边界分批，显存峰值 O(单镜)，长片不随分镜数上涨（`前向分批=整片一次` 可回旧行为） |
-| `LKH3AVDecode` | MiniMax-H3 AV解码（LK） | 打包 AV 潜空间 → 帧 + 音频（按消费点解码） |
-| `LKH3AVDiskDecode` | MiniMax-H3 AV落盘解码（LK） | 流式落盘解码直写 MP4：视频按块解码（RAM 有界），音频波形驻留内存（约 15MB/分钟，2 小时片 ≈ 1.8GB） |
+| `LKH3AVDecode` | MiniMax-H3 AV解码出片（LK） | 打包 AV 潜空间 → 帧 + 音频 + 成片 mp4。auto 模式：小片张量出帧，超长片（整片输出缓冲 >2GiB，`LKH3_AV_TENSOR_LIMIT` 可调）自动切替身流式落盘——同一次 decode_temporal 调用、数值逐位一致、RAM=一个写块，十分钟片不 OOM。视频编码器默认 `h264_nvenc`（NVIDIA 硬编，速度优先；探测失败自动回退 libx264），可选 libx264 求同 CRF 最佳画质。**每条片自动伴生 `{成片名}_workflow.png`**（首帧画面 + 嵌完整工作流）——拖入 ComfyUI 即恢复该视频的生成工作流 |
+| `LKH3LoadFirstPass` | MiniMaxH3 一跑接力（LK） | 从项目束载入草稿（一跑）分段缓存重建打包 AV latent——「草稿→审片→接力二跑」：静音成片解码出草稿，满意后静音草稿解码点队列，接力全程走逐镜缓存 |
 
 分类统一在 `LK/MiniMax H3 Integration`；分段计划插座类型为 `LANXI_H3_SEGMENTS`
 （刻意沿用旧名：计划结构与 lanxi 前身包的长视频采样器互通）。
@@ -87,19 +87,20 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   音频与 `lk_layout` 元数据透传、mask 视频半边随目标画布重采样，额外多
   width/height/report_json 三个信息输出口。2.0× = 0.5MP 基础画布 →
   H3 训练上限 ~1920×1088。二跑解码阶段直接接 **LKH3AVDecode**
-  （注意：整片解码内存随片长线性增长——0.5MP 基础画布约 151MB/秒，
-  放大到 ~1080p 后约 4 倍 ≈ 600MB/秒，长片请留意 RAM 预算）。
+  （解码器 decode_mode=auto 会按整片输出缓冲自动分流：≤2GiB 出帧，超限
+  自动替身流式落盘成 mp4——长片不会撞内存墙，RAM 恒为一个写块）。
 - **LKH3RefineSegments**：逐镜切片精修，条件化按**放大后的画布**重建（参考图 HD 重编码，
   等价 T8 的 HIGH-conditioning）。精修调度为**入口 σ 线性降到 0**：`refine_entry_sigma`
   就是精确的入口去噪量（默认 0.30，落在 pika 官方网格低噪区；1.0 = 旧截断调度全量重生成），
   精修步数 = base − coarse。噪声来自**全片共享的全局噪声场**按位置切片，邻镜重建相互关联。
-  `carry_source`：anchor（固定质量锚点，推荐）/ chained（链式接缝）/ none（诊断）。
+  `carry_source`：anchor（固定质量锚点，推荐）/ chained（链式接缝）/ hybrid（锚点+精修尾混合）/ none（诊断）。
   `audio_policy="keep"` 时一跑音频逐位保留（音频与分辨率无关，二跑不重写）。
 
 ## 逐镜缓存（项目束，全自动）
 
 无需任何配置：编排节点自动在 `output/LK_H3_projects/` 下按片建缓存束
-（「项目目录」留空即用默认位置，也可填自定义路径）——改哪镜只重跑哪镜：
+（束目录全自动，无 UI 控件；换盘/共享缓存设环境变量 `LK_BUNDLE_ROOT`）
+——改哪镜只重跑哪镜：
 
 ```
 {缓存束}/
@@ -110,8 +111,18 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
 - **分段缓存**：改哪镜只重跑哪镜。缓存键递归包含上游内容 hash + 参考媒体
   内容 hash——模型/提示词/LoRA/参考/参数任一变化，对应段正确 miss，绝不
   静默用旧数据。`range` 从中间起跑时，**上一镜规格未变**才会载入其尾部
-  latent 作续接（接缝与整片一致）；上一镜本身变了（含换画布/换参考导致
-  的尺寸变化）则冷启动，绝不接错形状的尾巴。
+  latent 作续接（接缝与整片一致）；上一镜规格已变（改过未重跑）则触发
+  **真值链自动回溯**（2026-11-20）：本轮自动从最近的新鲜上游起跑，先重采
+  回溯区间再续接原请求镜——过期上游不再被静默续接，杜绝「改下游+静音上游
+  时头部延续旧世代」（锐度锚参考图同源）；回溯区间的镜最终成片反正要重采，
+  总账不变。快速预览可设 `LK_CARRY_GENERATION=loose` 退回旧行为。上一镜
+  缓存不在（含换画布/换参考导致的尺寸变化）则冷启动，绝不接错形状的尾巴。
+- **已知盲区与自救**：模型经 `io.Model` 连线，包无法感知上游检查点/外接
+  LoRA 强度的变更（改了不会 miss）。换过这类东西后想让整片缓存重建：
+  删除对应束，或设 `LK_SEGMENT_CACHE=0` 跑一轮后恢复。删束不用找目录——
+  **编排节点的「🗂 项目束管理…」按钮**列出全部束（画布/镜数/缓存段数/大小/
+  最近活动），支持逐束删除与勾选批量删除（队列运行时拒绝；后端只认索引
+  在案且带 manifest 的目录，删除不可恢复）。
 - **分镜组自动兼容**：「分镜组」节点展平后走同一 plan 通道——逐镜 audio_mode、
   媒体内容 hash、缓存键全部自动生效，无需任何额外配置。
 - **身份**：束的身份只含模型/画布/镜数——改某一镜的提示词不会换束；结构变更
@@ -144,10 +155,13 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   `user/LK_debug/`——参考图编码前后的存证 PNG、潜空间统计（`refdbg.jsonl`）、
   参考潜空间回解码存证（`reflatent_*.png`）。参考不像时先看参考潜空间回解码：
   解码出来是本人 = 条件化无罪，问题在采样侧（存证默认关闭防无限落盘）
-- **锐度锚（长片防软化）**：分段引导的 advanced 开关。每镜采样后解码其末帧，作为
-  下一镜的**附加参考图**——时间注意力按上一镜真实锐度匹配，阻断 latent 续接链的
+- **锐度锚（长片防软化）**：**长视频编排**的片级开关。每镜采样后解码上一镜末帧，作为
+  本镜的**附加参考图**——时间注意力按上一镜真实锐度匹配，阻断 latent 续接链的
   "逐镜向软漂移"（photocopy 效应，实测把劣化起点从 ~30s 推到 40s+）。与手动参考
-  并存（占下一个空闲参考槽，满 9 张时本镜跳过并告警）；开启时自动切回逐镜懒构建
+  并存（占下一个空闲参考槽，满 9 张时本镜跳过并告警）；开启时自动切回逐镜懒构建。
+  级联/落库锚两种续接模式下都可开启（现役锚定规则下不存在混世代冲突）；子集重跑
+  的起跑镜会自动解码上一镜存储尾帧作参考，子集采的镜 = 整片在该位置会采的镜。
+  改此开关 = 改生成条件化，全部镜头缓存换代重采一次
 - **潜空间续接**：上一镜尾部 7 个 latent token（=22 帧）+ 36 音频步写入下一镜头部，
   由 denoise_mask 锁定；输出侧裁掉重复帧，全片逐帧连续
 - **打包 AV 潜空间**：视频 [1,24,T,H/16,W/16] + 音频 [1,32,2,T_a] 的 NestedTensor
@@ -157,7 +171,7 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
 
 | | lanxi（旧） | 本包 |
 |---|---|---|
-| 节点 | 7 个已注册 + 16 个未注册 RefMod | **8 个**（编排/分镜/分镜组/引导/精修/学习型放大/解码×2；RefMod 子系统已移除） |
+| 节点 | 7 个已注册 + 16 个未注册 RefMod | **8 个**（编排/分镜/分镜组/引导/精修/学习型放大/解码/一跑接力；RefMod 子系统已移除） |
 | 一跑形态 | 适配器 + 一体化采样器 | T8 原语分解（GUIDER + SamplerCustomAdvanced） |
 | 二跑形态 | 二采分块采样器 + Latent 上采样器 | `LKH3AVLearnedUpscale` + `LKH3RefineSegments` |
 | 注册方式 | V1 双轨 + comfy_entrypoint | 纯 `NODE_CLASS_MAPPINGS`（V3 类原生执行） |
@@ -208,9 +222,9 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
   `LKH3AVLearnedUpscale`（学习型，需 `models/latent_upscale_models/` 下的 H3 放大
   检查点）。打开含插值节点的旧工作流会提示节点缺失——把放大节点的连线原样
   改接学习型放大即可（latent 输出契约相同，scale_by 对应填入）
-- **`LKH3AVDiskDecode`（流式落盘解码）在 v2.0.0 曾被移除、v2.0.1 恢复并大幅加固**
-  （模型时间分块协议流式解码 + 音频分块/缓存 + 显存台账）：含该节点的旧工作流
-  可直接使用；长片/无限长成片推荐这条路径，短片用 `LKH3AVDecode`
+- **流式落盘解码已并入 `LKH3AVDecode`（decode_mode 控件）**：小片出帧、超长片
+  自动替身流式落盘（同一次 decode_temporal 调用，数值与张量路径逐位一致）；
+  含已删除 `LKH3AVDiskDecode` 节点的旧工作流请改用 `LKH3AVDecode`
 - v1.3.0 移除了 `LKH3ReferenceFocus`：打开含这个节点的旧工作流会提示节点缺失——
   参考照片直接接入分镜的参考插座即可
 - v1.2.0 起二跑精修的 `放大模型`/`放大倍率`（内部学习型放大）已移除——放大统一走
@@ -256,9 +270,8 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 
 **v1.3.0**
 
-- 项目束退化为**纯逐镜性能缓存**：目录自动生成（`output/LK_H3_projects/`，
-  「项目目录」留空即用），束内容全部可再生；移除复现说明/参考媒体副本/
-  「接回」入口（复现工作流放弃，接回按钮与弹窗已删）
+- 项目束退化为**纯逐镜性能缓存**：目录自动生成（`output/LK_H3_projects/`），
+  束内容全部可再生；移除复现说明/参考媒体副本/「接回」入口（复现工作流放弃）
 - `LKH3ReferenceFocus`（参考聚焦）移除：参考照片直接接分镜的参考插座
 - 前端：全局编号引擎修复（直接接编排的组误判「未接编排」）+ 分镜卡编号
   对齐后端展平口径（空主镜不占号）

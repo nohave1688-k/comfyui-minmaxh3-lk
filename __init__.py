@@ -18,10 +18,11 @@ Node roster:
 * LKH3AVLearnedUpscale — checkpoint-driven dense latent resizer; the 3D
   forward runs per shot (temporal chunking with context heads), so the VRAM
   peak stays O(one shot) no matter how many shots the film has.
-* LKH3AVDecode — decodes the packed AV latent back to frames + audio.
-  the VAE's own temporal chunk protocol (RAM bounded to one decoded chunk,
-  per-segment H.264 encodes pipelined beside the GPU), then a concat
-  stream-copy merge into one MP4 — the long-film decode path.
+* LKH3AVDecode — decodes the packed AV latent to frames/audio (whole-film tensor path) or,
+  for films whose output buffer exceeds LKH3_AV_TENSOR_LIMIT, streams the SAME single
+  decode_temporal call into one MP4 via a write-through sink (RAM = one block).
+* LKH3LoadFirstPass — loads the cached first-pass draft from the project bundle as a
+  packed AV latent, so the refine arm can run without re-executing the draft sampler.
 
 The plan socket type is LANXI_H3_SEGMENTS on purpose: plans stay
 interchangeable with the predecessor pack's long-video samplers.
@@ -39,6 +40,7 @@ from .gh import learned_upscale as _gh_learned_upscale
 from .gh import sampling as _gh_sampling
 from .gh import audio_ops as _gh_audio_ops
 from .gh import prompt_optimizer as _gh_prompt_optimizer  # noqa: F401  (registers prompt-optimizer routes)
+from .gh import bundle as _gh_bundle
 
 __version__ = "2.0.1"
 
@@ -47,6 +49,7 @@ NODE_CLASS_MAPPINGS = {
     "LKH3ShotGroup": _gh_nodes.MiniMaxH3ShotGroupGH,
     "LKH3AVLearnedUpscale": _gh_learned_upscale.MiniMaxH3AVLearnedUpscaleGH,
     "LKH3AVDecode": _gh_audio_ops.MiniMaxH3AVDecodeGH,
+    "LKH3LoadFirstPass": _gh_long_video.LKH3LoadFirstPassGH,
     "LKH3SegmentGuider": _gh_long_video.MiniMaxH3SegmentGuiderGH,
     "LKH3RefineSegments": _gh_long_video.MiniMaxH3RefineSegmentsGH,
     "LKH3Composer": _gh_nodes.MiniMaxH3ComposerGH,
@@ -56,7 +59,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LKH3Shot": "MiniMaxH3分镜（LK）",
     "LKH3ShotGroup": "MiniMaxH3 分镜组（LK）",
     "LKH3AVLearnedUpscale": "MiniMax-H3 AV学习型放大（LK）",
-    "LKH3AVDecode": "MiniMax-H3 AV解码（LK）",
+    "LKH3AVDecode": "MiniMax-H3 AV解码出片（LK）",
+    "LKH3LoadFirstPass": "MiniMaxH3 一跑接力（LK）",
     "LKH3SegmentGuider": "MiniMax-H3 分段引导（LK）",
     "LKH3RefineSegments": "MiniMax-H3 二跑分段精修（LK）",
     "LKH3Composer": "MiniMaxH3 长视频编排（LK）",
@@ -87,6 +91,45 @@ def _register_loras_route() -> None:
 
 
 _register_loras_route()
+
+
+# 项目束管理（2026-11-20）：列出/删除项目束。删除只认索引在案且带
+# manifest 的目录（gh.bundle.delete_bundle），路径不跨 API 边界——前端
+# 仅传 film_key，作字典键查找，无注入面。
+def _register_bundle_routes() -> None:
+    try:
+        from aiohttp import web
+        from server import PromptServer
+
+        instance = getattr(PromptServer, "instance", None)
+        if instance is None:
+            return
+
+        @instance.routes.get("/lk/minimax_h3/bundles")
+        async def _list_bundles(_request):
+            try:
+                return web.json_response({"bundles": _gh_bundle.list_bundles()})
+            except Exception as exc:
+                return web.json_response({"error": str(exc)}, status=500)
+
+        @instance.routes.post("/lk/minimax_h3/bundles/delete")
+        async def _delete_bundle(request):
+            try:
+                body = await request.json()
+            except Exception:
+                return web.json_response({"error": "请求体不是 JSON"}, status=400)
+            keys = (body or {}).get("film_keys")
+            if isinstance(keys, list):
+                # 批量模式：逐键独立成败，聚合计数返回（恒 200，成败看字段）。
+                return web.json_response(_gh_bundle.delete_bundles(keys))
+            result = _gh_bundle.delete_bundle((body or {}).get("film_key"))
+            return web.json_response(result, status=200 if result.get("deleted") else 400)
+    except Exception:
+        # API-only / CLI contexts: 面板按钮会拿到 404 并提示走删目录逃生舱。
+        pass
+
+
+_register_bundle_routes()
 
 logging.basicConfig(level=logging.INFO)
 logging.info(

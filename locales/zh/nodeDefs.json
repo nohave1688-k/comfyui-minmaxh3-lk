@@ -128,7 +128,10 @@
     }
   },
   "LKH3AVDecode": {
-    "display_name": "MiniMax-H3 AV解码（LK）",
+    "display_name": {
+      "zh": "MiniMax-H3 AV解码出片（LK）",
+      "en": "MiniMax-H3 AV Decode & Save (LK)"
+    },
     "description": "把打包 AV 潜空间解码回帧与音频；同时给出视频/音频半边潜空间供自定义下游链。",
     "inputs": {
       "av_latent": {
@@ -138,6 +141,12 @@
       "runtime": {
         "name": "解码设置",
         "tooltip": "CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线。"
+      },
+      "filename_prefix": {},
+      "crf": {},
+      "decode_mode": {},
+      "video_encoder": {
+        "name": "视频编码器"
       }
     },
     "outputs": {
@@ -149,7 +158,8 @@
         "name": "音频",
         "tooltip": "解码后的音频。"
       }
-    }
+    },
+    "output": {}
   },
   "LKH3ShotGroup": {
     "display_name": "MiniMaxH3 分镜组（LK）",
@@ -218,14 +228,6 @@
         "options": {
           "native_flow": "双钟默认（shift12/3）"
         }
-      },
-      "sharpness_anchor": {
-        "name": "锐度锚",
-        "tooltip": "锐度锚（长片防软化，实测有效）：每镜采样后解码其末帧，作为下一镜的附加参考图——时间注意力按上一镜真实锐度匹配，阻断逐镜向软漂移。与手动参考并存（占下一个空闲参考槽）。"
-      },
-      "model_tag": {
-        "name": "模型/LoRA 标识",
-        "tooltip": "模型经 io.Model 连线后本包无法感知检查点与外接 LoraLoaderModelOnly 的变更——换检查点或调外接 LoRA 强度后，把这里改成任意新值即可强制逐镜缓存 miss；留空 = 不参与缓存键。"
       }
     },
     "outputs": {
@@ -318,10 +320,6 @@
       "refine_schedule": {
         "name": "精修调度",
         "tooltip": "native_tail = T8 验收配方（Published LBH 9/4/5）：与一跑同一份网格从 coarse_steps 截断的尾部，精修全程在蒸馏 LoRA 训练网格上，入口 σ 由 coarse_steps 决定（忽略 精修入口σ）。absolute_linear = 旧入口 σ 线性均分（用 精修入口σ）。"
-      },
-      "model_tag": {
-        "name": "模型/LoRA 标识",
-        "tooltip": "模型经 io.Model 连线后本包无法感知检查点与外接 LoraLoaderModelOnly 的变更——换检查点或调外接 LoRA 强度后，把这里改成任意新值即可强制逐镜缓存 miss；留空 = 不参与缓存键。"
       }
     },
     "outputs": {
@@ -370,13 +368,14 @@
         "name": "结束镜头",
         "tooltip": "结束镜头。超出已连接分镜数时自动收窄（如激活 4 镜而填 9，自动按 4 执行并写控制台提示）。"
       },
-      "project_dir": {
-        "name": "项目目录",
-        "tooltip": "逐镜缓存目录（留空 = 自动使用 output/LK_H3_projects/ 下的按片子目录）：按片自动建束，改哪镜只重跑哪镜；束内容全部可再生，超限自动整束清理（LK_BUNDLE_CACHE_GB 默认16GB，0=关；LK_BUNDLE_CACHE_DAYS 按龄，默认关）。LK_SEGMENT_CACHE=0 完全关闭缓存。"
-      },
       "shot_group_chain": {
         "name": "分镜序列",
         "tooltip": "接 分镜组 的「分镜序列」输出（多组首尾相接）。顺序 = 链上各节点依序展开（分镜 1-8 槽位已移除，链条本身就是顺序）；解除 8 镜上限。"
+      },
+      "carry_source": {},
+      "sharpness_anchor": {
+        "name": "锐度锚",
+        "tooltip": "锐度锚（长片防软化，实测有效）：每镜采样后解码上一镜末帧，作为本镜的附加参考图——时间注意力按上一镜真实锐度匹配，阻断逐镜向软漂移。片级开关，级联/落库锚两种续接模式下都可开启（子集重跑的起跑镜会自动解码上一镜存储尾帧，子集采的镜 = 整片在该位置会采的镜）。改此开关 = 全部镜头缓存换代、重采一次。"
       }
     },
     "outputs": {
@@ -394,36 +393,10 @@
       }
     }
   },
-  "LKH3AVDiskDecode": {
-    "display_name": "MiniMax-H3 AV落盘解码（LK）",
-    "description": "把打包 AV 潜空间按模型自身时间分块协议逐块解码并直写磁盘：内存以单个解码块为界（长片不撞内存墙），分段 H.264 编码与 GPU 解码流水线并行，最终 stream-copy 拼接整片 MP4。（v2.0.1 加固：音频分块限峰 + 内容缓存 + 显存台账）",
-    "inputs": {
-      "av_latent": {
-        "name": "AV 潜空间",
-        "tooltip": "长视频分段采样（或二跑精修）输出的打包 AV 潜空间，需携带 lk_layout。"
-      },
-      "runtime": {
-        "name": "解码设置",
-        "tooltip": "CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线。"
-      },
-      "filename_prefix": {
-        "name": "文件名前缀",
-        "tooltip": "输出文件名前缀，可含子目录（如 LK_H3/MiniMaxH3），遵循 ComfyUI 计数命名。"
-      },
-      "crf": {
-        "name": "CRF 质量",
-        "tooltip": "H.264 质量（越低画质越好、文件越大），0 为无损。"
-      },
-      "keep_segments": {
-        "name": "保留分段",
-        "tooltip": "保留逐段编码的临时 mp4 与 concat 列表（排查接缝问题时打开）。"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "视频",
-        "tooltip": "落盘完成的整片 MP4。文件已写入输出目录且节点自带预览；此输出口只给需要视频对象的下游（再接 保存视频 会二次转码，没必要）。"
-      }
+  "LKH3LoadFirstPass": {
+    "display_name": {
+      "zh": "MiniMaxH3 一跑接力（LK）",
+      "en": "MiniMax-H3 First-Pass Relay (LK)"
     }
   }
 }

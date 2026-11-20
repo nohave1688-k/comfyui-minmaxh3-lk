@@ -49,5 +49,24 @@ with tempfile.TemporaryDirectory() as d:
     os.remove(bundle_mod.anchor_path(d, 0))
     check("删除后可重建", bundle_mod.save_anchor_tail(d, 0, v2, a2) is True)
 
+    # 损坏自愈（R1-B 发现1）：截断模拟写盘中断 → 载入 None 且坏文件被删 →
+    # 再次保存成功（旧实现会被 isfile 幂等门永久锁死）
+    good = bundle_mod.load_anchor_tail(d, 0)
+    path = bundle_mod.anchor_path(d, 0)
+    # 模拟写盘中断的损坏：以垃圾字节覆盖（Windows 对刚 replace 的文件 r+b
+    # 截断偶发锁拒绝，garbage-write 语义等价——load_file 必抛）
+    os.remove(path)
+    with open(path, "wb") as fh:
+        fh.write(b"corrupted-not-a-safetensors-file" * 4)
+    check("损坏后载入返回 None", bundle_mod.load_anchor_tail(d, 0) is None)
+    check("坏文件已自愈删除", not os.path.exists(path))
+    check("自愈后可重建", bundle_mod.save_anchor_tail(d, 0, v1, a1) is True)
+
+    # film_key 身份隔离（R1-B 发现2）：同目录两部片的锚点互不可见
+    check("带 film_key 写入", bundle_mod.save_anchor_tail(d, 0, v2, a2, film_key="filmB") is True)
+    tail_b = bundle_mod.load_anchor_tail(d, 0, film_key="filmB")
+    check("filmB 读到 filmB 的锚点", bool(torch.equal(tail_b[0], v2)))
+    check("filmA 读不到 filmB 的锚点", bundle_mod.load_anchor_tail(d, 0, film_key="filmA") is None)
+
 print("ALL TESTS PASSED" if ok else "TESTS FAILED")
 sys.exit(0 if ok else 1)

@@ -128,7 +128,10 @@
     }
   },
   "LKH3AVDecode": {
-    "display_name": "MiniMax-H3 AV Decode (LK)",
+    "display_name": {
+      "zh": "MiniMax-H3 AV解码出片（LK）",
+      "en": "MiniMax-H3 AV Decode & Save (LK)"
+    },
     "description": "Decodes the packed AV latent into frames and audio; also exposes the split video/audio latent halves for custom downstream chains.",
     "inputs": {
       "av_latent": {
@@ -138,6 +141,12 @@
       "runtime": {
         "name": "解码设置",
         "tooltip": "Bundled CLIP + video/audio VAE - one wire from the composer's 解码设置 output; falls back to name-based loading when absent."
+      },
+      "filename_prefix": {},
+      "crf": {},
+      "decode_mode": {},
+      "video_encoder": {
+        "name": "Video Encoder"
       }
     },
     "outputs": {
@@ -149,7 +158,8 @@
         "name": "音频",
         "tooltip": "Decoded audio."
       }
-    }
+    },
+    "output": {}
   },
   "LKH3ShotGroup": {
     "display_name": "MiniMaxH3 Shot Group (LK)",
@@ -216,14 +226,6 @@
         "options": {
           "native_flow": "Dual-clock default (shift12/3)"
         }
-      },
-      "sharpness_anchor": {
-        "name": "Sharpness Anchor",
-        "tooltip": "Sharpness anchor (proven against long-film softening): decodes each shot last frame after sampling as an extra reference for the next shot - temporal attention matches sharpness against real previous-frame stats, blocking per-hop drift. Coexists with manual refs."
-      },
-      "model_tag": {
-        "name": "Model/LoRA tag",
-        "tooltip": "The model arrives via an io.Model link, so checkpoint or external LoraLoaderModelOnly changes are invisible to the cache — after swapping a checkpoint or retuning external LoRA strengths, change this to any new value to force a per-segment cache miss; empty = not part of the key."
       }
     },
     "outputs": {
@@ -313,10 +315,6 @@
       "refine_schedule": {
         "name": "Refine schedule",
         "tooltip": "native_tail = the T8 acceptance recipe (Published LBH 9/4/5): the tail of the first-pass grid truncated at coarse_steps, the whole refine rides the distilled-LoRA training grid, entry sigma is decided by coarse_steps (refine entry sigma is ignored). absolute_linear = the legacy entry-sigma linear schedule (uses refine entry sigma)."
-      },
-      "model_tag": {
-        "name": "Model/LoRA tag",
-        "tooltip": "The model arrives via an io.Model link, so checkpoint or external LoraLoaderModelOnly changes are invisible to the cache — after swapping a checkpoint or retuning external LoRA strengths, change this to any new value to force a per-segment cache miss; empty = not part of the key."
       }
     },
     "outputs": {
@@ -364,13 +362,14 @@
         "name": "Range End",
         "tooltip": "Auto-narrows to the number of connected shots."
       },
-      "project_dir": {
-        "name": "Project Directory",
-        "tooltip": "Per-shot cache directory (leave empty to auto-use a per-film subfolder under output/LK_H3_projects/): bundles are created per film automatically - edit one shot, only that shot re-runs. Bundle content is fully regenerable and stale bundles are swept automatically (LK_BUNDLE_CACHE_GB default 16GB, 0=off; LK_BUNDLE_CACHE_DAYS by age, default off). LK_SEGMENT_CACHE=0 disables caching entirely."
-      },
       "shot_group_chain": {
         "name": "分镜序列",
         "tooltip": "Chain of shot groups: connect a 分镜组's 分镜序列 output (chain multiple groups end-to-end).  Order = the chain itself, node by node (the shots 1-8 slots are gone); lifts the 8-shot ceiling."
+      },
+      "carry_source": {},
+      "sharpness_anchor": {
+        "name": "Sharpness Anchor",
+        "tooltip": "Sharpness anchor (proven against long-film softening): decodes the previous shot's last frame after each sample and feeds it as an extra reference for this shot - temporal attention matches real previous-frame sharpness, blocking per-hop drift. Film-level toggle, valid under both chained and anchor carry (subset starts auto-decode the stored previous tail, so subset samples equal what the full film would sample). Toggling it re-keys the whole-film cache once."
       }
     },
     "outputs": {
@@ -388,36 +387,10 @@
       }
     }
   },
-  "LKH3AVDiskDecode": {
-    "display_name": "MiniMax-H3 AV Disk Decode (LK)",
-    "description": "Decodes the packed AV latent chunk-by-chunk through the model's own temporal chunk protocol straight to disk: memory bounded to one decoded chunk (no film-length ceiling), per-segment H.264 encodes pipelined beside the GPU, assembled into one MP4 via stream-copy concat. (v2.0.1 hardening: audio chunking + content cache + VRAM ledger.)",
-    "inputs": {
-      "av_latent": {
-        "name": "AV Latent",
-        "tooltip": "Packed AV latent from segmented sampling (or the refine pass); must carry lk_layout."
-      },
-      "runtime": {
-        "name": "Decode Settings",
-        "tooltip": "CLIP + video/audio VAE bundle — connect from the composer's 解码设置 output."
-      },
-      "filename_prefix": {
-        "name": "Filename Prefix",
-        "tooltip": "Output filename prefix, may include a subfolder (e.g. LK_H3/MiniMaxH3); follows ComfyUI counter naming."
-      },
-      "crf": {
-        "name": "CRF Quality",
-        "tooltip": "H.264 quality (lower = better quality, larger file); 0 = lossless."
-      },
-      "keep_segments": {
-        "name": "Keep Segments",
-        "tooltip": "Keep the per-segment mp4 files and the concat list (for debugging chunk joins)."
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "Video",
-        "tooltip": "The finished MP4. Written to the output directory with a preview; only feed this to downstream nodes that need a video object (saving it again would re-encode)."
-      }
+  "LKH3LoadFirstPass": {
+    "display_name": {
+      "zh": "MiniMaxH3 一跑接力（LK）",
+      "en": "MiniMax-H3 First-Pass Relay (LK)"
     }
   }
 }
