@@ -27,18 +27,21 @@
 **English intro:** Segmented multi-shot **audio+video** generation for the MiniMax H3
 hybrid Ref2VA model. One-stop film composer (whole-film prompt + per-shot LoRA
 panels) → segmented first pass → packed AV-latent upscale → per-shot second-pass
-refine → joint audio-video decode. 8 nodes (incl. streaming disk decode for unlimited-length films). Built on the foundations of
+refine → joint audio-video decode. 11 nodes (incl. streaming disk decode for unlimited-length films). Built on the foundations of
 [T8's comfyui-minimax-h3-audio-T8](https://github.com/T8mars/comfyui-minimax-h3-audio-T8)
 and [lanxi's ComfyUI-MiniMaxH3-lanxi](https://github.com/Yuishi1/ComfyUI-MiniMaxH3-lanxi) —
 huge thanks to both. Full docs below are in Chinese.
 
-## 节点总览（8 个）
+## 节点总览（11 个）
 
 | 节点 | 显示名 | 角色 |
 |---|---|---|
 | `LKH3Composer` | MiniMaxH3 长视频编排（LK） | 一站式编排：全片提示词 + 模型选择 + 分镜收集 + 空白 AV 模板 |
 | `LKH3Shot` | MiniMaxH3分镜（LK） | 单个镜头：时长、提示词、参考媒体、LoRA 行（面板管理） |
 | `LKH3ShotGroup` | MiniMaxH3 分镜组（LK） | 一组 ≤3 镜：分镜1（主）全套参考 socket，分镜2/3 面板编辑 + 默认继承主分镜参考；组链首尾相接解除 8 镜上限 |
+| `LKH3ShotMatrix` | MiniMaxH3 矩阵分镜台（LK） | 整片分镜收纳一个节点：网格分镜表 + 弹窗编辑（‹›翻镜带上下文），无镜数上限。**静音 = 软删除**：分镜保持原位、队列时以 1 秒空镜占位（本轮其余镜缓存全不动、其下游下轮按新 stub 世代收敛重采一次，可恢复）；硬删除会改变片身份（镜数变化 → 换缓存束）导致整片重采 |
+| `LKH3ShotRehash` | MiniMaxH3 单镜抽卡（LK） | 单镜重掷：镜号表（`7,12,14-20` 混合、静默容错）+ 三模式——抽卡（每轮自动新 take，台账跨轮记忆）/定格当前（默认安全档）/初稿。只动表内镜，其余镜缓存全命中；草稿审片自动解码重跑镜 |
+| `LKH3DocImport` | MiniMaxH3 文档导入分镜（LK） | 格式性台本文档（md/txt/docx）→ 矩阵分镜台 + Composer 外壳。**导入即结果**：文档为唯一权威，行数 = 文档块数，提示词/时长/外壳以文档覆盖，台面现有行的参考媒体/LoRA/静音随导入清除（写入前有确认摘要）；「清空分镜参考=否」时同序号行保留参考资产——修订同一部片的文档免重传参考 |
 | `LKH3SegmentGuider` | MiniMax-H3 分段引导（LK） | 一跑 GUIDER：持有分段循环（逐镜条件化 + LoRA + latent 续接），自带 SAMPLER/SIGMAS |
 | `LKH3RefineSegments` | MiniMax-H3 二跑分段精修（LK） | 二跑：放大后的整条潜空间逐镜精修（HD 条件化重编码、精修调度、一跑音频原样保留） |
 | `LKH3AVLearnedUpscale` | MiniMax-H3 AV学习型放大（LK） | 用 H3 放大检查点做 T8 dense 前向（相位校正栅格，连续倍率可用）；前向默认按分镜边界分批，显存峰值 O(单镜)，长片不随分镜数上涨（`前向分批=整片一次` 可回旧行为） |
@@ -64,7 +67,7 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   native）管音频来源；`latent_continue` 开关段间潜空间续接；`range_start/end` 选跑哪些镜头。
   输出的 **空白AV模板**（含 `lk_layout` 布局）直接接 SamplerCustomAdvanced 的 `latent_image`，
   不再需要独立的模板/断环节点。
-- **LKH3Shot / LKH3ShotGroup**：时长 2-30s（自动对齐 17n+5 帧网格）；参考媒体走原生连线插座
+- **LKH3Shot / LKH3ShotGroup**：时长 1-15s（H3 单镜上限 15s；自动对齐 17n+5 帧网格）；参考媒体走原生连线插座
   （首/尾帧、参考图×6、参考视频×2、参考音频×3）；LoRA 行由前端面板管理
   （序列化在 `shot_json`）。分镜组把 ≤3 镜装进一个节点（分镜 2/3 面板编辑 +
   默认继承主分镜参考），组链首尾相接解除 8 镜上限。
@@ -171,7 +174,7 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
 
 | | lanxi（旧） | 本包 |
 |---|---|---|
-| 节点 | 7 个已注册 + 16 个未注册 RefMod | **8 个**（编排/分镜/分镜组/引导/精修/学习型放大/解码/一跑接力；RefMod 子系统已移除） |
+| 节点 | 7 个已注册 + 16 个未注册 RefMod | **11 个**（编排/分镜/分镜组/矩阵分镜台/单镜抽卡/文档导入/引导/精修/学习型放大/解码/一跑接力；RefMod 子系统已移除） |
 | 一跑形态 | 适配器 + 一体化采样器 | T8 原语分解（GUIDER + SamplerCustomAdvanced） |
 | 二跑形态 | 二采分块采样器 + Latent 上采样器 | `LKH3AVLearnedUpscale` + `LKH3RefineSegments` |
 | 注册方式 | V1 双轨 + comfy_entrypoint | 纯 `NODE_CLASS_MAPPINGS`（V3 类原生执行） |
@@ -237,6 +240,41 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 - 控件纪律：**widget 只增不删不换序**；弃用的控件保留为 no-op 默认值
 
 ## 更新日志 / Changelog
+
+**v2.1.0**
+
+- **新增 `LKH3ShotMatrix` 矩阵分镜台**：整片分镜收纳在一个节点——面板为
+  网格分镜表（首帧缩略图 + 时长 + 媒体图标），编辑走 DOM 弹窗（‹› 翻镜
+  带上一镜尾/下一镜头上下文条），无镜数上限；输出与分镜组同型串接
+  Composer 的「分镜序列」
+- **静音 = 软删除**：分镜保持原位（位置与片身份都不变），队列时以 1 秒
+  空镜占位（prompt 空 = 继承全片提示词的空镜语义），原内容完整保留、
+  解除静音即恢复；本轮其余镜缓存全不动，其下游下轮按新 stub 世代收敛
+  重采一次（锚点最新写入获胜）。硬删除会改变片身份（镜数变化 → 换缓存
+  束）导致整片重采——缓存敏感的删镜请用静音
+- **新增 `LKH3ShotRehash` 单镜抽卡**：重跑镜号表（`7,12,14-20` 单个与区间
+  混合，中英文标点/全角数字均可、非法项静默忽略）× 三模式——抽卡（每轮
+  队列自动新 take，台账跨轮记忆，无需管理任何数字）/ 定格当前 take（默认
+  安全档：残留表全命中）/ 初稿（回原版）。只换代表内镜，其余镜缓存全命中；
+  AV 解码出片的「解码范围=审片」自动切出本轮重跑镜（零录入）
+- **新增 `LKH3DocImport` 文档导入分镜**：格式性台本文档（md/txt/docx，
+  utf-8/utf-16/gbk 自动识别）一键导入矩阵分镜台 + Composer 全片提示词。
+  解析期诊断（error 挡导入 / warning 高亮）；导入 = 文档为准整台覆盖，
+  写入前一句人话确认（行数变化/删除范围/资产清除/换束提示），写后逐字
+  核对、不一致自动回滚。节点上的「清空分镜参考」开关（默认是）：切到否 =
+  同序号行保留参考图/参考音频/首尾帧/LoRA/静音——修订同一部片的文档时
+  免重传参考；导入全新脚本保持默认是，否则旧参考错挂新片污染条件化
+- 参考媒体文件缺失不再炸节点：矩阵分镜台逐槽位跳过并按行归属告警；
+  参考视频增加存在性预检（原 dangling 对象会带病参与、失败延后到采样期）
+- **镜内消音洞软化（opt-in）**：生成音频偶发硬截断数字静音洞（195ms 实锤）
+  → 解码时软化洞沿（时长不变）。**默认关闭**：实机 A/B 发现语音→笑声/掌声
+  的过渡谷与缺陷洞在判据下同签名（观众声起始被误判静音）——疑似该缺陷的
+  片子可在队列前设 `LK_MUTE_REPAIR=on` 按片启用
+- **时长范围收紧 2–30s → 1–15s**（H3 单镜上限 15s）：存量画布 >15s 的镜
+  载入即被钳到 15（该镜规格变化 → 本镜重采一代）；静音空镜占位同步
+  2s → 1s（静音镜本镜重采一次）。1s 镜实际成片约 0.7s 视频（39 帧 =
+  12 个视频 token，裁掉 7-token 续接头后仍余 5 token；网格不变量不受影响，
+  裁剪量恒为 7）——比 2s 镜短一档的实验性下限
 
 **v2.0.1**
 

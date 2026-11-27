@@ -384,7 +384,7 @@ def learned_upscale_h3_av_latent(
     segments_plan=None,
 ):
     video, audio = nested_av_parts(av_latent)
-    # 分镜计划（segments wire）优先：携带 lk_layout（分镜对齐窗口）与
+    # 分段计划（segments wire）优先：携带 lk_layout（分镜对齐窗口）与
     # bundle_dir/cache_enabled（逐镜放大缓存）。SCA 的 samples-only 输出会
     # 剥掉元数据——从这根线上取回。
     seg_plan = segments_plan if isinstance(segments_plan, dict) and segments_plan.get("segments") else None
@@ -395,7 +395,7 @@ def learned_upscale_h3_av_latent(
     # 才因 dict(非dict) 崩溃。
     # 布局来源优先级：【潜空间自带的 lk_layout】优先——它是随这张张量走的最
     # 权威描述（一跑 pack/精修/接力载入的跨度已按续接头裁剪、Σ==张量，直接
-    # 可用）；潜空间没有布局时才退分镜计划线（外来 latent 的布局后备）。
+    # 可用）；潜空间没有布局时才退分段计划线（外来 latent 的布局后备）。
     # 旧序（计划线的 template 全时长布局无条件覆盖）会让诚实布局被判漂移
     # → 恒回退固定窗 → 逐段缓存永不生效（R1-C 发现2）。
     raw_layout = av_latent.get("lk_layout")
@@ -662,8 +662,8 @@ class MiniMaxH3AVLearnedUpscaleGH(io.ComfyNode):
                             "（非 2-part）的 legacy noise_mask 会被丢弃（debug 日志），不做放大。",
                 ),
                 io.Custom("LANXI_H3_SEGMENTS").Input(
-                    "segments", optional=True, display_name="分镜计划",
-                    tooltip="接 长视频编排 的 segments 输出——提供 lk_layout（分镜对齐窗口）"
+                    "segments", optional=True, display_name="分段计划",
+                    tooltip="接 长视频编排 的 分段计划 输出——提供 lk_layout（分镜对齐窗口）"
                             "与项目束目录（逐镜放大缓存：重跑时命中则跳过 dense 前向）。"
                             "未接线时回退固定窗口（旧行为），无缓存。",
                 ),
@@ -686,6 +686,11 @@ class MiniMaxH3AVLearnedUpscaleGH(io.ComfyNode):
                 io.Int.Output("width", display_name="宽度"),
                 io.Int.Output("height", display_name="高度"),
                 io.String.Output("report_json", display_name="报告"),
+                io.Custom("LANXI_H3_SEGMENTS").Output(
+                    display_name="分段计划",
+                    tooltip="分段计划直通（原样回传输入；未接线时为空）——放大后的下游"
+                            "（二跑精修）就近接线，不必从编排节点拉长线。",
+                ),
             ],
         )
 
@@ -695,7 +700,7 @@ class MiniMaxH3AVLearnedUpscaleGH(io.ComfyNode):
         segments = kwargs.pop("segments", None)
         return io.NodeOutput(*learned_upscale_h3_av_latent(
             av_latent=av_latent, segments_plan=segments, **kwargs,
-        ))
+        ), segments)
 
 
 NODES = [MiniMaxH3AVLearnedUpscaleGH]

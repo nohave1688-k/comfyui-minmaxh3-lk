@@ -4,15 +4,18 @@ import gc
 import json
 import hashlib
 import logging
+import math
 import os
 import queue
 import contextlib
+import time
 import shutil
 import subprocess
 import threading
 import time
 import weakref
 
+import numpy as np
 import torch
 import torch.nn.functional as torch_functional
 import torchaudio
@@ -25,6 +28,8 @@ from comfy_api.latest import VideoFromFile, io, ui
 from comfy_extras.nodes_audio import vae_decode_audio
 
 from .core import (
+    CARRY_AUDIO_STEPS,
+    CARRY_TOKENS,
     FPS,
     RUNTIME_TYPE,
     VramLedger,
@@ -34,6 +39,7 @@ from .core import (
     runtime_parts,
     validate_audio,
 )
+from .sampling import _pixel_frames_from_latent_t
 
 # ── 音频解码：分块与去重 ────────────────────────────────────────────────────
 # 分块以 40 latent 步/秒 计：1200 步 = 30s 音频/块；块间带前后各 16 步
@@ -141,6 +147,135 @@ def clean_generated_audio_start(audio: dict) -> dict:
     return {**audio, "waveform": cleaned}
 
 
+# ── 镜内数字静音谷沿软化 v3（2026-11-26 取证 / 11-27 根治重构）──────────────
+# 取证（_forensic_152.wav 全片波形分析 + 镜12 草稿 195ms 实锤）：H3 生成音频
+# 原生散发「硬截断数字静音谷」——99s 成片实测 66 处（≤-47dB 数字零、30-600ms、
+# 双沿为 0.3-0.67 幅度的单样本阶跃=可听「破音」），语音→笑声/掌声的过渡前
+# 尤其密集（模型在观众反应处硬切音频的生成缺陷，无法在生成侧根治）。
+# 历史教训：v1 判别式（挖洞拼接）→ 误修爆破音闭止（电流声事故）；v2 判别式
+# （80-300ms + 沿特征闸门 + opt-in）→ 漏修（<80ms/>300ms/闸门外）+ 误修
+# （笑声过渡谷同签名，实机 A/B 定案默认关）——判别式两头都输。
+# v3 根治 = 【放弃判别，无条件沿软化】：凡是镜内 ≤-46dB 的数字静音谷
+# （≥25ms），只软化它的两个边缘各 8ms（把单样本阶跃变成渐变）；谷内静音
+# 原样保留（= 模型选择的停顿），时长不变、内容零改动。误修面 = 只可能碰
+# 已经是数字静音的边界 8ms——自然停顿同样受益（硬切沿本身就是非自然产物）。
+# v4（2026-11-27 实机回归）：v3 的 8ms 沿渐变仍听感「急促」——拉长到 50ms
+# 广播切点级缓坡（响→渐弱→短停→渐起）。作用域=镜内（layout 段缩放样本跨度）：
+# 跨分镜边界的静音是合法剪辑，不碰。LK_MUTE_REPAIR=off = 逃生舱（默认开启：
+# 无误修面）。
+
+def repair_mute_holes(audio, shot_spans):
+    """数字静音谷沿软化 v3（根治重构 2026-11-27）。
+
+    audio: {"waveform":[1,C,S],"sample_rate":int}；shot_spans: 每镜音频样本
+    跨度 [(start,end),...]（layout 段按 wave_len/总 latent 步线性缩放）。
+
+    谷判定（无判别门）：镜内连续 ≤-46dB（窗口峰值 |x|≤0.005）≥25ms 的数字
+    静音区，完整落在单镜跨度内（距边缘 ≥40ms）。无长度上界；无沿特征门、
+    无邻域基线门、无恢复门——【没有判别就没有误修】：软化只作用于「已经是
+    数字静音的谷」的两个边缘各 50ms 缓坡（把 0.3-0.7 幅度的单样本阶跃变成
+    50ms 渐变——8ms 在实机听感仍显「急促」，50ms = 广播切点级缓坡），谷内
+    静音原样保留（= 模型选择的停顿），时长不变、内容零改动。边缘 50ms 内
+    已是静音（峰值≤0.005）的边不重复处理。
+
+    v5 谷内填充（2026-11-27）：数字零在连续音频中=剪辑痕迹——以 -50dBFS
+    低通噪声填充谷内，使「绝对静音」变成「自然短停顿」（真录音永远有底噪）。
+
+    历史（判别式时代，均已废）：v1 判别+挖洞拼接 → 误修爆破音闭止（电流声
+    事故）；v2 判别+沿软化+opt-in → 笑声/掌声过渡谷误修（实机 A/B）+ 大量
+    漏修（<80ms/>300ms/闸门外）。v3 的洞见：既然无法在 RMS 层区分「缺陷洞」
+    与「自然谷」，就不区分——两者的硬沿都该软化，软化的代价（8ms 渐变）远
+    低于硬沿阶跃（可听破音）。
+
+    作用域=镜内（跨分镜边界的静音是合法剪辑）。LK_MUTE_REPAIR=off = 逃生舱
+    （默认开启：无误修面）。"""
+# v5 = 谷内房间底噪填充（-50dBFS 低通噪声）：数字零→自然短停顿。
+    import os as _os
+
+    waveform = audio.get("waveform")
+    sr = int(audio.get("sample_rate") or 44100)
+    if waveform is None or waveform.ndim != 3 or not shot_spans:
+        return audio
+    if _os.environ.get("LK_MUTE_REPAIR", "").strip().lower() == "off":
+        return audio
+    wf = waveform.detach().to("cpu").float()[0]  # [C, S]
+    total = int(wf.shape[-1])
+    hop = max(1, int(sr * 0.005))
+    win = max(1, int(sr * 0.010))
+    n = (total - win) // hop
+    if n < 5:
+        return audio
+    mono = wf.mean(dim=0).numpy()
+    # 谷判定用窗口峰值（非 RMS）：真数字静音（峰值≈0）与含噪底（峰值高于
+    # 阈值）在此指标下天然分层——RMS 会被低电平能量糊掉分层。
+    peak_win = np.array([np.max(np.abs(mono[i * hop:i * hop + win])) for i in range(n)])
+    silent = peak_win <= 0.005
+    spans_sorted = sorted((max(0, a), min(total, b)) for a, b in shot_spans if b > a)
+    margin = int(0.04 * sr)
+
+    def in_span(a, b):
+        return any(a >= s0 + margin and b <= s1 - margin for s0, s1 in spans_sorted)
+
+    min_run = max(3, int(0.025 / 0.005))   # ≥25ms（hop 粒度）
+    fade = max(2, int(0.050 * sr))         # 边缘缓坡 50ms（广播切点级：响→渐弱→短停→渐起，无阶跃无急促）
+    edge_gate = 0.005                      # 沿 8ms 内峰值超过它才算「有声边」
+
+    valleys = []
+    i = 0
+    while i < n:
+        if silent[i]:
+            j = i
+            while j < n and silent[j]:
+                j += 1
+            if j - i >= min_run:
+                s0 = i * hop
+                s1 = min(total, (j - 1) * hop + win)
+                if in_span(s0, s1):
+                    valleys.append((s0, s1))
+            i = j
+        else:
+            i += 1
+    if not valleys:
+        return audio
+
+    # 沿软化：谷两边缘各 8ms 线性渐变（只在边缘确有可听内容时应用）。
+    # 时长不变、谷内零改动、时间线不变 → 相邻谷互不影响。
+    cleaned = wf.clone()
+    touched = 0
+    for s0, s1 in valleys:
+        f0 = min(fade, s0)
+        if f0 >= 2 and float(np.max(np.abs(cleaned[:, s0 - f0:s0].numpy()))) > edge_gate:
+            ramp = np.linspace(1.0, 0.0, f0, dtype=np.float32)[None, :]
+            cleaned[:, s0 - f0:s0] *= torch.from_numpy(ramp)
+            touched += 1
+        f1 = min(fade, total - s1)
+        if f1 >= 2 and float(np.max(np.abs(cleaned[:, s1:s1 + f1].numpy()))) > edge_gate:
+            ramp = np.linspace(0.0, 1.0, f1, dtype=np.float32)[None, :]
+            cleaned[:, s1:s1 + f1] *= torch.from_numpy(ramp)
+            touched += 1
+    # v5 谷内填充（2026-11-27 根治）：数字零在连续音频中 = 剪辑痕迹（真录音
+    # 永远有底噪）。以 -50dBFS 房间底噪（1ms 低通白噪声，去嘶嘶感→闷远音色）
+    # 填充谷内，听感从「音频故障」变为「短暂安静」。确定性（位置种子）。
+    fill_rms = 0.003   # ≈ -50dBFS：低于所有语音/笑声 20dB+，但高于数字零
+    for s0, s1 in valleys:
+        vlen = s1 - s0
+        if vlen <= 0:
+            continue
+        gen = torch.Generator()
+        gen.manual_seed(s0)
+        noise = torch.randn(wf.shape[0], vlen, generator=gen)
+        k = max(1, int(0.001 * sr))
+        noise = torch.nn.functional.avg_pool1d(
+            noise.unsqueeze(1), kernel_size=k, stride=1, padding=k // 2
+        ).squeeze(1)[..., :vlen]
+        cur_rms = float(torch.sqrt(torch.mean(noise ** 2) + 1e-12))
+        noise *= fill_rms / max(cur_rms, 1e-12)
+        cleaned[:, s0:s1] = noise.to(device=cleaned.device, dtype=cleaned.dtype)
+    logging.info("[LKH3] 消音谷沿软化：%d 个数字静音谷（%d 边）边缘缓坡+底噪填充（时长不变）",
+                 len(valleys), touched)
+    return {**audio, "waveform": cleaned.unsqueeze(0)}
+
+
 def inject_audio_latent(av_latent: dict, source_audio: dict, audio_vae, mode: str, strength: float):
     mode = mode.lower()
     if mode not in {"lock", "remix"}:
@@ -188,6 +323,97 @@ def _decode_audio_in_chunks(audio_vae, audio, chunk_steps, ov_steps):
     return waveform, sample_rate
 
 
+# ── 声音锚（音频版的锐度锚）与静音门 ──────────────────────────────────────
+# 上一镜音频的最响窗解码为附加参考音频，给下一镜的生成一个显式的声音身份
+# 样本（音色/声场），压制重跑 take 与续拍镜头的音色漂移。与锐度锚同构：
+# 内容来自上游真实产物，子集跑与整片跑逐位一致。
+
+# 静音门阈值（原始解码刻度的 dBFS）：低于它视为停顿/静音——声音锚不注入
+# （静音参考没有身份信息）、治愈尾窗不钉扎（台词跨镜，钉扎会把旧句尾硬焊
+# 进新句）。原始刻度 = 未做整段 std 归一化的 VAE 原生输出——归一化会把轻
+# 声段放大到统一响度、破坏绝对门限，故门控与身份样本都用原始刻度。
+# 实测校准点：听感判「停顿」的边界若误判，只改这一个数。
+# 边界语义（R2 深审修正固化）：锚扫描提前停与锚最终放行（本文件）共用
+# 「>= 判有声」；治愈尾窗钉扎取【反号】——静音才钉（见 heal_pin_foot）。
+# 恰好 -45.0 一致判「有声」（三处同号，钉扎侧等效「不钉」）。
+AUDIO_SILENCE_DB = -45.0
+
+
+def heal_pin_foot(tail_db: float, *, probe_ok: bool) -> bool:
+    """治愈尾窗钉扎判定：尾窗【静音】才钉回锚点。
+
+    静音 = 与锚点尾可无损对齐（silence==silence），钉扎保持 carry_tail 逐位
+    → 本镜键/台账/下游键全稳，级联在此收敛；尾窗有声（台词跨镜）不钉扎——
+    钉扎会把旧句尾位级焊进新音频（可闻截句伪影，设计明令禁止），缝顺延下一镜。
+    R2 深审：上线实现曾写成 >=（响才钉），与 5 处设计口径反义——探测失败
+    （probe_ok=False）一律不钉扎。"""
+    if not probe_ok:
+        return False
+    return tail_db < AUDIO_SILENCE_DB
+# 声音锚窗口：160 音频步 ≈ 4s；从尾部向前最多扫 3 窗，取 RMS 最高的一窗
+# （台词通常不贴镜尾，尾窗静音时向前找最近的说话段）。已知取舍：参考窗最远
+# 覆盖末 480 步，超出 carry 哈希的 36 步尾窗口径——锚【内容】不进缓存键
+# （键只记开关布尔，与锐度锚图同款语义），仅当缓存整体重建（同键 miss 重采）
+# 时锚内容才可能变，属「同键内容非键纯函数」的已知重建分歧，不做键化。
+AUDIO_ANCHOR_WINDOW_STEPS = 160
+AUDIO_ANCHOR_MAX_WINDOWS = 3
+
+
+def audio_rms_db(waveform: torch.Tensor) -> float:
+    """波形 [C,S]（或 [1,C,S]）的 RMS 电平（dBFS，原始刻度）。全零 → -120。"""
+    flat = waveform.detach().to("cpu").float().reshape(-1)
+    rms = torch.sqrt(torch.mean(flat * flat)).item() if flat.numel() else 0.0
+    if rms != rms:  # NaN 波形（数值异常）→ 视为最响（+inf）：锚扫描继续回看、
+        rms = float("inf")  # 治愈静音门不钉扎——不可测 ≠ 静音，别靠 max 实参顺序侥幸
+    return max(-120.0, 20.0 * math.log10(max(rms, 1e-6)))
+
+
+def decode_audio_tail(audio_vae, audio_latent: torch.Tensor, steps: int):
+    """解码音频 latent 的末窗（原地切片，不复制整镜）→ {"waveform","sample_rate"}。
+
+    返回【原始刻度】波形（不做 std 归一化）：本函数服务于静音门与声音锚，
+    两者都要绝对电平可比；播放侧归一化是解码输出路径的事（_decode_audio_in_chunks）。
+    device/dtype 不预搬：comfy VAE.decode 内部对输入统一 to(device, vae_dtype)，
+    与包内其余解码调用同款。"""
+    total = int(audio_latent.shape[-1])
+    if total < 1:
+        raise ValueError("decode_audio_tail: empty audio latent")
+    steps = min(int(steps), total)
+    with torch.inference_mode():
+        wf = audio_vae.decode(audio_latent[..., total - steps:]).movedim(-1, 1)[0]
+    sample_rate = int(getattr(audio_vae, "audio_sample_rate_output",
+                              getattr(audio_vae, "audio_sample_rate", 44100)))
+    return {"waveform": wf.detach().to("cpu").float().unsqueeze(0), "sample_rate": sample_rate}
+
+
+def voice_anchor_audio(audio_vae, prev_audio_latent: torch.Tensor):
+    """上一镜音频的「声音锚」参考：末尾最多 3 窗内 RMS 最高的窗。
+
+    返回 {"waveform","sample_rate"} 或 None（无可用 latent / 全程低于静音门）。
+    台词通常不贴镜尾（边界落停顿是期望纪律），故从尾向前扫——找到最近的
+    说话段即停（更早的窗不扫，扫满只费解码时间不改善身份代表性）。"""
+    if not isinstance(prev_audio_latent, torch.Tensor) or prev_audio_latent.ndim != 4:
+        return None
+    total = int(prev_audio_latent.shape[-1])
+    if total < 1:
+        return None
+    best = None
+    for window in range(AUDIO_ANCHOR_MAX_WINDOWS):
+        end = total - window * AUDIO_ANCHOR_WINDOW_STEPS
+        if end <= 0:
+            break
+        start = max(0, end - AUDIO_ANCHOR_WINDOW_STEPS)
+        audio = decode_audio_tail(audio_vae, prev_audio_latent[..., :end], end - start)
+        db = audio_rms_db(audio["waveform"])
+        if best is None or db > best[0]:
+            best = (db, audio)
+        if db >= AUDIO_SILENCE_DB:
+            break  # 找到说话段即停
+    if best is None or best[0] < AUDIO_SILENCE_DB:
+        return None
+    return best[1]
+
+
 # ---------------------------------------------------------------- 写入替身
 # 整片单次 decode_temporal + 输出缓冲替身：decode_temporal 对缓冲的全部操作 =
 # 读 dec.shape[2] 与 dec[:, :, w:w+n, :, :].copy_(finalize 后的 fp32 part)
@@ -233,6 +459,21 @@ def _choose_decode_mode(mode: str, buffer_bytes: int) -> str:
     if m.startswith("落盘"):
         return "file"
     return "tensor" if buffer_bytes <= limit else "file"
+
+
+def _stall_timeout_default(value=None):
+    """stall_timeout 缺省解析：LKH3_STALL_TIMEOUT 环境变量可调（秒，下限 30）。
+    300s 守卫的误杀面 = 单帧摄入 >300s（约 0.13 帧/秒 @608x1056）——病态慢
+    环境的逃生舱；正常环境（NVENC/libx264 veryfast 远快于此）勿动。"""
+    if value is not None:
+        return float(value)
+    raw = os.environ.get("LKH3_STALL_TIMEOUT")
+    if raw:
+        try:
+            return max(30.0, float(raw))
+        except ValueError:
+            logging.warning("[LKH3] LKH3_STALL_TIMEOUT=%r 不是数字，回退 300 秒", raw)
+    return 300.0
 
 
 # NVENC 可用性探测结果缓存（进程级）：探测 = 跑一次 0.2s 的黑帧硬编，
@@ -338,6 +579,10 @@ class _DecodeSinkView:
 
     def copy_(self, part, non_blocking=False):
         if self._frames > 0 and part is not None:
+            if int(part.shape[2]) != self._frames:
+                raise RuntimeError(
+                    f"DecodeSink: 写块帧数 {int(part.shape[2])} 与请求 {self._frames} "
+                    "不符（decode 协议外，拒绝错位交付）")
             self._sink._emit(part, self._start)
         return self
 
@@ -347,13 +592,120 @@ class _DecodeSinkView:
 
 
 class _DecodeSink:
-    def __init__(self, total_frames, channels, height, width, on_part):
+    """decode 缓冲替身 → 后台交付。写块从解码循环到达时只做一次 D2H 拷贝，
+    像素转换（permute/clamp/uint8）与 on_part 交付在【单一后台工作线程】FIFO
+    完成——解码线程立即回去喂下一块，GPU 不再在 CPU 转换期间闲置
+    （2026-11-21 解码提速：每块 ~130MB fp32 的三次内存遍历移出解码热路径）。
+
+    背压与失败语义（与 _BackgroundEncode 同哲学）：有界队列把慢编码器的压力
+    传导回解码循环而不是无界吃 RAM；工作线程死亡（交付失败）经 _enqueue 的
+    死亡轮询升格为解码循环内的异常，绝不在死消费者上永久阻塞；finish() 排空
+    后才返回（返回时承诺不变：全部帧已交 on_part）；abort() 排空丢弃并收线程，
+    供错误路径清理。"""
+
+    _FEED_DONE = object()
+
+    def __init__(self, total_frames, channels, height, width, on_part,
+                 queue_depth=3, stall_timeout=None, health=None):
         self._total = int(total_frames)
         self._channels = int(channels)
         self._height = int(height)
         self._width = int(width)
         self._on_part = on_part
         self.shape = torch.Size((1, self._channels, self._total, self._height, self._width))
+        self._stall_timeout = _stall_timeout_default(stall_timeout)
+        # 健康探针（2026-11-21 残余#2）：每块到达时先问一次下游死活——消费者
+        # 死亡的检测从「队列填满后 ≤3 块」收紧到 ≤1 块，失败路上少烧 GPU。
+        self._health = health
+        # 队列深度 3 ≈ 3 个写块的 fp32 中间体：一跑 608x1056 每块 ~125MiB
+        # （≈375MiB）；2x 精修 1216x2112 每块 ~500MiB（≈1.5GiB）——慢编码器时
+        # 封顶 RAM，快编码器时不构成瓶颈。
+        self._queue = queue.Queue(maxsize=queue_depth)
+        self._worker_error = None
+        self._aborted = False
+        self._worker = threading.Thread(target=self._convert_loop, daemon=True)
+        self._worker.start()
+
+    def _convert_loop(self):
+        try:
+            while True:
+                item = self._queue.get()
+                if item is self._FEED_DONE:
+                    break
+                part, start = item
+                # inference_mode：part 是解码线程 inference 态产出的 inference
+                # 张量，inplace clamp 在普通态会抛——转换必须同态执行。mul_/round_
+                # 原地等效（part 为本块独占张量，copy_ 后模型不复用），省一块
+                # fp32 中间分配（2x 精修下每块省 ~0.5GiB 瞬态）。
+                with torch.inference_mode():
+                    x = part[0].permute(1, 2, 3, 0).clamp_(0.0, 1.0)
+                    x.mul_(255.0).round_()
+                    frames = x.to(torch.uint8).numpy()
+                self._on_part(frames, int(start))
+        except BaseException as exc:  # noqa: BLE001 — 记录一切（含 SystemExit）：
+            # 只记 Exception 会让 BaseException 静默杀死 worker 而 finish() 假成功
+            # （「返回=全部帧已交」承诺的唯一洞），mp4 会无声缺帧。
+            self._worker_error = exc
+
+    def _enqueue(self, item):
+        # 停滞守卫：解码中途下游假死（活着不取帧）时，model.decode 永不返回、
+        # finish 的守卫够不着——此处必须有界（复审建议#1 的 sink 侧半边）。
+        stall_since = time.time()
+        while True:
+            if self._worker_error is not None:
+                raise RuntimeError(f"解码交付线程失败：{self._worker_error}")
+            if self._aborted:
+                raise RuntimeError("DecodeSink 已中止，拒绝继续交付")
+            try:
+                self._queue.put(item, timeout=0.5)
+                return
+            except queue.Full:
+                if time.time() - stall_since > self._stall_timeout:
+                    self.abort()
+                    raise RuntimeError(
+                        f"解码交付停滞超过 {int(self._stall_timeout)} 秒（下游停止取帧？）")
+                continue
+
+    def finish(self):
+        """排空交付线程后返回。等待有界（300s，同 _BackgroundEncode.finish 的
+        停滞守卫哲学）：下游消费者假死（进程活着但停止取帧）时，DONE 入队与
+        join 都会在期限内升格为异常，绝不挂死节点。"""
+        deadline = time.time() + self._stall_timeout
+        while True:
+            if self._worker_error is not None:
+                raise RuntimeError(f"解码交付线程失败：{self._worker_error}")
+            try:
+                self._queue.put(self._FEED_DONE, timeout=1.0)
+                break
+            except queue.Full:
+                if time.time() > deadline:
+                    self.abort()  # 自救先行：排空+收线程，非 _BackgroundEncode
+                    # 消费者复用本 sink 时也不留悬挂线程（复审建议#3）
+                    raise RuntimeError(
+                        f"解码交付停滞超过 {int(self._stall_timeout)} 秒（下游消费者停止取帧？）"
+                    )
+        while self._worker.is_alive():
+            self._worker.join(timeout=1.0)
+            if time.time() > deadline:
+                self.abort()
+                raise RuntimeError(
+                    f"解码交付线程停滞超过 {int(self._stall_timeout)} 秒（下游消费者停止取帧？）"
+                )
+        if self._worker_error is not None:
+            raise RuntimeError(f"解码交付线程失败：{self._worker_error}")
+
+    def abort(self):
+        self._aborted = True
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+        try:
+            self._queue.put_nowait(self._FEED_DONE)
+        except queue.Full:  # 队列已被排空，此分支不可达；防御深度参数被改
+            pass
+        self._worker.join(timeout=10)
 
     def __getitem__(self, item):
         # decode_temporal：dec[:, :, w:w+n, :, :]（5 元组）；decode_noncausal：
@@ -379,19 +731,28 @@ class _DecodeSink:
         return self
 
     def _emit(self, part, start):
-        # part: [B,C,F,H,W] fp32，已 _finalize_pixels（像素反归一 + clamp [0,1]）
+        # part: [B,C,F,H,W] fp32，已 _finalize_pixels（像素反归一 + clamp [0,1]）。
+        # D2H 拷贝必须在解码线程（CUDA 上下文）；转换与交付在工作线程。
+        if self._health is not None:
+            self._health()  # 消费者死亡即刻升格（探针内 raise）
         x = part.detach()
         if x.device.type != "cpu":
             x = x.to("cpu", torch.float32)
-        x = x[0].permute(1, 2, 3, 0).clamp_(0.0, 1.0)
-        frames = (x * 255.0).round().to(torch.uint8).numpy()
-        self._on_part(frames, int(start))
+        else:
+            # CPU part 原地入队会有竞态面（R1 深审防御）：工作线程对它做
+            # in-place permute/clamp_/mul_，若 CPU-VAE offload 的 decode_temporal
+            # 复用输出缓冲，会与解码线程下一块写入相撞——clone 解耦（CUDA
+            # 路径的 D2H 本就是拷贝，此分支不增加常态成本）。
+            x = x.clone()
+        self._enqueue((x, int(start)))
 
 
-def _decode_streaming(video, video_vae, on_frames):
+def _decode_streaming(video, video_vae, on_frames, health=None):
     """整片单次 decode_temporal + 写入替身。解码环境（load_models_gpu 的显存
     请求、装载模式、tiled 分块决策）与整片官方路径完全相同——A/B 实测不闪的
-    数值环境。帧 finalize 后立即经 on_frames(frames_u8, start) 交出。"""
+    数值环境。帧 finalize 后立即经 on_frames(frames_u8, start) 交出。
+    health（可选零参探针）：每块到达时调用，死亡即刻升格——失败检测从
+    「队列填满后 ≤3 块」收紧到 ≤1 块（2026-11-21 残余#2）。"""
     model = getattr(video_vae, "first_stage_model", None)
     if model is None or not callable(getattr(model, "decode", None)):
         raise ValueError("流式解码需要本包 MiniMax H3 视频 VAE。")
@@ -406,28 +767,38 @@ def _decode_streaming(video, video_vae, on_frames):
                       int(video.shape[3]), int(video.shape[4]))
     plan_shape = (1, _c, _t, _h, _w)
     total = int(model.decode_output_shape(plan_shape)[2])
-    sink = _DecodeSink(total, _c, _h, _w, on_frames)
+    sink = _DecodeSink(total, _c, _h, _w, on_frames, health=health)
     memory_used = video_vae.memory_used_decode(plan_shape, video_vae.vae_dtype)
     with comfy.model_prefetch.pause_malloc_graph():
         model_management.load_models_gpu(
             [video_vae.patcher], memory_required=memory_used,
             force_full_load=bool(video_vae.disable_offload),
         )
-    with comfy.model_management.cuda_device_context(video_vae.device), torch.inference_mode():
-        z = video.to(device=video_vae.device, dtype=video_vae.vae_dtype)
-        model.decode(z, output_buffer=sink)
+    try:
+        with comfy.model_management.cuda_device_context(video_vae.device), torch.inference_mode():
+            z = video.to(device=video_vae.device, dtype=video_vae.vae_dtype)
+            model.decode(z, output_buffer=sink)
+    except BaseException:
+        sink.abort()  # 工作线程收尾先行——encoder abort 由调用方的错误路径做
+        raise
+    # finish（排空交付线程）：返回时全部帧已交 on_frames——调用方的 handle.finish
+    # （等 ffmpeg moov）语义依赖这一点。
+    sink.finish()
     return total
 
 
-def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None):
+def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
+                     frame_health=None):
     """整片 AV 解码。frame_consumer=None 时走官方整片缓冲路径（返回 fp32 帧）；
     传入 frame_consumer(frames_u8, start_frame) 时走写入替身：整片单次
     decode_temporal（解码环境与官方逐位相同），帧 finalize 后立即流式交出，
     返回 images=None（超长片 RAM=一个写块）。"""
     ledger = VramLedger("AV解码")
+    _t_node = time.perf_counter()
     try:
         video, audio = nested_av_parts(av_latent)
         images = None
+        _t_stage = time.perf_counter()
         if frame_consumer is None:
             ledger.begin(
                 "视频解码(全片)",
@@ -440,21 +811,26 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None)
             ledger.end()
             if images.ndim == 5:
                 images = images.reshape(-1, *images.shape[-3:])
+            _n_frames = int(images.shape[0])
         else:
             ledger.begin(
                 "视频解码(整片流式)",
                 tokens=int(video.shape[2]) * int(video.shape[3]) * int(video.shape[4]),
             )
             try:
-                _decode_streaming(video, video_vae, frame_consumer)
+                _n_frames = _decode_streaming(video, video_vae, frame_consumer, health=frame_health)
             finally:
                 ledger.end()
+        _v_secs = time.perf_counter() - _t_stage
+        logging.info("[LKH3] 解码计时：视频 VAE %.1fs（%d 帧，%.1f 帧/s）",
+                     _v_secs, _n_frames, (_n_frames / _v_secs) if _v_secs > 0 else 0.0)
 
         # ── 音频解码：分块（限峰）+ 内容缓存（去重）─────────────────────────
         # v14 两跑拓扑会对同一个音频 latent 解码两次（精修 keep 语义逐位透传
         # 一跑音频）——第二次直接命中缓存复用。缓存存"解码产物、清理之前"，
         # clean_generated_audio_start 仍按现状每次确定性执行。
         audio_steps = int(audio.shape[-1])
+        _t_audio = time.perf_counter()
         ledger.begin("音频解码(全片)", tokens=audio_steps)
         try:
             with torch.inference_mode():
@@ -486,8 +862,28 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None)
                     )
         finally:
             ledger.end()
+        logging.info("[LKH3] 解码计时：音频 VAE %.1fs（%d 步）",
+                     time.perf_counter() - _t_audio, audio_steps)
         if av_latent.get("gh_h3_audio_mode") in {"native", "reference_only"}:
+            _t_clean = time.perf_counter()
             decoded_audio = clean_generated_audio_start(decoded_audio)
+            # 数字静音谷沿软化 v3（2026-11-27 根治重构）：H3 生成音频原生的
+            # 数字静音谷（99s 实测 66 处）→ 谷两边缘 8ms 渐变去破音。
+            # 作用域=layout 段（跨分镜边界的静音是合法剪辑/停顿，不修）。
+            _layout_segs = ((av_latent.get("lk_layout") or {}).get("segments") or [])
+            if _layout_segs and audio.shape[-1] > 0:
+                _scale = decoded_audio["waveform"].shape[-1] / max(1, int(audio.shape[-1]))
+                _spans = []
+                for _s in _layout_segs:
+                    _a = int(round(float(_s.get("audio_offset") or 0) * _scale))
+                    _b = int(round((float(_s.get("audio_offset") or 0)
+                                    + float(_s.get("audio_steps") or 0)) * _scale))
+                    if _b > _a:
+                        _spans.append((_a, _b))
+                decoded_audio = repair_mute_holes(decoded_audio, _spans)
+            logging.info("[LKH3] 解码计时：音频起始清理 %.1fs",
+                         time.perf_counter() - _t_clean)
+
         video_latent = {key: value for key, value in av_latent.items() if key not in {"samples", "noise_mask"}}
         audio_latent = video_latent.copy()
         video_latent["samples"] = video
@@ -610,6 +1006,114 @@ def trim_av_output(frames: torch.Tensor, start_seconds: float, duration_seconds:
     return trimmed_frames, trimmed_audio, report
 
 
+def _slice_review_latent(av_latent, rehashed):
+    """按 lk_layout 切出所选镜的 video/audio 跨度并按自然顺序拼接 → 审片 latent。
+
+    首 segment（layout.range.start 的镜）若在列且 layout 带 head_trim：裁掉
+    头帧/头音频——与正式解码同语义（整窗含续接头）。跨度缺失静默跳过。
+
+    相位修复（2026-11-24 实测定案「一采审片无频闪、二采放大有频闪」）：二采
+    臂的跨度经 relay 在 latent 域裁过头（裁剪跨度 video_tokens ≡0 mod 5，铁律
+    整窗 ≡2）——独立解码裁剪跨度 = 内容网格相位 2 落在解码相位 0 → 17 帧周期
+    频闪（草稿臂单镜 run 输出整窗+head_trim，相位对齐，所以一采无频闪）。修复
+    = 仅【第一个追加跨度】为裁剪跨度时，从同一 latent 前置上一镜尾窗（7 token/
+    36 音频步）作解码上下文，head_trim 标注「解码后裁头」——与正式解码同一
+    代码路径。相位数学（R1 审查证实）：首个上下文 +7≡2 把审片起点抬到 ≡2，
+    之后每个裁剪跨度自身 ≡0——全部后续裁剪跨度恒落在 ≡2 = 相位天然正确，
+    多块/连续/混合配置全对（初版按每块首前置曾让第 k 块漂到相位 2k = 频闪
+    +ghost 双伤，已废）。块间内容不连续（审片章节的固有剪辑），与正式成片
+    无涉。返回 (review_latent 或 None, served 镜号列表)。"""
+    layout = (av_latent.get("lk_layout") if isinstance(av_latent, dict) else None) or {}
+    entries = {int(e["segment"]): e for e in (layout.get("segments") or [])}
+    video, audio = nested_av_parts(av_latent)
+    first_run_seg = int((layout.get("range") or {}).get("start") or 1)
+    vids, auds, served = [], [], []
+    review_segments = []
+    _rv_off = _ra_off = 0
+    first_pinned = False
+    for n in sorted(int(x) for x in rehashed):
+        e = entries.get(n)
+        if e is None:
+            logging.warning("[LKH3] 草稿审片：镜%d 无 layout 跨度（跳过）", n)
+            continue
+        vo, vt = int(e["video_offset"]), int(e["video_tokens"])
+        ao, at = int(e["audio_offset"]), int(e["audio_steps"])
+        # 头裁剪不在 latent 域做：head_trim 的 video_frames 是【像素帧】数，
+        # 在 token 维按它切是单位错（22 像素帧 ≈ 7 token，错切 22 token）。
+        # carry 头原样保留在跨度里，head_trim 带进审片 layout——委托的
+        # AV 解码按像素域裁，与正式解码同一条代码路径（逐位一致）。
+        tv = video[..., vo:vo + vt, :, :]
+        ta = audio[..., ao:ao + at]
+        if int(tv.shape[2]) < 1 or int(ta.shape[-1]) < 1:
+            continue
+        pinned = False
+        if not served and int(vt) % 5 == 0:
+            # 审片首跨度为裁剪跨度（≡0 mod 5；整窗恒 ≡2）→ 前置上一镜尾窗
+            # 恢复原生网格。仅首个追加跨度前置：后续裁剪跨度凭累计相位自对齐。
+            pe = entries.get(n - 1)
+            if pe is None:
+                # 子集起跑（前镜不在本 layout）：无相位上下文可前置，独立解码
+                # 该裁剪跨度内容相位 2 落解码相位 0 = 17 帧周期频闪（R1-C F13
+                # 2026-11-27：原实现静默，与接力载入端的明警不对齐）。
+                logging.warning(
+                    "[LKH3] 草稿审片：镜%d 为裁剪跨度且前镜不在本 layout（子集起跑）"
+                    "——无相位上下文可前置，独立解码该跨度可能 17 帧周期频闪", n)
+            if pe is not None:
+                pvo, pvt = int(pe["video_offset"]), int(pe["video_tokens"])
+                pao, pat = int(pe["audio_offset"]), int(pe["audio_steps"])
+                ctx_t = min(CARRY_TOKENS, pvt)
+                ctx_a = min(CARRY_AUDIO_STEPS, pat)
+                if ctx_t > 0:
+                    tv = torch.cat(
+                        [video[..., pvo + pvt - ctx_t:pvo + pvt, :, :], tv], dim=2)
+                    ta = torch.cat(
+                        [audio[..., pao + pat - ctx_a:pao + pat], ta], dim=-1)
+                    pinned = True
+                    logging.info(
+                        "[LKH3] 审片：镜%d 为裁剪跨度——已前置镜%d 尾窗作解码相位上下文（解码后裁头）",
+                        n, n - 1,
+                    )
+        if not served and pinned:
+            first_pinned = True
+        vids.append(tv)
+        auds.append(ta)
+        served.append(n)
+        # 审片 layout 带上【拼接后时间线】的逐镜跨度（R1-C F3 2026-11-27）：
+        # 消音洞修复按 layout 段划作用域——审片 latent 无 segments 时修复被
+        # 跳过，审片信道（本修复的取证信道）与交付信道不一致。含前置上下文
+        # 的首跨度整体计入本镜（上下文属解码输入；作用域误差 ≤0.9s 且受
+        # 40ms 边距/硬沿门约束）。
+        review_segments.append({
+            "segment": n,
+            "video_offset": _rv_off, "video_tokens": int(tv.shape[2]),
+            "audio_offset": _ra_off, "audio_steps": int(ta.shape[-1]),
+            "frames": _pixel_frames_from_latent_t(int(tv.shape[2])),
+        })
+        _rv_off += int(tv.shape[2])
+        _ra_off += int(ta.shape[-1])
+    if not served:
+        return None, []
+    review_layout = {"version": 1, "segments": review_segments}
+    if served[0] == first_run_seg and layout.get("head_trim"):
+        # 本轮首 segment 是审片第一跨度 → carry 头在其窗口头部，
+        # head_trim 原样传递（委托解码按像素域裁，与正式解码一致）。
+        review_layout["head_trim"] = layout["head_trim"]
+    elif first_pinned:
+        # 相位上下文前置的首跨度：解码整窗（含上下文头）后裁头——裁剪量与
+        # 一跑续接头同源（22 像素帧/36 音频步）。
+        review_layout["head_trim"] = {
+            "video_frames": _pixel_frames_from_latent_t(CARRY_TOKENS),
+            "audio_steps": int(CARRY_AUDIO_STEPS),
+        }
+    review = {
+        "samples": comfy.nested_tensor.NestedTensor(
+            (torch.cat(vids, dim=2), torch.cat(auds, dim=-1))),
+        "gh_h3_audio_mode": av_latent.get("gh_h3_audio_mode") or "native",
+        "lk_layout": review_layout,
+    }
+    return review, served
+
+
 class MiniMaxH3AVDecodeGH(io.ComfyNode):
     """Decodes the packed AV latent back to frames + audio.
 
@@ -663,6 +1167,15 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                             "libx264 = CPU 软编（画质同 CRF 下最佳，追求极致画质时选）。探测失败（无 N 卡/驱动/"
                             "ffmpeg 不带 nvenc）自动回退 libx264 并告警一次，无需手动处理。",
                 ),
+                io.Combo.Input(
+                    "decode_scope",
+                    options=["全片解码（默认）", "审片解码（仅本轮重跑镜）"],
+                    default="全片解码（默认）",
+                    tooltip="解码范围。审片 = 自动只解码本轮被重跑的镜（单镜抽卡节点的 重跑镜号表，"
+                            "清单由 runner 盖进 layout——零录入），按自然顺序拼成审片短片（独立命名不碰正式成片），"
+                            "供抽卡迭代快速观察；无重跑镜时告警并回落全片（交付物绝不静默缩水）。"
+                            "成片交付前记得切回 全片解码。",
+                ),
             ],
             outputs=[
                 io.Image.Output(
@@ -683,7 +1196,8 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
     @classmethod
     def execute(cls, av_latent, runtime, filename_prefix="LK_H3/MiniMaxH3",
                 crf=18, decode_mode="auto（默认：小片出帧，超长片自动落盘）",
-                video_encoder="h264_nvenc（NVIDIA 硬编，速度优先）"):
+                video_encoder="h264_nvenc（NVIDIA 硬编，速度优先）",
+                decode_scope="全片解码（默认）"):
         # V3 hidden（输出节点自动注入）：工作流元数据经类属性读取
         prompt, extra_pnginfo = _node_hidden(cls)
         _clip, video_vae, audio_vae = runtime_parts(runtime)
@@ -691,6 +1205,29 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             raise ValueError(
                 "AV解码 缺少 解码设置 —— 请把 MiniMaxH3 长视频编排 的 解码设置 输出连到本节点。"
             )
+        # 解码范围（审片定案）：审片=按 layout.rehashed 自动切出本轮重跑镜
+        # （零录入），head_trim 随审片 layout 传递（首镜裁头与正式解码同路径）。
+        # 无重跑镜 → 告警回落全片：交付物绝不静默缩水。
+        _layout_in = (av_latent.get("lk_layout") if isinstance(av_latent, dict) else None) or {}
+        if str(decode_scope or "").startswith("审片"):
+            _rehashed = [int(n) for n in (_layout_in.get("rehashed") or [])]
+            if not _rehashed:
+                logging.warning(
+                    "[LKH3] 解码范围=审片 但本轮无重跑镜——按全片解码出片（交付物不静默缩水）")
+            else:
+                _sliced, _served = _slice_review_latent(av_latent, _rehashed)
+                if _sliced is None:
+                    # 审片#3：所选镜均无可用跨度（如全是本轮 range 外的休眠镜）
+                    # → 告警回落全片，绝不崩节点。
+                    logging.warning(
+                        "[LKH3] 解码范围=审片 但所选镜均无可用跨度——按全片解码出片")
+                else:
+                    av_latent = _sliced
+                    _tag = "_".join(str(n) for n in _served[:5])
+                    if len(_served) > 5:
+                        _tag += f"_等{len(_served)}镜"  # #5：超长镜号表防路径爆
+                    filename_prefix = filename_prefix + "_审片_" + _tag
+                    logging.info("[LKH3] 审片解码：重跑镜 %s → %s", _served, filename_prefix)
         video, _audio_probe = nested_av_parts(av_latent)
         total, out_h, out_w, buffer_bytes = _av_decode_plan(video_vae, video)
         branch = _choose_decode_mode(decode_mode, buffer_bytes)
@@ -699,6 +1236,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
         # 帧→mp4 文件（秒级），视频口恒为文件对象——下游 SaveVideo 对长短片
         # 完全同构（文件流复制/转码皆可），不再有内存组件/文件两种形态。
         if branch == "tensor":
+            _t_node = time.perf_counter()
             frames, audio, _vl, _al = decode_av_latent(av_latent, video_vae, audio_vae)
             frames = frames.detach().to("cpu")
             # 单镜 run 的整窗输出：裁掉头帧/头音频（run_long_video 的 head_trim
@@ -763,7 +1301,9 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                     os.remove(encode_path)
 
             try:
+                _t_mux = time.perf_counter()
                 _encode_and_mux()
+                logging.info("[LKH3] 解码计时：张量路径编码+封装 %.1fs", time.perf_counter() - _t_mux)
             except BaseException:
                 # 失败取证：保留非空 encode_path，只清空文件（同落盘分支）。
                 with contextlib.suppress(OSError):
@@ -772,6 +1312,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                 raise
             logging.info("[LKH3] AV解码：整片 %d 帧（缓冲 %.2f GiB）张量路径出片 %s（编码器 %s）",
                          total, buffer_bytes / (1 << 30), os.path.basename(final_path), _enc_used)
+            logging.info("[LKH3] 解码计时：本节点总耗时 %.1fs", time.perf_counter() - _t_node)
             # 伴生工作流图（首帧 + 嵌 prompt/workflow）：拖入 ComfyUI 即恢复
             # 该视频的生成工作流。与成片同目录同名 + _workflow 后缀。
             frame0 = frames[0].clamp(0.0, 1.0).mul(255.0).round().to(torch.uint8).cpu().numpy()
@@ -797,6 +1338,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
         encode_path = os.path.join(full_output_folder, f"{base_name}_video.mp4")
         final_path = os.path.join(full_output_folder, f"{base_name}.mp4")
         progress = comfy.utils.ProgressBar(total)
+        _t_node = time.perf_counter()
         _codec_args, _enc_used = _video_encoder_args(ffmpeg, video_encoder, crf)
         logging.info("[LKH3] 落盘编码器：%s（CRF/cq=%d，%d 帧）", _enc_used, int(crf), total)
         handle = _BackgroundEncode([
@@ -834,17 +1376,22 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             _frames, audio, _vl, _al = decode_av_latent(
                 av_latent, video_vae, audio_vae,
                 frame_consumer=lambda f, s: (_first_frame_grab(f, s), _consumer(f, s)),
+                frame_health=handle.check_alive,
             )
+            _t_decoded = time.perf_counter()
             # finish（而非 close）：等待 feeder 排空 + ffmpeg 退出 + 校验退出码
             # ——mp4 的 moov atom 在收尾时才写，不等完成就 mux 必报
             # "moov atom not found"（R1-A 发现1）。
             handle.finish("AV解码 落盘")
+            logging.info("[LKH3] 解码计时：编码收尾等待 %.1fs（编码与解码并行，此处只等尾部）",
+                         time.perf_counter() - _t_decoded)
             wave, sample_rate = validate_audio(audio, "decoded_audio")
             if ht_a > 0:
                 steps_total = int(_al["samples"].shape[-1]) if _al else 0
                 hs = _head_audio_samples(steps_total, int(wave.shape[-1]), ht_a)
                 if hs > 0:
                     wave = wave[..., hs:]
+            _t_mux = time.perf_counter()
             _run_ffmpeg(
                 [
                     ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
@@ -858,6 +1405,9 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                 ],
                 feed=_pcm_bytes(wave),
             )
+            logging.info("[LKH3] 解码计时：音视频封装 %.1fs", time.perf_counter() - _t_mux)
+            logging.info("[LKH3] 解码计时：本节点总耗时 %.1fs（%d 帧，编码器 %s）",
+                         time.perf_counter() - _t_node, total, _enc_used)
             with contextlib.suppress(OSError):
                 os.remove(encode_path)
             # 伴生工作流图（首帧 + 嵌 prompt/workflow）：拖入 ComfyUI 即恢复
@@ -878,6 +1428,12 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             "[LKH3] AV解码：整片 %d 帧（缓冲 %.2f GiB 超限）走替身流式落盘——解码环境与张量路径相同",
             total, buffer_bytes / (1 << 30),
         )
+        # 回传音频与张量分支同口径（R1-审片 P2-4）：mux 用的是裁头后的 wave，
+        # 回传 dict 必须同步——否则头 22 帧/36 步的续接头音频漏进下游消费口
+        # （张量分支 1085-1093 已裁，此处补齐落盘分支的不对称）。
+        if ht_a > 0:
+            audio = dict(audio)
+            audio["waveform"] = wave.detach().to("cpu")
         return io.NodeOutput(
             None, audio,
             VideoFromFile(final_path),
@@ -990,7 +1546,8 @@ class _BackgroundEncode:
     nonzero exits, recorded feeder errors, and the stderr digest.
     """
 
-    def __init__(self, command, queue_depth=4):
+    def __init__(self, command, queue_depth=4, stall_timeout=None):
+        self._stall_timeout = _stall_timeout_default(stall_timeout)
         self._process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -1041,6 +1598,11 @@ class _BackgroundEncode:
         )
 
     def put(self, block):
+        # 停滞守卫（2026-11-21 复审建议#1）：进程活着但不再取帧的「假死」ffmpeg
+        # 会让本轮询无界挂住调用方，且 finish 的 300s 守卫在喂帧返回前永不启动。
+        # 连续 stall_timeout 无进展（队列恒满、进程存活）升格异常——真死（poll）
+        # 与假死（停滞）都从此有界。
+        stall_since = time.time()
         while True:
             if self._process.poll() is not None:
                 # The encoder died mid-segment; feeding further would block
@@ -1050,6 +1612,9 @@ class _BackgroundEncode:
                 self._queue.put(block, timeout=0.5)
                 return
             except queue.Full:
+                if time.time() - stall_since > self._stall_timeout:
+                    raise self._failure(
+                        f"编码器停滞超过 {int(self._stall_timeout)} 秒（活着不取帧），已放弃")
                 continue
 
     def close(self):
@@ -1058,6 +1623,7 @@ class _BackgroundEncode:
             # put_nowait + 死亡轮询（abort 同款）：无界 put(_FEED_DONE) 在
             # "最后一次 put 通过 poll 后 ffmpeg 立即死亡"的窄竞态下会永久
             # 挂死（队列满、feeder 已死、无消费者）——R1-A 发现4。
+            stall_since = time.time()
             while True:
                 if self.is_dead() or self._feed_error is not None:
                     return
@@ -1065,10 +1631,18 @@ class _BackgroundEncode:
                     self._queue.put_nowait(_FEED_DONE)
                     return
                 except Exception:
+                    if time.time() - stall_since > self._stall_timeout:
+                        raise self._failure(
+                            f"编码器停滞超过 {int(self._stall_timeout)} 秒（活着不取帧），已放弃")
                     time.sleep(0.01)
 
     def is_dead(self):
         return self._process.poll() is not None
+
+    def check_alive(self):
+        """健康探针：进程已死即升格（供 _DecodeSink 每块调用，收紧失败检测）。"""
+        if self.is_dead():
+            raise self._failure("编码进程中断（探针）")
 
     def finish(self, label):
         self.close()

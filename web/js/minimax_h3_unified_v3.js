@@ -277,13 +277,21 @@ function createPanel(node) {
     // ── segment data model (backend contract: gh/long_video.py parse_segments) ──
     const segmentClone = value => JSON.parse(JSON.stringify(value));
     const defaultSegment = (duration = 5) => ({
-        duration: Math.max(2, Math.min(30, Math.round(Number(duration) || 5))),
+        // 全局时长界 1..15（long_video MIN/MAX_DURATION 同源；R1 深审：分组
+        // 面板残留旧 2..30，与 Shot 控件/矩阵台/后端钳位三方分叉）。
+        duration: Math.max(1, Math.min(15, Math.round(Number(duration) || 5))),
         prompt: "", first_frame: "", last_frame: "", images: [], videos: [], audios: [], loras: [],
     });
     const normalizeSegment = (raw, index) => {
         const base = defaultSegment(raw?.duration);
+        {
+            const durRaw = Math.round(Number(raw?.duration));
+            if (Number.isFinite(durRaw) && (durRaw < 1 || durRaw > 15)) {
+                console.warn(`[MiniMax H3 Integration] 分镜组时长 ${durRaw}s 超出新范围 1-15s，已钳制（该镜规格变化 → 重采一代）`);
+            }
+        }
         const segment = {
-            duration: Math.max(2, Math.min(30, Math.round(Number(raw?.duration) || base.duration))),
+            duration: Math.max(1, Math.min(15, Math.round(Number(raw?.duration) || base.duration))),
             prompt: String(raw?.prompt || ""),
             first_frame: String(raw?.first_frame || ""),
             last_frame: String(raw?.last_frame || ""),
@@ -329,10 +337,13 @@ function createPanel(node) {
     let latentContinue = savedState?.latentContinue !== false;
     let activeSegment = 0;
 
-    const segmentsWidget = widget(node, "segments_json");
     function syncSegmentsWidget() {
-        if (!segmentsWidget) return;
-        segmentsWidget.value = JSON.stringify({
+        // 按名现取（R1 深审 2026-11-22）：widget-store 重建会换 segments_json
+        // 对象，写创建期缓存的孤儿引用 = 防抖窗口内的编辑在队列时刻静默丢
+        // payload（与 shot_json/group_json/matrix_json 三兄弟面板同规）。
+        const w = widget(node, "segments_json");
+        if (!w) return;
+        w.value = JSON.stringify({
             version: 1,
             segments: segments.map(item => segmentClone(item)),
             range: { ...segmentRange },
@@ -379,6 +390,15 @@ function createPanel(node) {
             return stateWidget.value;
         };
     }
+    // segments_json 是后端权威载荷：队列时刻强制 flush（防抖窗口内的编辑
+    // 必须落进本次 payload）；按名现取防重建孤儿（其余三面板钩子同规）。
+    const installSegmentsFlushHook = () => {
+        const w = widget(node, "segments_json");
+        if (!w || w._lkStudioFlushHook) return;
+        w._lkStudioFlushHook = true;
+        w.serializeValue = () => { if (!restoringState) syncSegmentsWidget(); return w.value; };
+    };
+    installSegmentsFlushHook();
 
     // ── adaptive ratio for the "adaptive" aspect canvas size display ─────────
     const aspect = widget(node, "aspect");
@@ -1139,7 +1159,8 @@ function createPanel(node) {
             const labelPrefix = `${t("Segment")} ${index + 1}`;
             const rows = [];
             const durationW = addPanelWidget("number", `${labelPrefix} · ${t("Duration (seconds)")}`, seg.duration, value => {
-                seg.duration = Math.max(2, Math.min(30, Math.round(Number(value) || 5)));
+                // 全局时长界 1..15（与 Shot 控件/矩阵台/后端钳位同源；R1 深审）
+                seg.duration = Math.max(1, Math.min(15, Math.round(Number(value) || 5)));
                 durationW.value = seg.duration;
                 scheduleSegmentSync();
             }, { min: 2, max: 30, step: 1, precision: 0 });
@@ -1359,7 +1380,7 @@ function createPanel(node) {
         // the saved workflow. The segments_json widget value can be stale: a
         // freshly created node seeds it with a default payload before
         // configure() runs, so it must be consulted last.
-        const sources = [configuredState, node.properties?.[stateKey], segmentsWidget?.value, stateWidget?.value];
+        const sources = [configuredState, node.properties?.[stateKey], widget(node, "segments_json")?.value, stateWidget?.value];
         for (const source of sources) {
             if (!source) continue;
             try {
@@ -1435,7 +1456,15 @@ function createPanel(node) {
     };
 
     const oldRemoved = node.onRemoved;
+    // flush 钩子 watchdog（与分镜/组/矩阵/导入四面板同规）：store 重建换
+    // segments_json 对象后钩子随旧对象一起失效，幂等重挂（安装器内部有
+    // _lkStudioFlushHook 去重）。
+    const segmentsFlushWatchdog = setInterval(() => {
+        if (!node.graph) return;
+        installSegmentsFlushHook();
+    }, 2000);
     node.onRemoved = function(...args) {
+        clearInterval(segmentsFlushWatchdog);
         clearTimeout(segmentPersistTimer);
         window.removeEventListener("storage", onLocaleStorage);
         return oldRemoved?.apply(this, args);
@@ -1474,7 +1503,9 @@ function createPanel(node) {
 // media), while per-shot LoRA rows are managed here through the
 // hidden shot_json widget.
 function createShotPanel(node) {
-    const shotJsonW = widget(node, "shot_json");
+    // widget-store 重建会换 shot_json 对象——按名现取，杜绝「flush 钩子挂
+    // 新对象、sync 写孤儿引用」的口径分裂（矩阵/分镜组面板同规）。
+    const findShotJsonW = () => widget(node, "shot_json");
     // The frontend's widget-store restore can lose hidden-widget payloads on
     // round trips, so the panel also mirrors its state into node.properties
     // (which always survive serialization) and prefers them on restore.
@@ -1496,7 +1527,7 @@ function createShotPanel(node) {
     let lastRowCount = 0;
 
     function parseShotJson(strict = false) {
-        const sources = [node.properties?.[stateKey], shotJsonW?.value];
+        const sources = [node.properties?.[stateKey], findShotJsonW()?.value];
         for (const source of sources) {
             if (!source) continue;
             try {
@@ -1521,7 +1552,8 @@ function createShotPanel(node) {
         // it with the pre-restore (empty) state.
         if (restoring) return;
         const value = JSON.stringify({ loras, audio_mode: audioMode });
-        if (shotJsonW && shotJsonW.value !== value) shotJsonW.value = value;
+        const jsonW = findShotJsonW();
+        if (jsonW && jsonW.value !== value) jsonW.value = value;
         node.properties[stateKey] = value;
     }
     function scheduleSync() {
@@ -1646,6 +1678,17 @@ function createShotPanel(node) {
     // configure re-arms `restoring` through the hooks below).
     restoring = false;
 
+    // 队列时刻强制 flush：创建期先装一次（R1 深审：原先只在 watchdog 里首挂
+    // ——创建后 1.5s 内队列且恰有防抖窗口未落盘的编辑会丢 payload）。
+    // watchdog 里的幂等重挂仍保留，兜 store 重建换对象。
+    {
+        const jsonW0 = (node.widgets || []).find(w => w.name === "shot_json");
+        if (jsonW0 && !jsonW0._lkShotFlushHook) {
+            jsonW0._lkShotFlushHook = true;
+            jsonW0.serializeValue = () => { syncShotJson(); return jsonW0.value; };
+        }
+    }
+
     // Watchdog for newer frontends (1.57.6+): they rebuild node.widgets from
     // the schema definition and can wipe dynamically added (serialize:false)
     // panel rows at any widget-store sync.  When the panel rows vanish while
@@ -1659,6 +1702,13 @@ function createShotPanel(node) {
             // 同一场 store 重建也会把 schema widget 重置回默认渲染——
             // 顺路把它们的显示值拉回序列化真值。
             resyncSchemaWidgets(node, "分镜面板重建");
+        }
+        // 队列时刻强制 flush（防抖窗口内的编辑必须落进本次 payload）；
+        // store 重建会换 shot_json 对象，幂等重挂（与矩阵/分镜组面板同规）。
+        const jsonW = (node.widgets || []).find(w => w.name === "shot_json");
+        if (jsonW && !jsonW._lkShotFlushHook) {
+            jsonW._lkShotFlushHook = true;
+            jsonW.serializeValue = () => { syncShotJson(); return jsonW.value; };
         }
     }, 1500);
 
@@ -1926,6 +1976,74 @@ app.registerExtension({
             };
             return;
         }
+        if (nodeData.name === "LKH3ShotMatrix") {
+            const previousMatrix = nodeType.prototype.onNodeCreated;
+            nodeType.prototype.onNodeCreated = function() {
+                const result = previousMatrix?.apply(this, arguments);
+                if (!this._ghh3MatrixPanelReady) {
+                    const panel = createMatrixPanel(this);
+                    if (panel) {
+                        this._ghh3MatrixPanelReady = true;
+                        const prevAdded = this.onAdded;
+                        this.onAdded = function() {
+                            prevAdded?.apply(this, arguments);
+                            panel.onAdded();
+                        };
+                        const prevConfigure = this.onConfigure;
+                        this.onConfigure = function(state) {
+                            prevConfigure?.apply(this, arguments);
+                            panel.onConfigure(state);
+                        };
+                        const prevGraphConfigured = this.onGraphConfigured;
+                        this.onGraphConfigured = function() {
+                            prevGraphConfigured?.apply(this, arguments);
+                            panel.onGraphConfigured();
+                        };
+                        const prevSerialize = this.onSerialize;
+                        this.onSerialize = function(data) {
+                            prevSerialize?.apply(this, arguments);
+                            panel.onSerialize(data);
+                        };
+                        const prevRemoved = this.onRemoved;
+                        this.onRemoved = function() {
+                            prevRemoved?.apply(this, arguments);
+                            panel.onRemoved();
+                        };
+                    }
+                }
+                return result;
+            };
+            return;
+        }
+        if (nodeData.name === "LKH3DocImport") {
+            const previousDocImport = nodeType.prototype.onNodeCreated;
+            nodeType.prototype.onNodeCreated = function() {
+                const result = previousDocImport?.apply(this, arguments);
+                if (!this._ghh3DocPanelReady) {
+                    const docPanel = createDocImportPanel(this, nodeData);
+                    if (docPanel) {
+                        this._ghh3DocPanelReady = true;
+                        const prevAdded = this.onAdded;
+                        this.onAdded = function() {
+                            prevAdded?.apply(this, arguments);
+                            docPanel.onAdded();
+                        };
+                        const prevConfigure = this.onConfigure;
+                        this.onConfigure = function(state) {
+                            prevConfigure?.apply(this, arguments);
+                            docPanel.onConfigure(state);
+                        };
+                        const prevRemoved = this.onRemoved;
+                        this.onRemoved = function() {
+                            prevRemoved?.apply(this, arguments);
+                            docPanel.onRemoved();
+                        };
+                    }
+                }
+                return result;
+            };
+            return;
+        }
         if (nodeData.name !== NODE) return;
         const previous = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function() {
@@ -2043,8 +2161,22 @@ function ensureGroupPanelStyle() {
 // 组/散点才显示全局序号（分支链不激活，防止分支导致编号混乱）；
 // (b) 每个节点的链前镜数（groupBase）。
 let lkgrpNumbering = { stamp: 0, baseByNode: new Map(), activeNodes: new Set() };
+let lkgrpNumberingPending = null;   // 闸命中后的补偿重算定时器（合并不丢最后一次）
 
 function lkgrpRefreshNumbering() {
+    // 防重入闸：多面板同图时每个 watchdog 都会触发全图遍历——200ms 内的
+    // 重复触发合并为一次（stamp 本为此而设，此前是死代码）。闸命中不再裸
+    // return（R1 深审：会吞掉紧随其后的合法重算，徽标编号要等下个 watchdog
+    // 周期才刷新）——记一个 220ms 后的补偿 tick，只保留最后一次。
+    if (lkgrpNumbering.stamp && Date.now() - lkgrpNumbering.stamp < 200) {
+        if (!lkgrpNumberingPending) {
+            lkgrpNumberingPending = setTimeout(() => {
+                lkgrpNumberingPending = null;
+                lkgrpRefreshNumbering();
+            }, 220);
+        }
+        return;
+    }
     const baseByNode = new Map();
     const activeNodes = new Set();
     const composers = (app.graph?._nodes || []).filter(n => n.type === "LKH3Composer");
@@ -2059,6 +2191,19 @@ function lkgrpRefreshNumbering() {
     };
     const participating = (node) => {
         if (node.type === "LKH3Shot") return 1;
+        if (node.type === "LKH3ShotMatrix") {
+            const st = node.properties?.["gh_h3_matrix_state"];
+            let count = 0;
+            (st?.shots || []).forEach((s) => {
+                // 矩阵口径 = 后端 execute 逐字对应：有内容即参与（静音镜以
+                // 1 秒空镜 stub 占位），空行透明。
+                const content = String(s.prompt || "").trim() ||
+                    (s.images || []).length || (s.videos || []).length ||
+                    (s.audios || []).length || s.first_frame || s.last_frame;
+                if (content) count += 1;
+            });
+            return count;
+        }
         if (node.type === "LKH3ShotGroup") {
             const st = node.properties?.["gh_h3_group_state"];
             let count = 0;
@@ -2109,13 +2254,34 @@ function lkgrpRefreshNumbering() {
             }
         }
     }
+    // 非 Composer 链回填（实机反馈：矩阵台之前接分镜，tile 编号不反映上游）——
+    // 未挂编排的矩阵/组也统计其 group_in 上游参与镜数（baseByNode 单独回填，
+    // 不进 activeNodes：徽章保留「未接编排」标签，但编号含上游偏移）。
+    for (const n of (app.graph?._nodes || [])) {
+        if (n.type !== "LKH3ShotMatrix" && n.type !== "LKH3ShotGroup" && n.type !== "LKH3Shot") continue;
+        if (activeNodes.has(n.id) || baseByNode.has(n.id)) continue;
+        if (!groupInOf(n)) continue; // 无上游：本地编号，无需回填
+        let cnt = 0;
+        const seenBack = new Set();
+        let curBack = n;
+        while (curBack && !seenBack.has(curBack.id)) {
+            seenBack.add(curBack.id);
+            const up = groupInOf(curBack);
+            if (!up) break;
+            cnt += participating(up);
+            curBack = up;
+        }
+        if (cnt) baseByNode.set(n.id, cnt);
+    }
     lkgrpNumbering = { stamp: Date.now(), baseByNode, activeNodes };
 }
 
 function createGroupPanel(node) {
     ensureGroupPanelStyle();
     const stateKey = "gh_h3_group_state";
-    const groupJsonWidget = (node.widgets || []).find(w => w.name === "group_json");
+    // widget-store 重建会换 group_json 对象——按名现取（矩阵面板同规），
+    // 杜绝「flush 钩子挂新对象、sync 写孤儿引用」的口径分裂。
+    const findGroupJsonW = () => (node.widgets || []).find(w2 => w2.name === "group_json");
     const defaultShot = () => ({
         duration: 5, prompt: "", audio_mode: "", loras: [],
         images: [], videos: [], audios: [], first_frame: "", last_frame: "",
@@ -2135,8 +2301,9 @@ function createGroupPanel(node) {
 
     const parseGroupState = (strict) => {
         let raw = node.properties?.[stateKey];
-        if ((!raw || !strict) && groupJsonWidget?.value) {
-            try { raw = JSON.parse(groupJsonWidget.value); } catch { raw = null; }
+        const jsonWidget = findGroupJsonW();
+        if ((!raw || !strict) && jsonWidget?.value) {
+            try { raw = JSON.parse(jsonWidget.value); } catch { raw = null; }
         }
         let parsed = null;
         try { parsed = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { parsed = null; }
@@ -2155,7 +2322,7 @@ function createGroupPanel(node) {
             const row = raw && typeof raw === "object" ? raw : {};
             const audio = typeof row.audio_mode === "string" ? row.audio_mode.trim().toLowerCase() : "";
             return {
-                duration: clamp(row.duration, 2, 30, 5),
+                duration: clamp(row.duration, 1, 15, 5),
                 prompt: String(row.prompt || ""),
                 audio_mode: ["lock_source", "reference_only", "native"].includes(audio) ? audio : "",
                 loras: (Array.isArray(row.loras) ? row.loras : [])
@@ -2188,7 +2355,8 @@ function createGroupPanel(node) {
     const syncGroupJson = () => {
         if (restoring) return;
         const payload = JSON.stringify(snapshot());
-        if (groupJsonWidget) groupJsonWidget.value = payload;
+        const w = findGroupJsonW();
+        if (w) w.value = payload;
         node.properties = node.properties || {};
         node.properties[stateKey] = JSON.parse(payload);
     };
@@ -2243,7 +2411,8 @@ function createGroupPanel(node) {
     // 全局序号：查 Composer 权威编号引擎。本组不在任何 Composer 主链上
     // （未激活）→ 返回 null → 徽章回落组内号；激活 → 上游链前镜数。
     const countShotsBefore = () => {
-        if (!lkgrpNumbering.activeNodes.has(node.id)) return null;
+        // 与 render 同口径去 activeNodes 门（R2 F-3）：非激活链也有回填的
+        // 上游计数——门控会让 watchdog 的变化判据恒 null，上游增删镜不重渲染。
         return lkgrpNumbering.baseByNode.get(node.id) ?? 0;
     };
     let lastUpstreamShots = null;
@@ -2298,8 +2467,10 @@ function createGroupPanel(node) {
         }, true);
         const head = el("div", "lkgrp-head");
         const badge = el("span", "lkgrp-badge",
-            globalActive ? `分镜 ${globalNo}` : `分镜 ${index + 1}（未接编排）`);
-        if (!globalActive) badge.style.color = "#8298a9";
+            globalActive
+                ? (globalNo == null ? "—（空行不参与）" : `分镜 ${globalNo}`)
+                : (globalNo == null ? "—（空行不参与）" : `分镜 ${globalNo}（未接编排）`));
+        if (!globalActive || globalNo == null) badge.style.color = "#8298a9";
         badge.draggable = true;
         badge.title = "拖拽徽章可与其它分镜卡换序";
         if (main) {
@@ -2336,11 +2507,11 @@ function createGroupPanel(node) {
         });
         head.appendChild(badge);
         const duration = el("input");
-        duration.type = "number"; duration.min = "2"; duration.max = "30"; duration.step = "1";
+        duration.type = "number"; duration.min = "1"; duration.max = "15"; duration.step = "1";
         duration.value = shot.duration;
         duration.title = "时长（秒）";
         duration.addEventListener("change", () => {
-            shot.duration = Math.max(2, Math.min(30, Math.round(Number(duration.value) || 5)));
+            shot.duration = Math.max(1, Math.min(15, Math.round(Number(duration.value) || 5)));
             duration.value = shot.duration;
             scheduleSync();
         });
@@ -2350,10 +2521,10 @@ function createGroupPanel(node) {
         const durWrap = el("div", "lkgrp-number");
         durWrap.title = "时长（秒）";
         const durInput = el("input");
-        durInput.type = "number"; durInput.min = "2"; durInput.max = "30";
+        durInput.type = "number"; durInput.min = "1"; durInput.max = "15";
         durInput.value = shot.duration;
         const setDuration = value => {
-            shot.duration = Math.max(2, Math.min(30, Math.round(Number(value)) || 5));
+            shot.duration = Math.max(1, Math.min(15, Math.round(Number(value)) || 5));
             durInput.value = Number.isInteger(shot.duration) ? shot.duration : shot.duration.toFixed(2);
             scheduleSync();
         };
@@ -2582,8 +2753,8 @@ function createGroupPanel(node) {
         // 全局序号：上游参与镜数 + 本组内前序参与镜数；未参与卡不占号。
         // 本组未挂 Composer 主链（激活外）→ globalActive=false → 组内号。
         const globalActive = lkgrpNumbering.activeNodes.has(node.id);
-        const upstreamShots = globalActive
-            ? (lkgrpNumbering.baseByNode.get(node.id) ?? 0) : 0;
+        // 非激活链也有回填的上游计数（编号引擎第二遍）——上游接分镜时编号跟进
+        const upstreamShots = lkgrpNumbering.baseByNode.get(node.id) ?? 0;
         let run = upstreamShots;
         const numbers = shots.map((shot, i) => {
             const content = String(shot.prompt || "").trim() || (shot.images || []).length ||
@@ -2595,7 +2766,9 @@ function createGroupPanel(node) {
         });
         shots.forEach((shot, index) => rootEl.appendChild(renderCard(
             shot, index,
-            globalActive ? (numbers[index] || index + 1) : index + 1,
+            // 空行 numbers=null → 显式「不参与」，回落 index+1 会与后续真实
+            // 镜重号且对不上队列日志（与矩阵分镜台同规）。
+            globalActive ? (numbers[index] ?? null) : (numbers[index] ?? index + 1 + upstreamShots),
             globalActive,
         )));
         const nextDisabled = shots.findIndex((shot, i) => i > 0 && !shot.enabled);
@@ -2654,6 +2827,9 @@ function createGroupPanel(node) {
         // 由面板自行 setSize 管理；computeSize 只固定宽度。
         panelWidget.options = panelWidget.options || {};
         panelWidget.options.serialize = false;
+        // 实例级 serialize 同步关（workflow 持久化查实例属性，漏设会污染
+        // widgets_values）——矩阵面板审查发现，顺手同规。
+        panelWidget.serialize = false;
         panelWidget.options.getMinHeight = () => 150;
         panelWidget.options.getHeight = () => "100%";
         panelWidget.options.minNodeSize = [GROUP_PANEL_WIDTH, 0];
@@ -2664,6 +2840,17 @@ function createGroupPanel(node) {
     };
     ensureWidget();
 
+    // 队列时刻强制 flush（防抖窗口内的编辑必须落进本次 payload）；widget-store
+    // 重建后由 watchdog 幂等重挂。保存路径的 freshness 由 onSerialize 的
+    // properties 镜像兜底（serializeValue 只被队列路径调用）。
+    const installGroupFlushHook = () => {
+        const w = (node.widgets || []).find(w2 => w2.name === "group_json");
+        if (!w || w._lkgrpFlushHook) return;
+        w._lkgrpFlushHook = true;
+        w.serializeValue = () => { if (!restoring) syncGroupJson(); return w.value; };
+    };
+    installGroupFlushHook();
+
     const refreshLibraries = async () => {
         loras = await fetchGroupLoras();
         render();
@@ -2671,7 +2858,12 @@ function createGroupPanel(node) {
 
     const tryRestore = (attempt = 0) => {
         if (restoreEpoch !== epochAtRestoreStart) return; // 更新的恢复已接管
-        parseGroupState(true);
+        if (parseGroupState(true)) {
+            // 归一化结果回写 properties 镜像：手改外来状态会让编号引擎读
+            // properties 与面板活数组分叉——立即收敛（矩阵面板同规）。
+            node.properties = node.properties || {};
+            node.properties[stateKey] = snapshot();
+        }
         render();
         if (attempt >= 3) {
             restoring = false;
@@ -2699,8 +2891,14 @@ function createGroupPanel(node) {
 
     const watchdog = setInterval(() => {
         if (restoring) return;
-        const widgetAlive = (node.widgets || []).some(w => w.name === "分镜组面板");
-        if (!widgetAlive) { ensureWidget(); return; }
+        // 判活必须验根节点在位（widget-store 重建会留下同名无根壳/拆下
+        // rootEl，按名 some() 恒真 → 永不自愈）——与矩阵面板同规。
+        const widgetAlive = (node.widgets || []).some(w => w.name === "分镜组面板"
+            && w._lkgrpRoot && w._lkgrpRoot.isConnected);
+        if (!widgetAlive) ensureWidget();
+        // 重建后的 group_json 是新对象：幂等重挂 flush 钩子（自愈 tick 也不跳过，
+        // 与矩阵面板同构）
+        installGroupFlushHook();
         // 宽度再断言：前端恢复/同步可能把节点宽度重置回窄值，这里自愈
         if (node.size && node.size[0] < GROUP_PANEL_WIDTH) {
             node.setSize?.([GROUP_PANEL_WIDTH, Math.max(node.size[1], estimateHeight() + 8)]);
@@ -2739,8 +2937,2037 @@ function createGroupPanel(node) {
         },
         onSerialize(serializedNode) {
             syncGroupJson();
+            if (restoring) return; // 恢复窗口保存：不把半初始化状态写进文件
             serializedNode.properties = serializedNode.properties || {};
             serializedNode.properties[stateKey] = snapshot();
+        },
+    };
+}
+
+
+// ── 矩阵分镜台面板 v1（LKH3ShotMatrix）────────────────────────────────────
+// 整片分镜一块面板：网格 tile（contact sheet）+ DOM 弹窗编辑器 + 静音软删。
+// 状态双镜像（properties + matrix_json），分镜组面板同款基建。
+// 缓存铁律：tile 顺序 = 数组顺序 = 时间轴槽位——静音镜绝不重排；真删才动
+// 位置（其后镜号前移 → media_hashes 按位查表错位 → 其后带媒体的镜全部重采）。
+
+const MATRIX_STATE_KEY = "gh_h3_matrix_state";
+const MATRIX_PANEL_WIDTH = 460;
+const MATRIX_TILE_COLS = 4;   // 初始列数（460 宽节点）
+const MATRIX_TILE_W = 104;    // 卡固定像素宽（节点宽高按「列×卡」整数吸附）
+const MATRIX_TILE_H = 114; // thumb 50 + 镜号行 17 + 两行段落预览 28 + 信息行 14 + 余量
+const MATRIX_MAX_LORAS = 4;
+const MATRIX_DELETE_WARN = "删除会改变片身份（镜数变化 → 换缓存束），整片全部重采。想保缓存请改用「静音」。";
+const matrixDeleteConfirm = (label) => `${MATRIX_DELETE_WARN}\n\n确定删除${label}？`;
+const MATRIX_MUTE_HINT = "已静音：队列时以 1 秒空镜占位（原内容保留，解除静音即恢复）。锚点续接下其余镜缓存不受影响；链式续接下其后镜会级联重采。若静音镜先被采样过，其空镜尾会固化为锚点——解除静音后如需真实续接，删除项目束里对应 segN_anchor.safetensors。";
+
+// 首帧缩略图 URL（按文件名缓存；URL 构造复用共享的 fileUrl——含 (none)
+// 哨兵与空段过滤，避免自造解析漏掉双斜杠等防御）。
+const lkmtxThumbCache = new Map();
+function lkmtxThumbUrl(name) {
+    if (!name) return "";
+    if (lkmtxThumbCache.has(name)) return lkmtxThumbCache.get(name);
+    const url = fileUrl(name);
+    lkmtxThumbCache.set(name, url);
+    return url;
+}
+
+let lkmtxStyleInstalled = false;
+// 弹窗单例注册：任意面板开新弹窗前先关掉其它面板的旧弹窗（多矩阵节点
+// 同屏时防 id/Esc 连坐——一次 Esc 只关当前唯一弹窗）。
+let lkmtxActiveEditorClose = null;
+
+// ── 弹窗滚轮分层（2026-11-22 无障碍定案）───────────────────────────────────
+// 弹窗（fixed 覆盖层，挂在 body 下、不在画布容器内）今天完全吃掉滚轮：画布
+// 缩放在弹窗打开期间失效。分层规则让滚轮各归各位——
+//   ctrl+滚轮 / 横向主导（触控板横扫）→ 画布缩放；
+//   编辑框纵向滚 → 原生滚动（内容有溢出，到边也不缩放）；内容装满无溢出 → 缩放；
+//   可滚动容器（面板 overflow:auto）纵向滚 → 原生滚动，到边 → 链入缩放；
+//   其余（暗背景/按钮/标题条）→ 画布缩放。
+// 分层语义 = 前端 bindMultilineTextareaWidget 的官方同款（肌肉记忆一致），
+// 一处有意分歧：官方的 TrackpadGestures 小增量分支未复刻（触控板微滚在编辑
+// 框上仍走原生滚动，行为更好）——缩放最终都汇入 processMouseWheel，手势
+// 设置照常生效；缩放走 app.canvas.processMouseWheel(e) 官方通路——其内部
+// adjustMouseEvent 从 e.clientX/Y 现算画布坐标，光标处缩放，不依赖画布被
+// 弹窗挡住后的陈旧鼠标踪迹。
+const lkmtxOverlayWheelLayer = (overlay) => {
+    overlay.addEventListener("wheel", (ev) => {
+        const canvas = app.canvas;
+        if (!canvas?.processMouseWheel || !canvas.graph) return;
+        const zoom = () => { ev.preventDefault(); canvas.processMouseWheel(ev); };
+        if (ev.ctrlKey) { zoom(); return; }
+        if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) { zoom(); return; }
+        let n = ev.target;
+        while (n && n !== overlay) {
+            if (n.nodeType === 1) {
+                const editable = n.matches?.("textarea, input, select, [contenteditable='true']");
+                const canScroll = n.scrollHeight > n.clientHeight;
+                if (editable) {
+                    if (canScroll) { ev.stopPropagation(); return; }
+                    zoom(); return;
+                }
+                if (canScroll && /(auto|scroll)/.test(getComputedStyle(n).overflowY)) {
+                    const atTop = n.scrollTop <= 0;
+                    const atBottom = n.scrollTop + n.clientHeight >= n.scrollHeight - 1;
+                    if (!((ev.deltaY < 0 && atTop) || (ev.deltaY > 0 && atBottom))) {
+                        ev.stopPropagation(); return; // 容器可滚且未到边 = 原生滚动
+                    }
+                    break; // 容器到边 → 链入缩放
+                }
+            }
+            n = n.parentElement;
+        }
+        zoom();
+    }, { passive: false });
+};
+// 节点对象 → 面板受控 API（getShots/setShots/isRestoring）：文档导入分镜面板
+// 对矩阵台的唯一写通道——复用面板自己的 normalizeRow + 双镜像收敛路径。
+// 实体面板创建时覆盖注册，onRemoved 注销。**按节点对象身份键控（WeakMap）**：
+// onNodeCreated 时节点尚未入图、node.id 还是 -1（graph.add 才分配真 id）——
+// 实机冒烟抓到的实锤：id 键控下 set(-1) 与 get("2") 永远错开，面板 API 必然
+// 失效退到 widget 直写（闭包/widget 分叉 → 下次面板编辑静默丢导入数据）。
+const lkmtxPanelApi = new WeakMap();
+function ensureMatrixPanelStyle() {
+    if (lkmtxStyleInstalled || typeof document === "undefined") return;
+    const style = document.createElement("style");
+    style.textContent = `
+      .lkmtx-root{display:flex;flex-direction:column;gap:6px;padding:2px 2px 6px;font:12px/1.4 Arial,sans-serif;color:#e1e9ef;box-sizing:border-box;width:100%}
+      .lkmtx-head{display:flex;align-items:center;gap:8px;padding:5px 8px;border:1px solid #2e6f86;border-radius:8px;background:#1a2938}
+      .lkmtx-title{font-size:12px;font-weight:bold;color:#7fe3ef;white-space:nowrap}
+      .lkmtx-stats{font-size:10px;color:#7f93a4;white-space:nowrap}
+      .lkmtx-add{border:1px dashed #35526a;border-radius:6px;background:transparent;color:#9fc6d4;padding:2px 8px;cursor:pointer;font-size:11px;white-space:nowrap}
+      .lkmtx-spacer{flex:1}
+      .lkmtx-add:hover{border-color:#18bdd3;color:#dff4f7}
+      .lkmtx-grid{display:grid;grid-template-columns:repeat(var(--lkmtx-cols,4),1fr);gap:6px}
+      .lkmtx-tile{position:relative;height:${MATRIX_TILE_H}px;border:1px solid #2e6f86;border-radius:7px;background:#16222d;cursor:pointer;box-shadow:0 0 0 1px rgba(24,189,211,.1)}
+      .lkmtx-tile:hover{border-color:#18bdd3;z-index:40}
+      .lkmtx-thumb{height:50px;background:linear-gradient(135deg,#1d2f3f,#142230);display:flex;align-items:center;justify-content:center;color:#3f586b;font-size:16px;position:relative}
+      .lkmtx-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+      .lkmtx-mimg{position:absolute;left:0;top:0;width:100%;height:100%;border-radius:6px 6px 0 0;overflow:hidden;background:#1d2f3f}
+      .lkmtx-mimg img{width:100%;height:100%;object-fit:cover;display:block}
+      .lkmtx-mimg:not(.lkmtx-mtop){opacity:.8}
+      .lkmtx-line1{display:flex;align-items:center;gap:5px;padding:2px 6px 0}
+      .lkmtx-no{position:absolute;top:1px;left:2px;z-index:6;font-size:12px;font-weight:bold;color:#7fe3ef;background:rgba(10,20,28,.78);border-radius:4px;padding:1px 6px;line-height:14px;white-space:nowrap}
+      .lkmtx-no.lkmtx-no-ghost{color:#8298a9}
+      .lkmtx-tile.lkmtx-droptarget{border-color:#18bdd3;box-shadow:0 0 0 2px rgba(24,189,211,.35) inset}
+      .lkmtx-durwrap{display:inline-flex;align-items:center;gap:1px;flex:0 0 auto;margin-left:auto}
+      .lkmtx-durb{border:1px solid #3a5363;border-radius:4px;background:#12202c;color:#cfe0ea;font-size:8px;cursor:pointer;padding:0 2px;line-height:12px}
+      .lkmtx-durb:hover{border-color:#18bdd3;color:#fff}
+      .lkmtx-durb:disabled{opacity:.35;cursor:default}
+      .lkmtx-dur{font-size:10px;color:#9fc6d4;border:1px solid #35526a;border-radius:4px;padding:0 4px;white-space:nowrap}
+      .lkmtx-tprompt{padding:1px 6px 0;font-size:10px;color:#c6d4de;line-height:1.35;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;word-break:break-word;min-height:27px}
+      .lkmtx-pwrap{position:relative}
+      .lkmtx-bubble{display:none;position:absolute;top:calc(100% + 6px);left:0;width:280px;max-height:200px;overflow:auto;box-sizing:border-box;background:#0f1a24;border:1px solid #18bdd3;border-radius:6px;color:#e1e9ef;font-size:11px;line-height:1.5;padding:7px 9px;z-index:60;box-shadow:0 4px 14px rgba(0,0,0,.55);white-space:pre-wrap;word-break:break-word;cursor:text}
+      .lkmtx-tile:hover .lkmtx-bubble{display:block}
+      .lkmtx-bubble-x{left:auto;right:0}
+      .lkmtx-bubble-up{top:auto;bottom:calc(100% + 6px)}
+      .lkmtx-strip{display:flex;align-items:center;gap:5px;padding:1px 6px 0;min-height:16px}
+      .lkmtx-pg{position:absolute;top:50%;transform:translateY(-50%);border:1px solid #3a5363;border-radius:4px;background:rgba(18,32,44,.85);color:#cfe0ea;font-size:9px;cursor:pointer;padding:0 3px;z-index:5;display:none;line-height:14px}
+      .lkmtx-thumb:hover .lkmtx-pg{display:block}
+      .lkmtx-pg-l{left:1px}
+      .lkmtx-pg-r{right:1px}
+      .lkmtx-stacktag{position:absolute;right:1px;bottom:1px;font-size:8px;color:#dff4f7;background:rgba(14,17,20,.7);border-radius:3px;padding:0 3px;z-index:4}
+      .lkmtx-stripmeta{font-size:10px;color:#7f93a4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .lkmtx-tile.lkmtx-muted{border-color:#5a5f66;box-shadow:none}
+      .lkmtx-tile.lkmtx-muted .lkmtx-thumb img{filter:grayscale(1)}
+      .lkmtx-tile.lkmtx-muted .lkmtx-thumb{opacity:.55}
+      .lkmtx-tile.lkmtx-muted .lkmtx-no{color:#9aa4ad}
+      .lkmtx-tile.lkmtx-muted .lkmtx-tprompt,.lkmtx-tile.lkmtx-muted .lkmtx-stripmeta{opacity:.55}
+      .lkmtx-tile.lkmtx-edited{border-color:#d98e2b;box-shadow:0 0 0 1px rgba(217,142,43,.45)}
+      .lkmtx-tile.lkmtx-edited .lkmtx-no{color:#ffd75e}
+      .lkmtx-muted-badge{position:absolute;top:37px;left:2px;font-size:9px;color:#0e1114;background:#c9a227;border-radius:4px;padding:0 4px;font-weight:bold;pointer-events:none}
+      .lkmtx-corner{position:absolute;top:3px;right:3px;display:none;gap:3px}
+      .lkmtx-tile:hover .lkmtx-corner{display:flex}
+      .lkmtx-corner button{border:1px solid #3a5363;border-radius:4px;background:#12202c;color:#cfe0ea;font-size:10px;cursor:pointer;padding:1px 5px}
+      .lkmtx-corner button:hover{border-color:#18bdd3;color:#fff}
+      .lkmtx-corner .lkmtx-del:hover{border-color:#ff8f8f;color:#ff8f8f}
+      .lkmtx-empty-note{font-size:10px;color:#e1e9ef;line-height:1.3;padding:0 2px}
+      .lkmtx-edt{position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center}
+      .lkmtx-edt-panel{background:#1a2938;color:#e1e9ef;border:1px solid #2e6f86;border-radius:10px;padding:12px 14px;width:680px;max-width:92vw;max-height:84vh;overflow:auto;box-shadow:0 0 0 1px rgba(24,189,211,.15);font:12px/1.4 Arial,sans-serif}
+      .lkmtx-edt-head{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+      .lkmtx-edt-title{font-size:14px;font-weight:bold;color:#7fe3ef;white-space:nowrap}
+      .lkmtx-edt .lkmtx-muted-badge{position:static}
+      .lkmtx-nav{border:1px solid #3a5363;border-radius:5px;background:#1d2b36;color:#cfe0ea;cursor:pointer;font-size:12px;padding:2px 9px}
+      .lkmtx-nav:hover{border-color:#18bdd3;color:#fff}
+      .lkmtx-nav:disabled{opacity:.35;cursor:default}
+      .lkmtx-pos{font-size:10px;color:#7f93a4;white-space:nowrap}
+      .lkmtx-ctx{border:1px dashed #35526a;border-radius:6px;background:#142230;color:#7f93a4;font-size:10px;padding:5px 8px;margin:4px 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .lkmtx-ctx b{color:#9fc6d4;font-weight:normal}
+      .lkmtx-edt-body{display:flex;flex-direction:column;gap:6px}
+      .lkmtx-row{display:flex;align-items:center;gap:5px}
+      .lkmtx-label{font-size:10px;color:#7f93a4;white-space:nowrap}
+      .lkmtx-number{display:flex;align-items:center;border:1px solid #354b5d;border-radius:4px;overflow:hidden;background:#12202c;height:24px}
+      .lkmtx-number button{border:0;background:#1d2b36;color:#cfe0ea;width:20px;height:100%;cursor:pointer;font-size:10px;padding:0}
+      .lkmtx-number button:hover{background:#294955;color:#fff}
+      .lkmtx-number input{width:44px;height:100%;border:0;background:#12202c;color:#dbe8f1;font:11px Arial,sans-serif;text-align:center;padding:0 2px;outline:none}
+      .lkmtx-select{background:#12202c;color:#dbe8f1;border:1px solid #354b5d;border-radius:4px;font:11px Arial,sans-serif;padding:2px 4px;height:24px;-webkit-appearance:none;appearance:none;background-image:linear-gradient(45deg,transparent 50%,#7f93a4 50%),linear-gradient(135deg,#7f93a4 50%,transparent 50%);background-position:calc(100% - 12px) 10px,calc(100% - 7px) 10px;background-size:5px 5px;background-repeat:no-repeat;padding-right:18px}
+      .lkmtx-prompt{width:100%;min-height:110px;resize:vertical;overflow:auto;overflow-x:hidden;box-sizing:border-box;border:1px solid #2c4356;border-radius:6px;background:#1d2731;color:#e1e9ef;padding:7px;font:12px/1.4 Arial,sans-serif;outline:none;scrollbar-width:thin;scrollbar-color:#1f3540 transparent;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
+      .lkmtx-prompt::placeholder{color:#52616d}
+      .lkmtx-prompt:focus{border-color:#18bdd3}
+      .lkmtx-prompt[readonly]{color:#8a9aa8;background:#16222d}
+      .lkmtx-chip{border:1px dashed #35526a;border-radius:5px;background:#16242f;color:#9fc6d4;padding:2px 8px;cursor:pointer;font-size:10px}
+      .lkmtx-chip:hover{border-color:#18bdd3;color:#dff4f7}
+      .lkmtx-chips{display:flex;gap:5px;flex-wrap:wrap}
+      .lkmtx-foot{display:flex;align-items:center;gap:8px;margin-top:10px}
+      .lkmtx-restore{border:1px solid #c9a227;border-radius:6px;background:#2c2a16;color:#ffd75e;font-size:12px;font-weight:bold;padding:5px 14px;cursor:pointer}
+      .lkmtx-restore:hover{background:#3d3a1e}
+      .lkmtx-done{border:1px solid #18bdd3;border-radius:6px;background:#12282f;color:#7fe3ef;font-size:12px;padding:5px 14px;cursor:pointer;margin-left:auto}
+      .lkmtx-done:hover{background:#17323c}
+      .lkmtx-hint{font-size:10px;color:#52616d;line-height:1.3}
+      .lkmtx-banner{border:1px solid #c9a227;border-radius:6px;background:#2c2a16;color:#ffd75e;font-size:11px;padding:6px 9px}
+    `;
+    document.head.appendChild(style);
+    lkmtxStyleInstalled = true;
+}
+
+// 「跟随就近」上游声明解析：沿 group_in 连线递归读上游面板状态。返回
+// {images:[文件名]} / {images:[]}（声明成立但文件名不可见——散点链接张量，
+// 兼作屏障止住更早声明）/ null（上游无任何声明）。组/矩阵行按「就近」取
+// 行级声明（与组主镜优先语义的分歧仅在组内首行空参考且次行声明的罕见
+// 场景，预览用途可接受；权威解析始终在后端）。
+// 媒体预览浮层（单例）：视频/音频/图片按 kind 渲染对应播放器。上传后
+// 点 chip 即可确认内容是否正确；Esc/点外/关闭按钮三者皆可退出，退出即停播。
+let lkmtxPreviewEl = null;
+let lkmtxPreviewEsc = null;
+function lkmtxClosePreview() {
+    if (lkmtxPreviewEsc) {
+        document.removeEventListener("keydown", lkmtxPreviewEsc, true);
+        lkmtxPreviewEsc = null;
+    }
+    if (lkmtxPreviewEl) { lkmtxPreviewEl.remove(); lkmtxPreviewEl = null; }
+}
+function lkmtxOpenPreview(name, kind) {
+    lkmtxClosePreview();
+    lkmtxPreviewEl = document.createElement("div");
+    lkmtxPreviewEl.className = "lkmtx-pv";
+    lkmtxOverlayWheelLayer(lkmtxPreviewEl); // 预览浮层同享滚轮分层（R1-JS F-5：否则浮层上滚轮全死）
+    const box = document.createElement("div");
+    box.className = "lkmtx-pvbox";
+    const head = document.createElement("div");
+    head.className = "lkmtx-pvhead";
+    head.textContent = `${kind === "video" ? "🎬 视频" : kind === "audio" ? "🔊 音频" : "🖼 图片"} · ${name.split("/").pop()}`;
+    head.title = name;
+    const closeB = document.createElement("button");
+    closeB.className = "lkdoc-btn";
+    closeB.textContent = "✕";
+    closeB.addEventListener("click", lkmtxClosePreview);
+    head.appendChild(closeB);
+    box.appendChild(head);
+    const url = fileUrl(name);
+    let media = null;
+    if (kind === "video") {
+        media = document.createElement("video");
+        media.controls = true; media.autoplay = true; media.src = url;
+    } else if (kind === "audio") {
+        media = document.createElement("audio");
+        media.controls = true; media.autoplay = true; media.src = url;
+    } else {
+        media = document.createElement("img");
+        media.src = url;
+        media.alt = name;
+    }
+    media.addEventListener("error", () => { media.replaceWith(Object.assign(document.createElement("div"), { className: "lkdoc-note", textContent: "预览加载失败：" + name })); });
+    box.appendChild(media);
+    lkmtxPreviewEl.appendChild(box);
+    lkmtxPreviewEl.addEventListener("pointerdown", ev => {
+        if (ev.target === lkmtxPreviewEl) lkmtxClosePreview();
+    });
+    lkmtxPreviewEsc = ev => {
+        if (ev.key === "Escape") { ev.stopPropagation(); lkmtxClosePreview(); }
+    };
+    document.addEventListener("keydown", lkmtxPreviewEsc, true);
+    document.body.appendChild(lkmtxPreviewEl);
+}
+
+function lkmtxUpstreamDeclared(node, depth, visited) {
+    depth = depth || 0;
+    visited = visited || new Set();
+    if (depth > 32 || visited.has(node.id)) return null;
+    visited.add(node.id);
+    const linkId = (node.inputs || []).find(i => i.name === "group_in")?.link;
+    if (linkId == null) return null;
+    const links = app.graph.links;
+    const link = typeof links.get === "function" ? links.get(linkId) : links[linkId];
+    const up = link ? app.graph.getNodeById(link.origin_id) : null;
+    if (!up) return null;
+    const upstreamOfUp = lkmtxUpstreamDeclared(up, depth + 1, visited);
+    let ownDecl = null;
+    if (up.type === "LKH3ShotGroup") {
+        const rows = up.properties?.["gh_h3_group_state"]?.shots || [];
+        for (let j = rows.length - 1; j >= 0; j--) {
+            if ((rows[j].images || []).length) { ownDecl = { images: rows[j].images.slice() }; break; }
+        }
+    } else if (up.type === "LKH3ShotMatrix") {
+        const rows = up.properties?.["gh_h3_matrix_state"]?.shots || [];
+        for (let j = rows.length - 1; j >= 0; j--) {
+            if ((rows[j].images || []).length) { ownDecl = { images: rows[j].images.slice() }; break; }
+        }
+    } else if (up.type === "LKH3Shot") {
+        // 散点参考是链接张量：声明成立但文件名前端不可见
+        const wired = (up.inputs || []).some(i => (i.name || "").startsWith("ref_") && i.link != null);
+        if (wired) ownDecl = { images: [] };
+    }
+    return ownDecl || upstreamOfUp;
+}
+
+function createMatrixPanel(node) {
+    ensureMatrixPanelStyle();
+    // widget-store 同步会按 schema 重建 node.widgets——顶格缓存 widget 引用会
+    // 孤儿化（后续编辑全写进死对象），一律按名现取；序列化钩子由 watchdog
+    // 周期重挂（幂等标记 _lkmtxFlushHook）。
+    const findJsonWidget = () => (node.widgets || []).find(w => w.name === "matrix_json");
+    const installFlushHook = () => {
+        const w = findJsonWidget();
+        if (!w || w._lkmtxFlushHook) return;
+        w._lkmtxFlushHook = true;
+        // 队列时刻强制 flush：250ms 防抖窗口内的编辑必须落进本次 payload。
+        // （保存路径不调用 serializeValue——freshness 由 onSerialize 写的
+        // properties 镜像 + 恢复期 properties 优先兜底，链路已闭环。）
+        w.serializeValue = () => { if (!restoring) syncMatrixJson(); return w.value; };
+    };
+    const defaultShot = () => ({
+        duration: 5, prompt: "", audio_mode: "", loras: [],
+        images: [], videos: [], audios: [], first_frame: "", last_frame: "",
+        muted: false, inherit_refs: true,
+    });
+    let shots = [defaultShot()];
+    let upstreamDeclared = null;   // 上游链最近声明（render 时递归解析）
+    // 容器自适应列数：列数由节点实际宽度推导（初始 460 = 4 列；拖宽到
+    // 660 = 6 列；拖窄回落 3/2）。行数、高度、浮窗翻转全部跟随 curCols。
+    let curCols = MATRIX_TILE_COLS;
+    // chrome 实测（残差法）：节点尺寸 − DOM 实际占位 = 标题/插槽/边距开销。
+    // 不拍常数——前端版本差异自动校准；首帧前的常量只是兜底初值。
+    let chromeW = 20;
+    let chromeH = 46;
+    const computeCols = (nodeWidth) => {
+        const avail = Math.max(200, nodeWidth - chromeW - 4); // root padding 4
+        return Math.max(2, Math.min(8, Math.floor((avail + 6) / (MATRIX_TILE_W + 6))));
+    };
+    const applyCols = (cols) => {
+        curCols = cols;
+        rootEl?.style.setProperty("--lkmtx-cols", String(cols));
+    };
+    // 本轮基线：每行 JSON 串数组。renderTile 逐位对比 → 不一致 = 本轮被改过
+    // （含拖拽换序/新增行）；工作流成功跑完一轮（execution_success）即重置。
+    let roundBaseline = null;
+    const setRoundBaseline = () => { roundBaseline = shots.map(s => JSON.stringify(s)); };
+    let restoring = false;
+    let restoreEpoch = 0;
+    let epochAtRestoreStart = 0;
+    let syncTimer = null;
+    let loras = [];
+    let rootEl = null;
+    let panelWidget = null;
+    let editorEl = null; // 弹窗 overlay（打开中才有）；restore 时强制关闭
+
+    const snapshot = () => JSON.parse(JSON.stringify({ shots }));
+
+    // clamp/normalizeRow 提升到面板闭包层（原在 parseMatrixState 内）：文档导入
+    // 面板的受控写入口 setShots 复用同一收敛路径——面板外写入与面板内编辑
+    // 走同一条 normalizeRow + 双镜像，语义零分叉。
+    const clamp = (value, low, high, fallback) => {
+        const numeric = Math.round(Number(value));
+        return Number.isFinite(numeric) ? Math.max(low, Math.min(high, numeric)) : fallback;
+    };
+    // normalizeRow：逐字段类型收敛 + 钳制（分镜组同款），手改 matrix_json
+    // 也不会让面板出现坏值。矩阵行无 enabled/expand/继承——muted 是唯一
+    // 行级开关。
+    const normalizeRow = (raw) => {
+        const row = raw && typeof raw === "object" ? raw : {};
+        const audio = typeof row.audio_mode === "string" ? row.audio_mode.trim().toLowerCase() : "";
+        const durRaw = Math.round(Number(row.duration));
+        if (Number.isFinite(durRaw) && (durRaw < 1 || durRaw > 15)) {
+            // 旧画布 16-30s 镜载入即钳 15（R1 深审：静默变更用户已存数据——
+            // 至少留痕；钳后值回写，此后不再告警）
+            console.warn(`[MiniMax H3 Integration] 时长 ${durRaw}s 超出新范围 1-15s，已钳制（该镜规格变化 → 重采一代）`);
+        }
+        return {
+            duration: clamp(row.duration, 1, 15, 5),
+            prompt: String(row.prompt || ""),
+            audio_mode: ["lock_source", "reference_only", "native"].includes(audio) ? audio : "",
+            loras: (Array.isArray(row.loras) ? row.loras : [])
+                .map(item => typeof item === "string"
+                    ? { name: item, strength_model: 1 }
+                    : { name: String(item?.name || ""),
+                        strength_model: Math.max(-10, Math.min(10, (() => {
+                            const s = Number(item?.strength_model);
+                            return Number.isFinite(s) ? s : 1;
+                        })())) })
+                .filter(item => item.name).slice(0, MATRIX_MAX_LORAS),
+            images: (Array.isArray(row.images) ? row.images : [])
+                .map(item => String(item || "").trim()).filter(Boolean),
+            videos: (Array.isArray(row.videos) ? row.videos : [])
+                .map(item => String(item || "").trim()).filter(Boolean),
+            audios: (Array.isArray(row.audios) ? row.audios : [])
+                .map(item => String(item || "").trim()).filter(Boolean),
+            first_frame: String(row.first_frame || "").trim(),
+            last_frame: String(row.last_frame || "").trim(),
+            muted: !!row.muted,
+            // 字段缺失保持缺失（undefined）＝继承关闭——旧画布升级零重采；
+            // 显式值才生效（新行由 defaultShot 写入 true）。JSON.stringify
+            // 会自然丢弃 undefined，双镜像不会凭空造出字段。
+            // 严格布尔（R1 深审）：后端是 `is True` 判定——数字 1/字符串
+            // "true" 宽松归一会让 tile 预览显示「跟随就近」而后端按独立跑。
+            inherit_refs: row.inherit_refs === true
+                ? true : (row.inherit_refs === undefined ? undefined : false),
+        };
+    };
+    const parseMatrixState = (strict) => {
+        let raw = node.properties?.[MATRIX_STATE_KEY];
+        const jsonWidget = findJsonWidget();
+        if ((!raw || !strict) && jsonWidget?.value) {
+            try { raw = JSON.parse(jsonWidget.value); } catch { raw = null; }
+        }
+        let parsed = null;
+        try { parsed = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { parsed = null; }
+        const rows = parsed?.shots;
+        if (!Array.isArray(rows)) {
+            if (!strict) shots = [defaultShot()];
+            return false;
+        }
+        shots = rows.map(normalizeRow);
+        if (!shots.length) shots = [defaultShot()];
+        return true;
+    };
+
+    const syncMatrixJson = () => {
+        if (restoring) return;
+        const payload = JSON.stringify(snapshot());
+        const w = findJsonWidget();
+        if (w) w.value = payload;
+        node.properties = node.properties || {};
+        node.properties[MATRIX_STATE_KEY] = JSON.parse(payload);
+    };
+    // 文档导入面板的受控读写口：getShots = 活数组深拷贝（比 widget 值新鲜——
+    // 250ms 防抖窗口内的编辑也在内）；setShots = normalizeRow 收敛 + 双镜像 +
+    // 重渲染，等价面板自己的写路径。矩阵台语义零改动，只是把既有收敛路径
+    // 导出给外部导入器（onRemoved 注销）。
+    lkmtxPanelApi.set(node, {
+        getShots: () => snapshot().shots,
+        setShots: (rows) => {
+            if (restoring) return false;
+            shots = (Array.isArray(rows) ? rows : []).map(normalizeRow);
+            if (!shots.length) shots = [defaultShot()];
+            syncMatrixJson();
+            render();
+            fit(); // 行数变化 → 节点高度必须重算（漏 fit = 面板溢出节点）
+            return true;
+        },
+        isRestoring: () => restoring,
+    });
+    const scheduleSync = () => {
+        if (restoring) return;
+        if (syncTimer) clearTimeout(syncTimer);
+        // 防抖窗口内顺带 render：tile 提示词预览等跟随更新（编辑路径不再
+        // 逐键全网格重建——大图卡顿面），即时反馈类调用仍可自己先 render。
+        syncTimer = setTimeout(() => { syncMatrixJson(); render(); }, 250);
+    };
+
+    const el = (tag, cls, text) => {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;
+        return e;
+    };
+
+    // 参与口径 = 后端 execute 逐字对应：有内容即参与（静音镜以 stub 占位），
+    // 空行透明——静音与否不改变参与判定。
+    const rowHasContent = (shot) => Boolean(
+        String(shot.prompt || "").trim() || (shot.images || []).length ||
+        (shot.videos || []).length || (shot.audios || []).length ||
+        shot.first_frame || shot.last_frame,
+    );
+
+    // 「跟随就近」的 tile 级预解析：从本行向前找最近声明参考的行。与后端
+    // declared 指针逐字对应——静音行声明保留、独立行有上传同样声明、
+    // 视频/音频-only 的声明也截断指针（其后行的继承图片为空）。上游链
+    // （分镜组/散点）的声明前端不可见：面板内找不到声明者时回落占位，
+    // 该情形后端会继承上游参考（tile 显示滞后于真实条件化，属已知边界）。
+    const nearestDeclaredImages = (index) => {
+        for (let j = index - 1; j >= 0; j--) {
+            const s = shots[j];
+            if ((s.images || []).length || (s.videos || []).length || (s.audios || []).length) {
+                return { images: s.images || [], from: j + 1 };
+            }
+        }
+        // 面板内无声明者：回落上游链解析（render 时沿 group_in 递归所得；
+        // 上游散点的链接张量声明文件名不可见 → 空 images → 占位）。
+        if (upstreamDeclared && upstreamDeclared.images.length) {
+            return { images: upstreamDeclared.images, from: "上游" };
+        }
+        return null;
+    };
+
+    // 节点高度 = chrome 实测 + 固定行(说明 20/头 30/间隙 12) + rows×卡高
+    // （卡高/列宽均为固定像素,节点尺寸吸附到「列×行」整数网格）。
+    let fitScheduled = false;
+    const fit = () => {
+        if (!node.graph || fitScheduled) return;
+        fitScheduled = true;
+        requestAnimationFrame(() => {
+            fitScheduled = false;
+            if (!node.graph) return;
+            try {
+                // chrome 实测（残差法，先于改列数——当前 DOM 占位是已知的）
+                if (rootEl.offsetWidth > 40) {
+                    chromeW = Math.max(12, (node.size?.[0] ?? 0) - rootEl.offsetWidth);
+                }
+                if (rootEl.offsetHeight > 80) {
+                    chromeH = Math.max(40, (node.size?.[1] ?? 0) - rootEl.offsetHeight);
+                }
+                // 列数由拖拽宽度推导 → 节点宽高吸附到「列×卡」整数网格
+                // （修正用户拖放：落点永远落在合法网格尺寸上，无亚像素错位）。
+                applyCols(computeCols(node.size?.[0] ?? MATRIX_PANEL_WIDTH));
+                const rows = Math.max(1, Math.ceil(shots.length / curCols));
+                const rootW = 4 + curCols * (MATRIX_TILE_W + 6) - 6;
+                const rootH = 8 + 20 + 30 + 12 + rows * (MATRIX_TILE_H + 6) - 6;
+                node.setSize?.([Math.max(MATRIX_PANEL_WIDTH, rootW + chromeW),
+                    Math.max(150, rootH + chromeH)]);
+                app.graph.setDirtyCanvas?.(true, true);
+            } catch { /* 未入图阶段静默 */ }
+        });
+    };
+    const measure = () => { if (rootEl) fit(); };
+
+    // 粘贴仲裁与分镜组面板共用一套 token（一次粘贴只由最近活跃面板响应）。
+    let activeShotIndex = 0;
+    const myToken = Symbol();
+    const handlePasteImage = async (ev) => {
+        if (restoring) return;
+        const target = ev.target;
+        const inTextEntry = target instanceof HTMLTextAreaElement
+            || target instanceof HTMLInputElement
+            || (target && target.isContentEditable);
+        if (inTextEntry) return;
+        const items = ev.clipboardData?.items;
+        if (!items) return;
+        const imageItem = [...items].find(it => it.kind === "file" && it.type.startsWith("image/"));
+        if (!imageItem) return;
+        if (lkgrpActiveToken !== myToken) return;
+        if (Date.now() - lkgrpActiveTs > 10000) return;
+        const shot = shots[activeShotIndex];
+        if (!shot || shot.muted) return; // 静音行冻结：不拦截不上传（先恢复再贴）
+        ev.preventDefault(); ev.stopPropagation();
+        const file = imageItem.getAsFile();
+        if (!file) return;
+        try {
+            const name = await uploadFile(file, "LK_paste");
+            shot.images.push(name);
+            scheduleSync(); render();
+            if (editorEl) renderEditor();
+        } catch (error) {
+            console.warn("[MiniMax H3 Integration] 粘贴上传失败:", error);
+        }
+    };
+    document.addEventListener("paste", handlePasteImage, true);
+
+    let escHandler = null; // 弹窗 Esc 捕获监听（closeEditor 统一摘除，防泄漏）
+    const closeEditor = () => {
+        if (escHandler) {
+            document.removeEventListener("keydown", escHandler, true);
+            escHandler = null;
+        }
+        if (lkmtxActiveEditorClose === closeEditor) lkmtxActiveEditorClose = null;
+        if (!editorEl) return;
+        editorEl.remove();
+        editorEl = null;
+    };
+
+    // ── 弹窗编辑器 ─────────────────────────────────────────────────────────
+    let editorIndex = -1;
+    const buildMediaPreview = (shot, index) => {
+        // 统一媒体预览位（原首帧槽，🎬 影片图标只是无功能占位）：首帧 > 独立
+        // 参考图（层叠 + ‹› 翻页 + N/M 角标）> 跟随就近行显示继承参考 >
+        // 🎞 占位。参考缩略自底部条上移至此，多张一眼可见。
+        const items = [];
+        if (shot.first_frame) items.push({ name: shot.first_frame, tag: "首帧", kind: "image" });
+        if ((shot.images || []).length) {
+            (shot.images || []).forEach(name => items.push({ name, tag: "参考", kind: "image" }));
+        }
+        if ((shot.videos || []).length) {
+            (shot.videos || []).forEach(name => items.push({ name, tag: "参考·视频", kind: "video" }));
+        }
+        // 跟随就近行（无自有图片且无自有视频——自有视频已上墙）：预解析面板
+        // 内声明指针，把继承到的参考图直接上墙（静音声明行也在源里——与后端
+        // 声明保留一致）。首帧不阻塞图片继承（首尾帧不参与继承，后端同口径）。
+        // 上游链声明前端不可见，找不到时保持 🎞 占位。
+        if (!(shot.images || []).length && !(shot.videos || []).length
+            && !shot.muted && shot.inherit_refs === true) {
+            const inh = nearestDeclaredImages(index);
+            if (inh && inh.images.length) {
+                inh.images.forEach(name => items.push({ name, tag: `继承自分镜 ${inh.from}`, kind: "image" }));
+            }
+        }
+        const box = el("div", "lkmtx-thumb lkmtx-mview");
+        if (!items.length) {
+            box.textContent = "🎞";
+            return box;
+        }
+        let offset = 0;
+        const paint = () => {
+            box.replaceChildren();
+            const layers = Math.min(3, items.length - offset);
+            for (let li = layers - 1; li >= 0; li--) {
+                const layer = el("div", "lkmtx-mimg" + (li === 0 ? " lkmtx-mtop" : ""));
+                layer.style.transform = `translateX(${li * 5}px)`;
+                layer.title = `${items[offset + li].tag} ${items[offset + li].name.split("/").pop()}`
+                    + (items.length > 1 ? `（${offset + li + 1}/${items.length}）` : "");
+                if (items[offset + li].kind === "video") {
+                    const vid = document.createElement("video");
+                    vid.src = lkmtxThumbUrl(items[offset + li].name);
+                    vid.preload = "metadata"; vid.muted = true;
+                    vid.addEventListener("error", () => { layer.textContent = "🎬✕"; });
+                    layer.appendChild(vid);
+                } else {
+                    const img = document.createElement("img");
+                    img.src = lkmtxThumbUrl(items[offset + li].name);
+                    img.addEventListener("error", () => { layer.textContent = "🖼✕"; });
+                    layer.appendChild(img);
+                }
+                box.appendChild(layer);
+            }
+            if (items.length > 1) {
+                const left = el("button", "lkmtx-pg lkmtx-pg-l", "‹");
+                left.title = "上一张";
+                left.addEventListener("click", ev => {
+                    ev.stopPropagation();
+                    offset = Math.max(0, offset - 1);
+                    paint();
+                });
+                const right = el("button", "lkmtx-pg lkmtx-pg-r", "›");
+                right.title = "下一张";
+                right.addEventListener("click", ev => {
+                    ev.stopPropagation();
+                    offset = Math.min(items.length - 1, offset + 1);
+                    paint();
+                });
+                box.append(left, right);
+                box.appendChild(el("span", "lkmtx-stacktag", `${offset + 1}/${items.length}`));
+            }
+        };
+        paint();
+        return box;
+    };
+
+    const renderEditor = () => {
+        if (!editorEl) return;
+        const idx = editorIndex;
+        const shot = shots[idx];
+        if (!shot) { closeEditor(); return; }
+        const muted = shot.muted;
+        // 粘贴目标跟随当前查看的镜（翻镜/重渲染即刷新——面板 capture 级
+        // pointerdown 会把目标钉在旧镜，这里以 editorIndex 为准重置）。
+        activeShotIndex = idx;
+        lkgrpActiveToken = myToken;
+        lkgrpActiveTs = Date.now();
+        editorEl.replaceChildren();
+        const panel = el("div", "lkmtx-edt-panel");
+        panel.addEventListener("pointerdown", () => {
+            activeShotIndex = idx;
+            lkgrpActiveToken = myToken;
+            lkgrpActiveTs = Date.now();
+        }, true);
+
+        const head = el("div", "lkmtx-edt-head");
+        // 「本台分镜」= 台内序（idx+1）；tile 徽章在接编排时显示全片全局号，
+        // 两套口径并存——弹窗标题注明台内，避免与队列日志的全局号混淆。
+        head.appendChild(el("span", "lkmtx-edt-title", `本台分镜 ${idx + 1}`));
+        if (muted) head.appendChild(el("span", "lkmtx-muted-badge", "已静音"));
+        head.appendChild(el("span", "lkmtx-pos", `${idx + 1} / ${shots.length}`));
+        const prevB = el("button", "lkmtx-nav", "‹ 上一镜");
+        prevB.disabled = idx <= 0;
+        prevB.addEventListener("click", () => { editorIndex = Math.max(0, idx - 1); renderEditor(); });
+        const nextB = el("button", "lkmtx-nav", "下一镜 ›");
+        nextB.disabled = idx >= shots.length - 1;
+        nextB.addEventListener("click", () => { editorIndex = Math.min(shots.length - 1, idx + 1); renderEditor(); });
+        const closeB = el("button", "lkmtx-nav", "✕");
+        closeB.title = "关闭（Esc）";
+        closeB.addEventListener("click", closeEditor);
+        head.append(prevB, nextB, closeB);
+        panel.appendChild(head);
+
+        // 静音邻镜显示 stub 实际时长 1s（=后端 MIN_DURATION，与头部 stats、
+        // 队列行为同口径；旧值 2s 是时长下限收紧前的残留）。
+        const tail = (s, n) => {
+            const text = String(s.prompt || "").trim() || "（无提示词）";
+            const clip = text.length > 66 ? "…" + text.slice(-64) : text;
+            return `上一镜 ${n}（${s.muted ? 1 : s.duration}s${s.muted ? "·静音" : ""}）：${clip}`;
+        };
+        const headOf = (s, n) => {
+            const text = String(s.prompt || "").trim() || "（无提示词）";
+            const clip = text.length > 66 ? text.slice(0, 64) + "…" : text;
+            return `下一镜 ${n}（${s.muted ? 1 : s.duration}s${s.muted ? "·静音" : ""}）：${clip}`;
+        };
+        if (idx > 0) panel.appendChild(el("div", "lkmtx-ctx", tail(shots[idx - 1], idx)));
+        if (idx < shots.length - 1) panel.appendChild(el("div", "lkmtx-ctx", headOf(shots[idx + 1], idx + 2)));
+
+        const body = el("div", "lkmtx-edt-body");
+        if (muted) panel.appendChild(el("div", "lkmtx-banner", MATRIX_MUTE_HINT));
+
+        const knobs = el("div", "lkmtx-row");
+        const durWrap = el("div", "lkmtx-number");
+        durWrap.title = "时长（秒，1-15）";
+        const durInput = el("input");
+        durInput.type = "number"; durInput.min = "1"; durInput.max = "15";
+        durInput.value = shot.duration;
+        durInput.readOnly = muted;
+        const setDuration = value => {
+            shot.duration = Math.max(1, Math.min(15, Math.round(Number(value)) || 5));
+            durInput.value = shot.duration;
+            scheduleSync(); render();
+        };
+        const leftB = el("button", undefined, "\u25C0");
+        leftB.disabled = muted;
+        leftB.addEventListener("click", () => setDuration(Number(durInput.value || 2) - 1));
+        const rightB = el("button", undefined, "\u25B6");
+        rightB.disabled = muted;
+        rightB.addEventListener("click", () => setDuration(Number(durInput.value || 2) + 1));
+        durInput.addEventListener("change", () => setDuration(durInput.value));
+        durWrap.append(leftB, durInput, rightB);
+        knobs.appendChild(durWrap);
+        const audioSel = el("select", "lkmtx-select");
+        for (const [key, text] of GROUP_AUDIO_MODES) {
+            const opt = el("option", undefined, text); opt.value = key;
+            audioSel.appendChild(opt);
+        }
+        audioSel.value = shot.audio_mode || "";
+        audioSel.title = "音频参考模式（跟随编排 = 沿用编排节点的全局设置）";
+        audioSel.disabled = muted;
+        audioSel.addEventListener("change", () => { shot.audio_mode = audioSel.value; scheduleSync(); });
+        knobs.appendChild(el("span", "lkmtx-label", "音频参考模式"));
+        knobs.appendChild(audioSel);
+        const refSel = el("select", "lkmtx-select");
+        for (const [value, text] of [["inherit", "跟随就近"], ["own", "独立"]]) {
+            const opt = el("option", undefined, text); opt.value = value;
+            refSel.appendChild(opt);
+        }
+        refSel.value = shot.inherit_refs === true ? "inherit" : "own";
+        refSel.title = "参考继承：跟随就近 = 本镜未上传参考时自动沿用链上最近声明参考的镜（含上游分镜组/散点）；独立 = 只用本镜自己上传的参考。旧画布的行缺省为独立（升级不改动既有出片），切到「跟随就近」即显式开启。";
+        refSel.disabled = muted;
+        refSel.addEventListener("change", () => {
+            shot.inherit_refs = refSel.value === "inherit";
+            scheduleSync(); render();
+        });
+        knobs.appendChild(el("span", "lkmtx-label", "参考继承"));
+        knobs.appendChild(refSel);
+        body.appendChild(knobs);
+
+        const prompt = el("textarea", "lkmtx-prompt");
+        prompt.placeholder = "本镜提示词（叠加在全片提示词之后）…";
+        prompt.wrap = "soft"; // 显式软换行：段落式阅读（配合 CSS pre-wrap/anywhere）
+        prompt.value = shot.prompt;
+        prompt.readOnly = muted;
+        prompt.addEventListener("focus", () => {
+            activeShotIndex = idx;
+            lkgrpActiveToken = myToken;
+            lkgrpActiveTs = Date.now();
+        });
+        prompt.addEventListener("input", () => { shot.prompt = prompt.value; scheduleSync(); });
+        body.appendChild(prompt);
+
+        if (!muted) {
+            const loraBox = el("div", "lkmtx-chips");
+            shot.loras.forEach((lora, li) => {
+                const row = el("div", "lkmtx-row");
+                row.appendChild(el("span", "lkmtx-label", `LoRA${li + 1}`));
+                const sel = el("select", "lkmtx-select");
+                for (const name of (loras.length ? loras : [lora.name])) {
+                    const opt = el("option", undefined, name); opt.value = name;
+                    sel.appendChild(opt);
+                }
+                sel.value = lora.name;
+                sel.addEventListener("change", () => { lora.name = sel.value; scheduleSync(); });
+                row.appendChild(sel);
+                const strength = el("input");
+                strength.type = "number"; strength.min = "-10"; strength.max = "10"; strength.step = "0.05";
+                strength.value = lora.strength_model; strength.title = "强度";
+                strength.addEventListener("change", () => {
+                    lora.strength_model = Math.max(-10, Math.min(10, Number(strength.value) || 0));
+                    scheduleSync();
+                });
+                row.appendChild(strength);
+                const x = el("button", "lkmtx-chip", "×"); x.title = "移除";
+                x.addEventListener("click", () => { shot.loras.splice(li, 1); scheduleSync(); renderEditor(); render(); });
+                row.appendChild(x);
+                loraBox.appendChild(row);
+            });
+            if (shot.loras.length < MATRIX_MAX_LORAS) {
+                const addLora = el("button", "lkmtx-chip", "＋LoRA");
+                if (!loras.length) addLora.title = "LoRA 列表未加载（稍后自动可用）";
+                addLora.addEventListener("click", () => {
+                    if (!loras.length) return; // 空库新增 = 死行，拦下
+                    shot.loras.push({ name: loras[0], strength_model: 1.0 });
+                    scheduleSync(); renderEditor(); render();
+                });
+                loraBox.appendChild(addLora);
+            }
+            if (shot.loras.length || loras.length) body.appendChild(loraBox);
+
+            // 媒体区：chip=「名字(点击预览) + ×(移除)」+ 上传按钮行。预览让
+            // 用户上传后即可确认内容是否正确（视频播放器/音频播放器/大图）。
+            const mediaChips = el("div", "lkmtx-chips");
+            const mkMediaChip = (name, kind, prefix, onRemove) => {
+                const chip = el("span", "lkmtx-chip lkmtx-mchip");
+                const play = el("span", "lkmtx-chipname", prefix + " " + name.split("/").pop());
+                play.title = "点击预览" + (kind === "video" ? "（播放）" : kind === "audio" ? "（播放）" : "");
+                play.addEventListener("click", ev => {
+                    ev.stopPropagation();
+                    lkmtxOpenPreview(name, kind);
+                });
+                const x = el("button", "lkmtx-x2", "×");
+                x.title = "移除";
+                x.addEventListener("click", ev => {
+                    ev.stopPropagation();
+                    onRemove();
+                    scheduleSync(); renderEditor(); render();
+                });
+                chip.append(play, x);
+                return chip;
+            };
+            shot.images.forEach((name, idx2) => mediaChips.appendChild(mkMediaChip(name, "image", "🖼", () => { shot.images.splice(idx2, 1); })));
+            shot.videos.forEach((name, idx2) => mediaChips.appendChild(mkMediaChip(name, "video", "🎬", () => { shot.videos.splice(idx2, 1); })));
+            shot.audios.forEach((name, idx2) => mediaChips.appendChild(mkMediaChip(name, "audio", "🔊", () => { shot.audios.splice(idx2, 1); })));
+            if (shot.first_frame) mediaChips.appendChild(mkMediaChip(shot.first_frame, "image", "首帧", () => { shot.first_frame = ""; }));
+            if (shot.last_frame) mediaChips.appendChild(mkMediaChip(shot.last_frame, "image", "尾帧", () => { shot.last_frame = ""; }));
+            if (mediaChips.childElementCount) body.appendChild(mediaChips);
+            const pickers = [
+                ["＋图片", "image/*", "images"],
+                ["＋视频", "video/*", "videos"],
+                ["＋音频", "audio/*", "audios"],
+                ["＋首帧", "image/*", "first"],
+                ["＋尾帧", "image/*", "last"],
+            ];
+            const pickerRow = el("div", "lkmtx-chips");
+            for (const [label, accept, target] of pickers) {
+                const btn = el("button", "lkmtx-chip", label);
+                btn.addEventListener("click", () => {
+                    const input = document.createElement("input");
+                    input.type = "file"; input.accept = accept;
+                    input.addEventListener("change", async () => {
+                        const file = input.files?.[0];
+                        if (!file) return;
+                        try {
+                            const name = await uploadFile(file);
+                            if (target === "first") shot.first_frame = name;
+                            else if (target === "last") shot.last_frame = name;
+                            else shot[target].push(name);
+                            scheduleSync(); renderEditor(); render();
+                        } catch (error) {
+                            console.warn("[MiniMax H3 Integration] 上传失败:", error);
+                        }
+                    });
+                    input.click();
+                });
+                pickerRow.appendChild(btn);
+            }
+            body.appendChild(pickerRow);
+            body.appendChild(el("div", "lkmtx-hint",
+                "点击 tile 外任意处即完成编辑（改动即时生效）。在空白处 Ctrl+V 可粘贴截图进参考（提示词框内粘贴 = 文字）。"
+                + "滚轮分层：编辑框内滚动内容，其余（含面板到边）缩放画布，Ctrl+滚轮强制缩放。"));
+        } else {
+            body.appendChild(el("div", "lkmtx-hint", "静音行只读。解除静音后原提示词/媒体/LoRA 原样回来。"));
+        }
+        panel.appendChild(body);
+
+        const foot = el("div", "lkmtx-foot");
+        if (muted) {
+            const restore = el("button", "lkmtx-restore", "恢复此镜");
+            restore.title = "解除静音：本镜恢复原内容（本镜重采一次；锚点续接下其余镜缓存不动）";
+            restore.addEventListener("click", () => {
+                shot.muted = false;
+                scheduleSync(); render(); renderEditor();
+            });
+            foot.appendChild(restore);
+        }
+        const done = el("button", "lkmtx-done", "完成");
+        done.addEventListener("click", closeEditor);
+        foot.appendChild(done);
+        panel.appendChild(foot);
+
+        editorEl.appendChild(panel);
+    };
+
+    const openEditor = (index) => {
+        if (restoring) return; // 恢复窗口内弹窗会被 tryRestore 强关，直接不弹
+        closeEditor();
+        if (lkmtxActiveEditorClose && lkmtxActiveEditorClose !== closeEditor) {
+            lkmtxActiveEditorClose(); // 其它面板的弹窗还开着：先关（单例）
+        }
+        editorIndex = Math.max(0, Math.min(shots.length - 1, index));
+        activeShotIndex = editorIndex;
+        lkgrpActiveToken = myToken;
+        lkgrpActiveTs = Date.now();
+        editorEl = el("div", "lkmtx-edt");
+        lkmtxOverlayWheelLayer(editorEl); // 滚轮分层：编辑框原生滚动，其余画布缩放
+        editorEl.addEventListener("pointerdown", ev => {
+            if (ev.target === editorEl) closeEditor(); // 点面板外空白 = 完成
+        });
+        const esc = ev => {
+            if (ev.key === "Escape") { ev.stopPropagation(); closeEditor(); }
+        };
+        escHandler = esc;
+        document.addEventListener("keydown", esc, true);
+        lkmtxActiveEditorClose = closeEditor;
+        document.body.appendChild(editorEl);
+        renderEditor();
+    };
+
+    // ── 网格 tile ─────────────────────────────────────────────────────────
+    const renderTile = (shot, index, globalNo, globalActive) => {
+        // 本轮修改高亮：与基线逐位对比（内容级——改回原样自动熄灭；位置
+        // 变化也算改过）。新增行（基线无此位）恒亮。
+        const editedThisRound = roundBaseline != null
+            && (roundBaseline[index] === undefined || roundBaseline[index] !== JSON.stringify(shot));
+        const tile = el("div", "lkmtx-tile"
+            + (shot.muted ? " lkmtx-muted" : "")
+            + (editedThisRound ? " lkmtx-edited" : ""));
+        tile.title = "点击打开编辑弹窗 · 拖动卡片可与其它分镜换序（涉及位置的分镜会重采）";
+        tile.draggable = true; // 整卡拖动换序（拖徽章/卡体都行）
+        tile.addEventListener("pointerdown", () => {
+            activeShotIndex = index;
+            lkgrpActiveToken = myToken;
+            lkgrpActiveTs = Date.now();
+        }, true);
+        tile.addEventListener("dragstart", ev => {
+            ev.dataTransfer.setData("text/lkmtx-shot", JSON.stringify({ idx: index, nodeId: node.id }));
+            ev.dataTransfer.effectAllowed = "move";
+        });
+        // 拖拽落点：其它 tile 拖入时高亮并接收换序（跨节点拖拽忽略）
+        tile.addEventListener("dragover", ev => {
+            if ([...ev.dataTransfer.types].includes("text/lkmtx-shot")) {
+                ev.preventDefault();
+                ev.stopPropagation();
+                tile.classList.add("lkmtx-droptarget");
+            }
+        });
+        tile.addEventListener("dragleave", () => tile.classList.remove("lkmtx-droptarget"));
+        tile.addEventListener("drop", ev => {
+            ev.preventDefault(); ev.stopPropagation();
+            tile.classList.remove("lkmtx-droptarget");
+            let src = null;
+            try { src = JSON.parse(ev.dataTransfer.getData("text/lkmtx-shot") || "null"); } catch { src = null; }
+            if (!src || src.nodeId !== node.id) return; // 跨节点拖拽：忽略
+            if (src.idx === index) return;
+            const moved = shots.splice(src.idx, 1)[0];
+            if (!moved) return;
+            shots.splice(index, 0, moved);
+            scheduleSync(); render();
+        });
+        tile.appendChild(buildMediaPreview(shot, index));
+        // 序号角标（2026-11-26 用户定案）：叠缩略图左上、脱离行布局挤压——
+        // 旧行内序号 flex-shrink 最先被牺牲，两位数起省略号吞掉数字（定位
+        // 序列的唯一锚点）。角标只放数字，长状态文案（未接编排/空行）降级
+        // 为置灰类 + title；拖拽换序走整卡 draggable（角标是普通元素，
+        // 事件冒泡归属 tile，不可加 pointer-events:none——会杀掉 title）。
+        const noSpan = el("span", "lkmtx-no",
+            globalActive
+                ? (globalNo == null ? "—" : String(globalNo))
+                : String(globalNo ?? index + 1));
+        noSpan.title = globalActive
+            ? (globalNo == null ? "空行不参与" : `分镜 ${globalNo}（拖动卡片可与其它分镜换序）`)
+            : `分镜 ${globalNo ?? index + 1}（未接编排——编号为本地序）`;
+        noSpan.classList.toggle("lkmtx-no-ghost", !globalActive || globalNo == null);
+        tile.appendChild(noSpan);
+        const line1 = el("div", "lkmtx-line1");
+        // 时长步进器（弹窗步进同款上墙）：不进弹窗直接调时长 = 本镜重采一次。
+        const durWrap = el("span", "lkmtx-durwrap");
+        const durBadge = el("span", "lkmtx-dur", `${shot.duration}s`);
+        durBadge.title = shot.muted ? "静音行队列时以 1s stub 占位；此处显示恢复后的时长" : "时长（秒，◀ ▶ 直接调整）";
+        const setTileDuration = value => {
+            shot.duration = Math.max(1, Math.min(15, Math.round(Number(value)) || 5));
+            durBadge.textContent = `${shot.duration}s`;
+            scheduleSync();
+            render();
+        };
+        const decB = el("button", "lkmtx-durb", "\u25C0");
+        decB.title = shot.muted ? "静音行时长锁定（恢复后可调）" : "时长 -1s（本镜重采一次）";
+        decB.disabled = !!shot.muted;
+        decB.addEventListener("click", ev => {
+            ev.stopPropagation();
+            setTileDuration(Number(shot.duration) - 1);
+        });
+        const incB = el("button", "lkmtx-durb", "\u25B6");
+        incB.title = shot.muted ? "静音行时长锁定（恢复后可调）" : "时长 +1s（本镜重采一次）";
+        incB.disabled = !!shot.muted;
+        incB.addEventListener("click", ev => {
+            ev.stopPropagation();
+            setTileDuration(Number(shot.duration) + 1);
+        });
+        durWrap.append(decB, durBadge, incB);
+        line1.appendChild(durWrap);
+        tile.appendChild(line1);
+        const promptText = String(shot.prompt || "").trim();
+        const pwrap = el("div", "lkmtx-pwrap");
+        pwrap.appendChild(el("div", "lkmtx-tprompt",
+            promptText || "（空镜——填提示词或上传参考后参与队列）"));
+        tile.appendChild(pwrap);
+        if (promptText) {
+            // 悬停浮窗全文（内容寻镜）：挂在 tile 底边之下（tile:hover 显隐，
+            // 纯 CSS 无监听器生命周期）——悬停中的卡片完整可点；光标停在
+            // tile 或浮窗上浮窗都保持，移出两者才收起（浮窗盖住下方邻列时
+            // 需先横向移出）。中/末列右开（280px 含边距，三列几何均收容于面板内）、末行上开。
+            const bubble = el("div", "lkmtx-bubble", shot.prompt || promptText);
+            bubble.draggable = false; // 卡体可拖后,显式豁免浮窗内的文字选择
+            // 浮窗翻转按动态列数对半分（各列几何均收容于面板内）
+            if (index % curCols >= Math.ceil(curCols / 2)) bubble.classList.add("lkmtx-bubble-x");
+            if (Math.floor(index / curCols) === Math.ceil(shots.length / curCols) - 1) {
+                bubble.classList.add("lkmtx-bubble-up");
+            }
+            // 浮窗内可选中复制：不冒泡触发 tile 的「打开弹窗」
+            bubble.addEventListener("pointerdown", ev => ev.stopPropagation());
+            bubble.addEventListener("click", ev => ev.stopPropagation());
+            tile.appendChild(bubble);
+        }
+        // 媒体信息行（参考图缩略已上移至顶部统一预览位）：视频/音频/尾帧/
+        // LoRA 计数 + 独立标记。矩阵行无「继承主镜」语义（那是分镜组机制），
+        // 参考全为本行自己的上传。
+        const strip = el("div", "lkmtx-strip");
+        const metaBits = [];
+        if (shot.inherit_refs !== true) metaBits.push("独立"); // 缺省+显式关均按有效语义标注
+        if ((shot.videos || []).length) metaBits.push(`🎬${shot.videos.length}`);
+        if ((shot.audios || []).length) metaBits.push(`🔊${shot.audios.length}`);
+        if (shot.last_frame) metaBits.push("尾帧");
+        if (shot.loras.length) metaBits.push(`L${shot.loras.length}`);
+        const hasPreview = Boolean(shot.first_frame) || (shot.images || []).length;
+        strip.appendChild(el("div", "lkmtx-stripmeta",
+            metaBits.join("　") || (hasPreview ? "" : (shot.inherit_refs === true
+                ? "（无自有参考 · 跟随就近）" : "（无参考媒体）"))));
+        tile.appendChild(strip);
+        if (shot.muted) tile.appendChild(el("span", "lkmtx-muted-badge", "已静音"));
+
+        const corner = el("div", "lkmtx-corner");
+        const muteBtn = el("button", undefined, shot.muted ? "🔈" : "🔇");
+        muteBtn.title = shot.muted
+            ? "解除静音：本镜恢复原内容（本镜重采一次；锚点续接下其余镜缓存不动）"
+            : "静音（软删除）：队列时以 1 秒空镜占位，原内容保留。锚点续接下缓存只在本镜变；链式续接下其后镜级联重采";
+        muteBtn.addEventListener("click", ev => {
+            ev.stopPropagation();
+            shot.muted = !shot.muted;
+            scheduleSync(); render();
+        });
+        corner.appendChild(muteBtn);
+        const delBtn = el("button", "lkmtx-del", "×");
+        delBtn.title = MATRIX_DELETE_WARN;
+        delBtn.addEventListener("click", ev => {
+            ev.stopPropagation();
+            if (!window.confirm(matrixDeleteConfirm(`分镜 ${index + 1}`))) return;
+            shots.splice(index, 1);
+            if (!shots.length) shots = [defaultShot()];
+            // 粘贴目标跟随收敛（R1 深审）：删行后 activeShotIndex 仍指原位，
+            // 随后的截图粘贴会贴进错行（openEditor 路径已有同款收敛）。
+            if (activeShotIndex >= index) {
+                activeShotIndex = Math.max(0, activeShotIndex - 1);
+                if (activeShotIndex >= shots.length) activeShotIndex = shots.length - 1;
+            }
+            scheduleSync(); render();
+        });
+        corner.appendChild(delBtn);
+        tile.appendChild(corner);
+        tile.addEventListener("click", () => openEditor(index));
+        return tile;
+    };
+
+    const render = () => {
+        if (!rootEl) return;
+        rootEl.replaceChildren();
+        applyCols(computeCols(node.size?.[0] ?? MATRIX_PANEL_WIDTH)); // 列数跟随节点宽
+        upstreamDeclared = lkmtxUpstreamDeclared(node); // 上游声明漂移（组卡编辑/连线变化）随渲染收敛
+        // 说明条放面板最顶（DOM 面板紧贴「前序分镜」插槽下方——用户指定位置）。
+        const note = el("div", "lkmtx-empty-note",
+            "点击 tile 编辑 · 悬停看提示词全文 · 右上角 🔇 静音（缓存安全）/ × 删除（整片换束）");
+        note.title = "弹窗内 ‹› 翻镜带上一镜尾/下一镜头上下文条。静音 = 软删除：1 秒空镜占位、原内容保留、锚点续接下缓存安全，可恢复；删除 = 整片换束重采。";
+        rootEl.appendChild(note);
+        // 全局序号：Composer 权威编号引擎（与分镜组共用），参与口径与后端一致。
+        const globalActive = lkgrpNumbering.activeNodes.has(node.id);
+        // 非 Composer 链也有回填的上游计数（编号引擎第二遍）——上游接分镜时
+        // 编号跟进。R1 深审：旧实现把回填门在 globalActive 上、tile 又只用
+        // index+1，「矩阵台之前接分镜」的实机问题原样存在（组面板同规对齐）。
+        const upstreamShots = lkgrpNumbering.baseByNode.get(node.id) ?? 0;
+        let run = upstreamShots;
+        const numbers = shots.map(shot => {
+            if (rowHasContent(shot)) { run += 1; return run; }
+            return null;
+        });
+        const head = el("div", "lkmtx-head");
+        head.appendChild(el("span", "lkmtx-title", "矩阵分镜台"));
+        const mutedCount = shots.filter(s => s.muted && rowHasContent(s)).length;
+        const totalDur = shots.reduce((acc, s) => acc + (rowHasContent(s) ? (s.muted ? 1 : s.duration) : 0), 0);
+        head.appendChild(el("span", "lkmtx-stats",
+            `${shots.length} 镜${mutedCount ? ` · ${mutedCount} 静音` : ""} · 约 ${Math.round(totalDur)}s`));
+        head.appendChild(el("span", "lkmtx-spacer")); // 添加按钮贴容器右缘
+        const add = el("button", "lkmtx-add", "＋ 添加分镜");
+        add.addEventListener("click", () => {
+            shots.push(defaultShot());
+            scheduleSync(); render();
+        });
+        head.appendChild(add);
+        rootEl.appendChild(head);
+        const grid = el("div", "lkmtx-grid");
+        grid.style.gridTemplateColumns = `repeat(${curCols}, ${MATRIX_TILE_W}px)`;
+        shots.forEach((shot, index) => grid.appendChild(renderTile(
+            shot, index,
+            // 空行 numbers=null → 显式「不参与」，绝不回落 index+1（会与
+            // 后续真实镜的编号重号，且对不上队列日志）。
+            // 空（无内容）行两分支都不发位次号（R1-D：回落 index+1 会与后续
+            // 真实镜重号、且对不上队列日志）——角标显式「—」置灰；非激活链
+            // 的有内容行仍带上游偏移号（numbers 引擎第二遍回填）。
+            numbers[index] ?? null,
+            globalActive,
+        )));
+        rootEl.appendChild(grid);
+        measure();
+    };
+
+    const PANEL_WIDGET_NAME = "矩阵分镜台面板";
+    const ensureWidget = () => {
+        // widget-store 重建会产生同名副本/拆下根节点：按名复用 + 清理副本。
+        const byName = (node.widgets || []).filter(w => w.name === PANEL_WIDGET_NAME);
+        for (let i = byName.length - 1; i >= 1; i--) {
+            const idx = node.widgets.indexOf(byName[i]);
+            if (idx >= 0) node.widgets.splice(idx, 1);
+        }
+        const existing = byName.find(w => w._lkmtxRoot);
+        for (const shell of byName) {
+            if (shell !== existing) {
+                const idx = node.widgets.indexOf(shell);
+                if (idx >= 0) node.widgets.splice(idx, 1);
+            }
+        }
+        if (existing && existing._lkmtxRoot) {
+            panelWidget = existing;
+            rootEl = existing._lkmtxRoot;
+            if (!rootEl.isConnected) {
+                const container = existing.inputEl?.parentElement
+                    || existing.domElement?.parentElement
+                    || existing.element?.parentElement;
+                if (container) container.appendChild(rootEl);
+            }
+            return;
+        }
+        rootEl = document.createElement("div");
+        rootEl.className = "lkmtx-root";
+        // 宽度跟随 DOM-widget 容器（width:100%）：容器实际内宽随前端版本/边距
+        // 变化，写死像素会恒定溢出（实机实测）——恢复期瞬时报窄会自愈；
+        // grid 1fr 列收缩地板是 min-content（≈137px，line1 的 nowrap 镜号文本所致，stack 仅 52px），
+        // 归零窗口为瞬态溢出、首帧自愈，无 JS 读宽度逻辑。
+        rootEl.style.width = "100%";
+        rootEl.style.minWidth = "0"; // 不设上限：用户拖宽节点时面板跟随变宽
+        panelWidget = node.addDOMWidget(PANEL_WIDGET_NAME, "lkmtx_panel", rootEl,
+            { serialize: false, hideOnZoom: false });
+        panelWidget.options = panelWidget.options || {};
+        panelWidget.options.serialize = false;
+        // 实例级 serialize 也必须关：options 管的是 prompt 载荷，workflow
+        // 持久化（widgets_values）查的是实例 serialize——漏设会让每次保存
+        // 追加一个空槽污染 widgets_values（ComfyUI 自家 textPreview 双设）。
+        panelWidget.serialize = false;
+        panelWidget.options.getMinHeight = () => 150;
+        panelWidget.options.getHeight = () => "100%";
+        panelWidget.options.minNodeSize = [MATRIX_PANEL_WIDTH, 0];
+        panelWidget._ghh3Matrix = true;
+        panelWidget._lkmtxRoot = rootEl;
+
+        render();
+    };
+    ensureWidget();
+    installFlushHook();
+
+    const refreshLibraries = async () => {
+        loras = await fetchGroupLoras();
+        render();
+    };
+
+    const tryRestore = (attempt = 0) => {
+        if (restoreEpoch !== epochAtRestoreStart) return;
+        closeEditor(); // restore 会整组换 shots 对象：开着弹窗只会编辑到孤儿行
+        if (parseMatrixState(true)) {
+            // 归一化结果回写 properties 镜像：手改外来状态（未 strip 的媒体
+            // 名等）会让编号引擎读 properties 与面板活数组分叉——立即收敛。
+            node.properties = node.properties || {};
+            node.properties[MATRIX_STATE_KEY] = snapshot();
+        }
+        render();
+        if (attempt >= 3) {
+            restoring = false;
+            setRoundBaseline(); // 恢复完成 = 新一轮起点（本轮高亮清零）
+            refreshLibraries();
+            return;
+        }
+        setTimeout(() => {
+            if (!restoring || restoreEpoch !== epochAtRestoreStart) return;
+            tryRestore(attempt + 1);
+        }, 300);
+    };
+
+    const baseComputeSize = node.computeSize.bind(node);
+    node.computeSize = function(out) {
+        const measured = baseComputeSize(out);
+        measured[0] = MATRIX_PANEL_WIDTH;
+        return measured;
+    };
+    parseMatrixState(false);
+    upstreamDeclared = lkmtxUpstreamDeclared(node);
+    applyCols(computeCols(node.size?.[0] ?? MATRIX_PANEL_WIDTH));
+    render();
+    setRoundBaseline(); // 创建即本轮起点
+    {
+        // 初始宽高按几何推导（chrome 兜底常量,首帧实测后自动校准）
+        const cols0 = computeCols(MATRIX_PANEL_WIDTH);
+        const rows0 = Math.max(1, Math.ceil(shots.length / cols0));
+        node.size = [20 + 4 + cols0 * (MATRIX_TILE_W + 6) - 6 + chromeW,
+            Math.max(150, chromeH + 62 + rows0 * (MATRIX_TILE_H + 6) - 6)];
+    }
+    refreshLibraries();
+
+    let lastUpstreamShots = null;
+    const watchdog = setInterval(() => {
+        if (restoring) return;
+        // 判活必须验根节点在位：widget-store 重建会留下「同名无根」壳或拆下
+        // rootEl（按名 some() 恒真 → 永不自愈）。
+        const widgetAlive = (node.widgets || []).some(w => w.name === "矩阵分镜台面板"
+            && w._lkmtxRoot && w._lkmtxRoot.isConnected);
+        if (!widgetAlive) ensureWidget();
+        // 重建后的 matrix_json 是新对象：幂等重挂 flush 钩子（自愈 tick 也不跳过）
+        installFlushHook();
+        // 拖拽吸附自愈：节点尺寸偏离「列×卡」网格几何（用户拖拽/任何路径）
+        // → 重推导列数并吸附修正——tile 永不悬到节点外，宽度无亚像素漂移。
+        const newCols = computeCols(node.size?.[0] ?? MATRIX_PANEL_WIDTH);
+        const rowsNow = Math.max(1, Math.ceil(shots.length / newCols));
+        const wantW = chromeW + 4 + newCols * (MATRIX_TILE_W + 6) - 6;
+        const wantH = chromeH + 62 + rowsNow * (MATRIX_TILE_H + 6) - 6;
+        const colsChanged = newCols !== curCols;
+        const sizeDrift = node.size
+            && (Math.abs(node.size[0] - wantW) > 2 || Math.abs(node.size[1] - wantH) > 2);
+        if (colsChanged || sizeDrift) {
+            applyCols(newCols);
+            node.setSize?.([wantW, wantH]);
+            if (colsChanged) render();
+        }
+        lkgrpRefreshNumbering();
+        // 上游声明漂移（上游组卡编辑参考/连线变化）：tile 继承缩略跟进
+        const upNow = lkmtxUpstreamDeclared(node);
+        const upChanged = JSON.stringify(upNow) !== JSON.stringify(upstreamDeclared);
+        if (upChanged) upstreamDeclared = upNow;
+        // 与 render 同口径去 activeNodes 门（R2 F-3：判据门控会把非激活链的
+        // 回填计数折叠成 null → 上游增删镜不重渲染，编号陈旧到下次触碰）。
+        const upstreamShots = lkgrpNumbering.baseByNode.get(node.id) ?? 0;
+        if (upstreamShots !== lastUpstreamShots || upChanged) {
+            lastUpstreamShots = upstreamShots;
+            render();
+        }
+    }, 2500);
+
+    // 本轮高亮重置：工作流成功跑完一轮 = 新一轮起点（基线重取 + 重渲染）。
+    // 多面板各挂各的监听，各自重置自身基线；error/interrupt 不重置（本轮
+    // 修改提示保留到真正成功为止）。
+    const onRunSuccess = () => { setRoundBaseline(); render(); };
+    api.addEventListener("execution_success", onRunSuccess);
+
+    return {
+        onAdded() {
+            setTimeout(() => { ensureWidget(); fit(); }, 0);
+        },
+        onConfigure() {
+            restoring = true;
+            restoreEpoch += 1;
+            epochAtRestoreStart = restoreEpoch;
+            setTimeout(() => tryRestore(), 0);
+        },
+        onGraphConfigured() {
+            restoring = true;
+            restoreEpoch += 1;
+            epochAtRestoreStart = restoreEpoch;
+            setTimeout(() => tryRestore(), 0);
+        },
+        onRemoved() {
+            clearInterval(watchdog);
+            if (syncTimer) clearTimeout(syncTimer);
+            closeEditor();
+            lkmtxClosePreview(); // 预览单例的 Esc 捕获监听随节点移除一并清掉（R1 深审）
+            lkmtxPanelApi.delete(node);
+            document.removeEventListener("paste", handlePasteImage, true);
+            api.removeEventListener("execution_success", onRunSuccess);
+        },
+        onSerialize(serializedNode) {
+            syncMatrixJson();
+            if (restoring) return; // 恢复窗口保存：不把半初始化状态写进文件
+            serializedNode.properties = serializedNode.properties || {};
+            serializedNode.properties[MATRIX_STATE_KEY] = snapshot();
+        },
+    };
+}
+
+
+// ── 文档导入分镜面板 v2（LKH3DocImport）────────────────────────────────────
+// 格式性文档（md/txt/docx）→ 矩阵分镜台 rows + Composer 外壳。
+// 队列永不写面板（execute 纯 passthrough）——一切写入都是显式点击。
+// 导入语义（2026-11-23 用户定案）：**导入即结果**——文档为唯一权威，行数
+// = 文档块数，prompt/时长/外壳以文档覆盖，台面现有行的媒体/LoRA/静音旗
+// 随导入清除；安全装置 = 一句人话确认（行数变化/删除范围/资产清除/换束）。
+// 原三态对账/主权账本机制退役；import_state 降级为「上次导入记录」（来源/
+// 时间/目标绑定，供状态行显示与 execute 外壳透传）。
+
+const DOC_STATE_KEY = "gh_h3_doc_import_state";
+const DOC_PANEL_WIDTH = 460;
+const DOC_PARSE_ROUTE = "/lk/minimax_h3/doc_import/parse";
+const DOC_MAX_BYTES = 8 * 1024 * 1024;
+let lkdocStyleInstalled = false;
+
+function ensureDocImportPanelStyle() {
+    if (lkdocStyleInstalled || typeof document === "undefined") return;
+    const style = document.createElement("style");
+    style.textContent = `
+      .lkdoc-root{display:flex;flex-direction:column;gap:6px;padding:2px 2px 6px;font:12px/1.4 Arial,sans-serif;color:#e1e9ef;box-sizing:border-box;width:100%}
+      .lkdoc-head{display:flex;align-items:center;gap:8px;padding:5px 8px;border:1px solid #2e6f86;border-radius:8px;background:#1a2938}
+      .lkdoc-title{font-size:12px;font-weight:bold;color:#7fe3ef;white-space:nowrap}
+      .lkdoc-status{font-size:10px;color:#7f93a4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+      .lkdoc-status.lkdoc-ok{color:#7fd8a0}
+      .lkdoc-status.lkdoc-warn{color:#ffd75e}
+      .lkdoc-status.lkdoc-err{color:#ff8f8f}
+      .lkdoc-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:0 2px}
+      .lkdoc-btn{border:1px solid #35526a;border-radius:6px;background:#12202c;color:#9fc6d4;padding:3px 10px;cursor:pointer;font-size:11px;white-space:nowrap}
+      .lkdoc-btn:hover{border-color:#18bdd3;color:#dff4f7}
+      .lkdoc-btn:disabled{opacity:.4;cursor:default}
+      .lkdoc-btn.lkdoc-primary{border-color:#18bdd3;background:#12282f;color:#7fe3ef;font-weight:bold}
+      .lkdoc-btn.lkdoc-danger{border-color:#c9a227;background:#2c2a16;color:#ffd75e}
+      .lkdoc-file{font-size:10px;color:#c6d4de;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:200px}
+      .lkdoc-label{font-size:10px;color:#7f93a4;white-space:nowrap}
+      .lkdoc-select{background:#12202c;color:#dbe8f1;border:1px solid #354b5d;border-radius:4px;font:11px Arial,sans-serif;padding:2px 4px;height:24px;flex:1 1 auto;min-width:0;-webkit-appearance:none;appearance:none}
+      .lkmtx-mchip{display:inline-flex;align-items:center;gap:4px}
+      .lkmtx-chipname{cursor:pointer;color:#c6d4de}
+      .lkmtx-chipname:hover{color:#dff4f7}
+      .lkmtx-x2{border:0;background:transparent;color:#ffb0b0;cursor:pointer;font-size:11px;padding:0 2px}
+      .lkmtx-x2:hover{color:#ff6b6b}
+      .lkmtx-pv{position:fixed;inset:0;z-index:100010;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center}
+      .lkmtx-pvbox{background:#0f1a24;border:1px solid #18bdd3;border-radius:10px;padding:14px;max-width:82vw;max-height:86vh;display:flex;flex-direction:column;gap:10px;box-shadow:0 6px 22px rgba(0,0,0,.6)}
+      .lkmtx-pvhead{display:flex;align-items:center;gap:10px;color:#7fe3ef;font-size:12px}
+      .lkmtx-pvbox video,.lkmtx-pvbox img{max-width:76vw;max-height:70vh;border-radius:6px;background:#142230}
+      .lkmtx-pvbox audio{width:520px;max-width:76vw}
+      .lkdoc-diag{border:1px solid #35526a;border-radius:6px;background:#142230;font-size:10px;line-height:1.5;padding:5px 8px;max-height:96px;overflow:auto}
+      .lkdoc-diag .lkdoc-err{color:#ff8f8f}
+      .lkdoc-diag .lkdoc-warn{color:#ffd75e}
+      .lkdoc-preview{border:1px solid #2c4356;border-radius:6px;background:#142230;font-size:10px;line-height:1.5;max-height:150px;overflow:auto;padding:4px 8px}
+      .lkdoc-preview .lkdoc-prow{display:flex;gap:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+      .lkdoc-preview .lkdoc-pno{color:#7fe3ef;flex:0 0 34px}
+      .lkdoc-preview .lkdoc-pdur{color:#9fc6d4;flex:0 0 30px}
+      .lkdoc-preview .lkdoc-ptext{color:#c6d4de;overflow:hidden;text-overflow:ellipsis}
+      .lkdoc-note{font-size:10px;color:#52616d;line-height:1.35;padding:0 2px}
+    `;
+    document.head.appendChild(style);
+    lkdocStyleInstalled = true;
+}
+
+async function lkdocSha256Hex(buf) {
+    try {
+        if (typeof crypto !== "undefined" && crypto?.subtle) {
+            const digest = await crypto.subtle.digest("SHA-256", buf);
+            return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+        }
+    } catch { /* 非安全上下文回落 */ }
+    // 回落：djb2 双滚（仅用于「来源是否变化」的相等比对，非安全用途）。
+    const bytes = new Uint8Array(buf);
+    let h1 = 5381, h2 = 52711;
+    for (let i = 0; i < bytes.length; i++) {
+        h1 = ((h1 * 33) + bytes[i]) >>> 0;
+        h2 = ((h2 * 31) + bytes[i]) >>> 0;
+    }
+    return "djb2-" + h1.toString(16) + "-" + h2.toString(16);
+}
+
+// 文档字段组指纹（与后端 _row_fingerprint 同口径：round→钳 1..15→回落 5；
+// 单一事实源 = long_video MIN/MAX_DURATION，后端 doc_import 已同步引用）。
+const lkdocNormRow = (row) => ({
+    prompt: String(row?.prompt || ""),
+    duration: (() => {
+        // 缺省/空串回落 5（R2：Number("")=0 曾被钳成 1，与后端 DUR_DEFAULT=5 分叉）
+        const raw = row?.duration;
+        const numeric = (raw === "" || raw == null) ? NaN : Math.round(Number(raw));
+        return Number.isFinite(numeric) ? Math.max(1, Math.min(15, numeric)) : 5;
+    })(),
+});
+// 透明行判定 = 后端参与门同口径（loras 不计）。
+const lkdocHasContent = (shot) => Boolean(
+    String(shot?.prompt || "").trim() || (shot?.images || []).length ||
+    (shot?.videos || []).length || (shot?.audios || []).length ||
+    shot?.first_frame || shot?.last_frame);
+
+function createDocImportPanel(node, nodeData) {
+    ensureDocImportPanelStyle();
+    const findStateWidget = () => (node.widgets || []).find(w => w.name === "import_state");
+    const findClearRefsWidget = () => (node.widgets || []).find(w => w.name === "clear_refs");
+
+    let ledger = null;          // 上次导入记录 {version, source{name,sha}, target{matrix_id,composer_id}, row_count, baseline_shell, imported_at}
+    let parsed = null;          // 最近一次解析的 canonical（含 diagnostics/shots/shell_text）
+    let parsedSource = null;    // {name, sha}
+    let status = "未导入";
+    let statusTone = "idle";    // idle | ok | warn | err
+    let targetMatrixId = null;
+    let targetComposerId = null;
+    let restoring = false;
+    let rootEl = null;
+    let panelWidget = null;
+
+    const installFlushHook = () => {
+        const w = findStateWidget();
+        if (!w || w._lkdocFlushHook) return;
+        w._lkdocFlushHook = true;
+        // 队列时刻强制 flush（账本只在导入动作里变，这里是兜底闭环）。
+        w.serializeValue = () => { syncLedger(); return w.value; };
+    };
+
+    const parseLedgerState = (strict) => {
+        let raw = node.properties?.[DOC_STATE_KEY];
+        const w = findStateWidget();
+        if ((!raw || !strict) && w?.value) {
+            try { raw = JSON.parse(w.value); } catch { raw = null; }
+        }
+        let obj = null;
+        try { obj = typeof raw === "string" ? JSON.parse(raw) : raw; } catch { obj = null; }
+        ledger = (obj && typeof obj === "object" && obj.version === 1 && obj.target) ? obj : null;
+        return ledger != null;
+    };
+    const syncLedger = () => {
+        const payload = ledger ? JSON.stringify(ledger) : "";
+        const w = findStateWidget();
+        if (w) w.value = payload;
+        node.properties = node.properties || {};
+        if (ledger) node.properties[DOC_STATE_KEY] = JSON.parse(payload);
+        else delete node.properties[DOC_STATE_KEY];
+    };
+
+    const graphNodes = () => (app.graph && (app.graph._nodes || [])) || [];
+    const findNodeById = (id) => graphNodes().find(n => String(n.id) === String(id)) || null;
+    const matrixCandidates = () => graphNodes().filter(n => n.type === "LKH3ShotMatrix");
+    const composerCandidates = () => graphNodes().filter(n => n.type === "LKH3Composer");
+
+    // 绑定线目标：doc_bind 输出槽（可能多条连线）指向的矩阵台。线只在
+    // 「导入」按下时解析——它是绑定声明，不是队列数据。
+    const wiredMatrixIdFor = (owner) => {
+        const slot = (owner.outputs || []).find(o => o.name === "doc_bind");
+        if (!slot) return null;
+        const linkIds = slot.link != null ? [slot.link] : (slot.links || []);
+        for (const lid of linkIds) {
+            const links = app.graph.links;
+            const link = typeof links.get === "function" ? links.get(lid) : links[lid];
+            const dst = link ? app.graph.getNodeById(link.target_id) : null;
+            if (dst && dst.type === "LKH3ShotMatrix") return dst.id;
+        }
+        return null;
+    };
+    // 目标解析：绑定线优先，无连线回落下拉/账本值。
+    const effMatrixId = () => wiredMatrixIdFor(node) ?? targetMatrixId;
+
+    // 目标自愈（2026-11-22 实机）：node id 是画布局部身份——工作流复制到新画布
+    // 后全部重排，账本/下拉记忆的旧 id 在新图上不存在；下拉显示自愈到唯一候选
+    // （renderSelect 不选中时浏览器默认显示首项），动作解析却仍用旧 id →
+    // 「目标矩阵分镜台已不存在」。规则：记忆 id 在当前图上活着 → 原样用；
+    // 不存在/未记忆而画布恰有一台该类型节点 → 采纳并回写（与下拉显示自愈同
+    // 一哲学：单候选无歧义；账本 target 一并重指——粘贴场景的账本对粘贴出的
+    // 节点内容仍然成立，重指后的 target.matrix_id 还经 serialize flush 喂给
+    // 后端队列的 doc_bind 绑定标记，跨画布粘贴后绑定保持真实）；多候选 →
+    // null（不猜，要求在下拉显式重选）。
+    // 纯探针（R2-N2）：与 resolveTargetId 同规则但不改任何状态——读上下文
+    // （对手扫描/使能判定外的只读消费）一律用本函数，杜绝「扫描即改账本」的
+    // 隐式状态通道。null 入参 → null（探针不凭空采纳）。
+    const probeTargetId = (kind, storedId) => {
+        if (storedId == null) return null;
+        const candidates = kind === "matrix" ? matrixCandidates() : composerCandidates();
+        if (candidates.some(n => String(n.id) === String(storedId))) return storedId;
+        return candidates.length === 1 ? String(candidates[0].id) : null;
+    };
+    const resolveTargetId = (kind, storedId) => {
+        const healed = probeTargetId(kind, storedId);
+        if (healed == null || healed === String(storedId)) return healed;
+        if (kind === "matrix") targetMatrixId = healed; else targetComposerId = healed;
+        if (ledger?.target) {
+            ledger.target[kind === "matrix" ? "matrix_id" : "composer_id"] = healed;
+            syncLedger();
+        }
+        console.info(`[MiniMax H3 Integration] 文档导入：目标自愈（旧画布 id ${storedId} → 当前画布 #${healed}），账本 target 已重指`);
+        return healed;
+    };
+
+    const readMatrixRows = (matrixId) => {
+        const target = findNodeById(matrixId);
+        if (!target) return { rows: null, reason: "目标矩阵分镜台已不存在（从画布删除？）" };
+        const panelApi = lkmtxPanelApi.get(target);
+        if (panelApi && typeof panelApi.getShots === "function") return { rows: panelApi.getShots() };
+        const w = (target.widgets || []).find(x => x.name === "matrix_json");
+        if (w && w.value) {
+            try {
+                const obj = JSON.parse(w.value);
+                if (Array.isArray(obj?.shots)) return { rows: obj.shots };
+            } catch { /* 落到失败 */ }
+        }
+        return { rows: null, reason: "矩阵面板不可达（节点未渲染）" };
+    };
+
+    const writeMatrixRows = (matrixNode, rows) => {
+        const panelApi = lkmtxPanelApi.get(matrixNode);
+        if (panelApi && typeof panelApi.setShots === "function" && panelApi.setShots(rows)) return true;
+        // 兜底（面板不可达时）：widget + properties 镜像直写，并**立即触发该节点
+        // 的恢复路径采纳新状态**（onConfigure → 面板 tryRestore → parseMatrixState
+        // 从 properties 归一化 + 重渲染）——没有这步，面板闭包会与 widget 分叉，
+        // 下一次面板编辑会把导入数据静默覆盖回去（实机冒烟抓到的数据丢失面）。
+        const w = (matrixNode.widgets || []).find(x => x.name === "matrix_json");
+        if (!w) return false;
+        w.value = JSON.stringify({ shots: rows });
+        matrixNode.properties = matrixNode.properties || {};
+        matrixNode.properties[MATRIX_STATE_KEY] = { shots: rows };
+        console.warn("[MiniMax H3 Integration] 文档导入：矩阵面板 API 不可达，已走 widget 直写兜底并触发面板恢复采纳");
+        try { matrixNode.onConfigure?.(matrixNode.serialize?.()); } catch { /* 恢复路径可选 */ }
+        return true;
+    };
+
+    const setStatus = (text, tone = "idle") => { status = text; statusTone = tone; };
+
+    const handleFile = async (file) => {
+        if (!file) return;
+        if (file.size > DOC_MAX_BYTES) {
+            setStatus(`文档超过 ${DOC_MAX_BYTES / 1024 / 1024}MB 上限`, "err");
+            render();
+            return;
+        }
+        setStatus("解析中…");
+        render();
+        try {
+            const buf = await file.arrayBuffer();
+            const bytes = new Uint8Array(buf);
+            let bin = "";
+            for (let i = 0; i < bytes.length; i += 0x8000) {
+                bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+            }
+            const sha = await lkdocSha256Hex(buf);
+            const resp = await api.fetchApi(DOC_PARSE_ROUTE, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: file.name, b64: btoa(bin) }),
+            });
+            const data = await resp.json();
+            if (!data?.ok) {
+                parsed = null; parsedSource = null;
+                setStatus(data?.error || "解析失败", "err");
+                render();
+                return;
+            }
+            parsed = data.canonical;
+            parsedSource = { name: file.name, sha };
+            const errs = (parsed.diagnostics || []).filter(d => d.severity === "error").length;
+            const warns = (parsed.diagnostics || []).filter(d => d.severity === "warning").length;
+            setStatus(`已解析 ${file.name}：${parsed.shots.length} 块`
+                + (errs ? ` · ${errs} 项错误` : "") + (warns ? ` · ${warns} 项警告` : errs + warns ? "" : " · 校验干净"),
+                errs ? "err" : warns ? "warn" : "ok");
+            render();
+        } catch (err) {
+            setStatus("解析请求失败：" + err, "err");
+            render();
+        }
+    };
+
+    const verifyWritten = (matrixId, incomingRows, expectedShell, expectComposer) => {
+        // 写后即自动审查：回读目标逐字核对（导入即结果 = 全部位置都是文档位）。
+        // 对不上不落账——调用方回滚矩阵行，台面保持导入前状态。
+        const read = readMatrixRows(matrixId);
+        const rows = (read.rows || []).map(lkdocNormRow);
+        const bad = [];
+        if (rows.length !== incomingRows.length) bad.push(`行数 ${rows.length}≠${incomingRows.length}`);
+        incomingRows.forEach((raw, i) => {
+            // 来料也过同一把归一尺（R1 深审：raw 20s 被面板钳成 15 后，拿
+            // 原值 20 比对读值 15 = 永久假失败）。
+            const inc = lkdocNormRow(raw);
+            const cur = rows[i];
+            if (!cur || cur.prompt !== inc.prompt || cur.duration !== inc.duration) bad.push(i + 1);
+        });
+        let composerOk = true;
+        if (expectComposer) {
+            const cNode = findNodeById(targetComposerId);
+            const w = cNode ? (cNode.widgets || []).find(x => x.name === "film_prompt") : null;
+            composerOk = !!w && w.value === expectedShell;
+        }
+        return { ok: bad.length === 0 && composerOk, bad, composerOk };
+    };
+
+    // 导入记录（原主权账本降级）：只承载状态行显示、execute 外壳透传与
+    // 目标绑定记忆——不再参与任何导入判定。
+    const buildLedger = (matrixId, shellText) => ({
+        version: 1,
+        source: parsedSource,
+        target: { matrix_id: matrixId, composer_id: targetComposerId },
+        row_count: parsed.shots.length,
+        baseline_shell: shellText,
+        imported_at: new Date().toISOString(),
+    });
+
+    const composerPromptWidget = () => {
+        if (targetComposerId == null) return null;
+        const cNode = findNodeById(targetComposerId);
+        return cNode ? ((cNode.widgets || []).find(x => x.name === "film_prompt") || null) : null;
+    };
+
+    const writeComposerShell = (shellText) => {
+        const w = composerPromptWidget();
+        if (!w) return false;
+        w.value = shellText;
+        try { w.callback?.(shellText); } catch { /* 回调可选 */ }
+        return true;
+    };
+
+    let actionBusy = false;
+    const runImport = async () => {
+        if (!parsed) { setStatus("先选择并解析文档", "warn"); render(); return; }
+        const errs = (parsed.diagnostics || []).filter(d => d.severity === "error");
+        if (errs.length) { setStatus(`存在 ${errs.length} 项 error 级诊断（见下方列表），修正文档后再导入`, "err"); render(); return; }
+        // 动作开始时定死目标：绑定线优先，无连线回落下拉/账本值——再过目标
+        // 自愈（复制工作流到新画布后 id 全部重排，账本记忆的 id 多半已不存在）。
+        let matrixId = effMatrixId();
+        if (matrixId != null) matrixId = resolveTargetId("matrix", matrixId);
+        if (matrixId == null) {
+            setStatus(matrixCandidates().length > 1
+                ? `记忆的目标矩阵台（#${effMatrixId() ?? "?"}）已不存在且画布有多台矩阵——请在下方下拉重选`
+                : "先绑定目标矩阵分镜台：连「绑定矩阵台」线，或在下方下拉选择", "warn");
+            render();
+            return;
+        }
+        if (targetComposerId != null) {
+            targetComposerId = resolveTargetId("composer", targetComposerId) ?? targetComposerId;
+        }
+        const incomingRows = parsed.shots.map(s => ({ prompt: s.prompt, duration: s.duration }));
+        if (!incomingRows.length) {
+            // 0 块文档 = 确认框也无从警示的静默清场——直接拒。
+            setStatus("文档没有有效分镜块——拒绝导入（要清空台面请手动删行）", "err");
+            render();
+            return;
+        }
+        // 面板不可达 ≠ 空台：按空台走会跳过确认直接清场——必须中止。
+        const curRead = readMatrixRows(matrixId);
+        if (!curRead || curRead.rows == null) {
+            setStatus(curRead?.reason || "矩阵面板不可达——导入中止", "err");
+            render();
+            return;
+        }
+        const curRows = curRead.rows;
+        const matrixNode = findNodeById(matrixId);
+        if (!matrixNode) { setStatus("目标矩阵分镜台已不存在", "err"); render(); return; }
+        const shellText = parsed.shell_text || "";
+        const composerWidget = composerPromptWidget();
+        const composerGone = targetComposerId != null && !composerWidget
+            && !findNodeById(targetComposerId);
+        // 差异摘要（确认框给人看的汇总，不是主权判定——导入即结果，摘要
+        // 只回答「我即将丢什么」）。
+        const common = Math.min(curRows.length, incomingRows.length);
+        let changed = 0;
+        for (let i = 0; i < common; i++) {
+            const a = lkdocNormRow(curRows[i]), b = lkdocNormRow(incomingRows[i]);
+            if (a.prompt !== b.prompt || a.duration !== b.duration) changed += 1;
+        }
+        // 「清空分镜参考」开关（2026-11-23 用户追加）：是（默认）= 文档为准
+        // 整台覆盖；否 = 同序号行保留参考资产（修订同一部片免重传参考）。
+        // 全新脚本务必保持默认——否则旧片参考会错挂新片前 N 行污染条件化。
+        const clearRefs = findClearRefsWidget()?.value !== false;
+        const hasAsset = (r) => r && ((r.images || []).length || (r.videos || []).length
+            || (r.audios || []).length || r.first_frame || r.last_frame
+            || (Array.isArray(r.loras) && r.loras.length) || r.muted || r.audio_mode);
+        const hasAssets = curRows.some(hasAsset);
+        const carryCount = clearRefs ? 0 : curRows.slice(0, common).filter(hasAsset).length;
+        const lines = [`将导入：当前 ${curRows.length} 镜 → 文档 ${incomingRows.length} 镜（文档为准）`];
+        if (changed) lines.push(`其中 ${changed} 镜内容将更新`);
+        if (curRows.length > incomingRows.length) lines.push(`镜 ${incomingRows.length + 1}-${curRows.length} 将删除`
+            + (clearRefs ? "" : "（其参考随行删除）"));
+        if (clearRefs) {
+            if (hasAssets) lines.push("⚠ 现有行的参考媒体 / LoRA / 静音标记将一并清除");
+        } else if (carryCount) {
+            lines.push(`参考媒体 / LoRA / 静音按同序号保留（${carryCount} 行带资产）`);
+        }
+        if (composerWidget != null && String(composerWidget.value ?? "") !== shellText) {
+            lines.push("Composer 全片提示词将替换为文档外壳");
+        }
+        if (composerGone) lines.push("⚠ 绑定的编排节点已不存在——外壳写入跳过");
+        // 多导入节点同目标：后导入者直接覆盖前者的结果——显式提醒一句。
+        // 对手的记忆 id 用【纯探针】解析（R2-N1/N2）：从未绑定的对手不是对手
+        // （resolveTargetId(undefined) 曾采纳唯一候选 → 误报），有绑定的死 id
+        // 探针同样自愈，但扫描零副作用。
+        const rivals = graphNodes().filter(n => n.type === "LKH3DocImport" && String(n.id) !== String(node.id))
+            .filter(n => {
+                try {
+                    const wire = wiredMatrixIdFor(n);
+                    const raw = (n.properties || {})[DOC_STATE_KEY];
+                    const obj = (raw && typeof raw === "object") ? raw : null;
+                    const stored = wire ?? obj?.target?.matrix_id;
+                    if (stored == null) return false; // 从未绑定：不是对手
+                    const rid = probeTargetId("matrix", stored);
+                    return rid != null && String(rid) === String(matrixId);
+                } catch { return false; }
+            });
+        if (rivals.length) {
+            lines.push(`⚠ 另有 ${rivals.length} 个文档导入节点也绑定此矩阵台`
+                + `（${rivals.map(r => "#" + r.id).join("、")}）——后导入者覆盖先导入者`);
+        }
+        if (incomingRows.length !== curRows.length) {
+            lines.push(`⚠ 分镜行数 ${curRows.length} → ${incomingRows.length}`
+                + `（变化 → segment_count 变化 → 整片换束全重采）`);
+        }
+        // 台面有内容才确认；空台首导免确认（没有可失去的东西）。
+        if (curRows.some(lkdocHasContent)) {
+            if (!confirm(lines.join("\n") + "\n\n确定导入？")) { render(); return; }
+        }
+        // 写前快照：写后核对失败回滚矩阵行（写先于核，失败不能留半提交态）。
+        const rowsSnapshot = curRows.map(r => ({ ...r }));
+        const rowsOut = incomingRows.map((r, i) => {
+            const base = { prompt: r.prompt, duration: r.duration,
+                inherit_refs: true }; // 与面板「＋添加分镜」defaultShot 对齐
+            if (!clearRefs && i < curRows.length) {
+                const old = curRows[i];
+                if (old) {
+                    // 同序号保留资产：媒体/首尾帧/LoRA/音频模式/静音随身带走；
+                    // inherit_refs 语义原样保持（undefined=继承关闭，不翻转）。
+                    base.images = old.images || [];
+                    base.videos = old.videos || [];
+                    base.audios = old.audios || [];
+                    base.first_frame = old.first_frame || "";
+                    base.last_frame = old.last_frame || "";
+                    base.loras = old.loras || [];
+                    base.audio_mode = old.audio_mode || "";
+                    base.muted = !!old.muted;
+                    base.inherit_refs = old.inherit_refs === undefined
+                        ? undefined : !!old.inherit_refs;
+                }
+            }
+            return base;
+        });
+        if (!writeMatrixRows(matrixNode, rowsOut)) {
+            setStatus("矩阵台写入失败", "err");
+            render();
+            return;
+        }
+        // 外壳：导入即结果——绑定了编排就以文档外壳覆盖（导入前摘要已提示）。
+        const shellWritten = (targetComposerId != null && composerWidget != null)
+            && writeComposerShell(shellText);
+        const expectedShell = shellWritten ? shellText : String(composerWidget?.value ?? "");
+        const expectComposer = shellWritten && targetComposerId != null;
+        const verify = verifyWritten(matrixId, incomingRows, expectedShell, expectComposer);
+        if (!verify.ok) {
+            try { writeMatrixRows(matrixNode, rowsSnapshot); } catch { /* 回滚尽力而为 */ }
+            setStatus(`导入后核对不一致（${verify.bad.join("、")}${verify.composerOk ? "" : " · 外壳"}）——矩阵行已回滚`, "err");
+            render();
+            return;
+        }
+        ledger = buildLedger(matrixId, shellText);
+        syncLedger();
+        setStatus(`已导入：${incomingRows.length} 块逐字核对一致`
+            + (targetComposerId != null && !composerGone && !shellWritten ? " · 外壳未写入" : ""), "ok");
+        render();
+    };
+
+    const runAction = async () => {
+        // busy 守卫：await 窗口内二次点击会叠加确认弹窗——直接拒绝重入。
+        if (actionBusy) return;
+        actionBusy = true;
+        try {
+            await runImport();
+        } finally {
+            actionBusy = false;
+        }
+    };
+    const el = (tag, cls, text) => {
+        const e = document.createElement(tag);
+        if (cls) e.className = cls;
+        if (text !== undefined) e.textContent = text;
+        return e;
+    };
+
+    const diagForBlock = (index) => (parsed?.diagnostics || []).filter(d => d.block === index);
+
+    const renderDiagnostics = (root) => {
+        const diags = parsed?.diagnostics || [];
+        if (!diags.length) return;
+        const box = el("div", "lkdoc-diag");
+        diags.forEach(d => {
+            const row = el("div", "lkdoc-" + d.severity);
+            row.textContent = (d.severity === "error" ? "✗ " : "⚠ ")
+                + (d.block ? `分镜块 ${d.block}：` : "") + d.message;
+            box.appendChild(row);
+        });
+        root.appendChild(box);
+    };
+
+    const renderPreview = (root) => {
+        if (!parsed?.shots?.length) return;
+        const box = el("div", "lkdoc-preview");
+        parsed.shots.forEach(s => {
+            const row = el("div", "lkdoc-prow");
+            row.appendChild(el("span", "lkdoc-pno", `块 ${s.index}`));
+            row.appendChild(el("span", "lkdoc-pdur", `${s.duration}s`));
+            const diag = diagForBlock(s.index);
+            const text = el("span", "lkdoc-ptext",
+                (diag.some(d => d.severity === "error") ? "✗ " : diag.length ? "⚠ " : "")
+                + String(s.prompt || "").split("\n")[0]);
+            text.title = String(s.prompt || "");
+            row.appendChild(text);
+            box.appendChild(row);
+        });
+        root.appendChild(box);
+    };
+
+    const renderSelect = (root, label, candidates, selectedId, onPick) => {
+        root.appendChild(el("span", "lkdoc-label", label));
+        const select = document.createElement("select");
+        select.className = "lkdoc-select";
+        if (!candidates.length) {
+            const opt = document.createElement("option");
+            opt.textContent = "（画布上没有）";
+            opt.value = "";
+            select.appendChild(opt);
+            select.disabled = true;
+        } else {
+            const none = document.createElement("option");
+            none.textContent = candidates.length === 1 ? "" : "（请选择）";
+            none.value = "";
+            if (selectedId == null) select.appendChild(none);
+            candidates.forEach(c => {
+                const opt = document.createElement("option");
+                opt.value = String(c.id);
+                opt.textContent = `#${c.id} ${String(c.title || "").slice(0, 16)}`;
+                select.appendChild(opt);
+            });
+            if (selectedId != null && candidates.some(c => String(c.id) === String(selectedId))) {
+                select.value = String(selectedId);
+            } else if (candidates.length === 1) {
+                select.value = String(candidates[0].id);
+                // 自动选中也要收敛状态：无论旧目标是空还是死节点（R1 深审：
+                // 旧实现 selectedId != null 时不收敛——select 显示 #X 而内部
+                // id 仍指死节点），统一 onPick（死 id 自愈哲学同 resolveTargetId）。
+                onPick(candidates[0].id);
+            } else {
+                select.insertBefore(none, select.firstChild);
+                select.value = "";
+                if (selectedId != null) onPick(null); // 旧目标失效 → 显式回空
+            }
+            select.addEventListener("change", () => {
+                onPick(select.value === "" ? null : Number(select.value));
+                render();
+            });
+        }
+        root.appendChild(select);
+        return select;
+    };
+
+    const estimateHeight = () => {
+        // 节点外壳开销必须计入：标题 26 + 2 个输出插槽 40 ≈ 66（import_state
+        // 是 hidden widget 不占高；重启后 parsed 为 null，固定块不得依赖它）。
+        // DOM 固定内容 = 头 30 / 选文档 28 / 矩阵行 28 / 编排行 28 / 动作 30 /
+        // 说明 40（两行）/ padding 8 / flex gaps 30。
+        // 动态块封顶自身 max-height（诊断 96 / 预览 150）。
+        let h = 66 + 30 + 28 + 28 + 28 + 30 + 40 + 8 + 30;
+        if (parsed?.diagnostics?.length) h += Math.min(96, 24 + parsed.diagnostics.length * 15);
+        if (parsed?.shots?.length) h += Math.min(150, 24 + Math.min(parsed.shots.length, 9) * 15);
+        return Math.min(760, h + 12);
+    };
+
+    const fit = () => {
+        if (!node.graph) return;
+        requestAnimationFrame(() => {
+            if (!node.graph) return;
+            try {
+                node.setSize?.([DOC_PANEL_WIDTH, estimateHeight() + 8]);
+                app.graph.setDirtyCanvas?.(true, true);
+            } catch { /* 未入图阶段静默 */ }
+        });
+    };
+
+    const render = () => {
+        if (!rootEl) return;
+        rootEl.replaceChildren();
+
+        const head = el("div", "lkdoc-head");
+        head.appendChild(el("span", "lkdoc-title", "文档导入分镜"));
+        const statusEl = el("span", "lkdoc-status" + (statusTone !== "idle" ? ` lkdoc-${statusTone}` : ""), status);
+        statusEl.title = status;
+        head.appendChild(statusEl);
+        rootEl.appendChild(head);
+
+        const fileRow = el("div", "lkdoc-row");
+        const fileInput = document.createElement("input");
+        fileInput.type = "file";
+        fileInput.accept = ".md,.markdown,.txt,.docx";
+        fileInput.style.display = "none";
+        fileInput.addEventListener("change", () => {
+            const file = fileInput.files?.[0];
+            fileInput.value = ""; // 允许重复选同一文件
+            handleFile(file);
+        });
+        const pickBtn = el("button", "lkdoc-btn", parsedSource ? "换文档" : "选择文档");
+        pickBtn.addEventListener("click", () => fileInput.click());
+        fileRow.appendChild(pickBtn);
+        fileRow.appendChild(fileInput);
+        if (parsedSource) {
+            const src = el("span", "lkdoc-file", `${parsedSource.name}（${parsedSource.sha.slice(0, 8)}）`);
+            src.title = parsedSource.name;
+            fileRow.appendChild(src);
+        }
+        rootEl.appendChild(fileRow);
+
+        renderDiagnostics(rootEl);
+        renderPreview(rootEl);
+
+        const matrixRow = el("div", "lkdoc-row");
+        const wiredId = wiredMatrixIdFor(node);
+        if (wiredId != null) {
+            // 绑定线接管矩阵台目标：下拉钉死为线所指节点（禁用）。
+            matrixRow.appendChild(el("span", "lkdoc-label", "矩阵台"));
+            const sel = document.createElement("select");
+            sel.className = "lkdoc-select";
+            sel.disabled = true;
+            sel.title = "目标由「绑定矩阵台」连线决定（断开连线后可改用下拉）";
+            const opt = document.createElement("option");
+            const wn = findNodeById(wiredId);
+            opt.textContent = `#${wiredId} ${String(wn?.title || "").slice(0, 24)}（绑定线）`;
+            sel.appendChild(opt);
+            matrixRow.appendChild(sel);
+        } else {
+            renderSelect(matrixRow, "矩阵台", matrixCandidates(), targetMatrixId,
+                // 自愈走 resolveTargetId（R2 F-2：裸 onPick 只写变量不重指账本，
+                // 粘贴画布场景账本 target 恒指死 id → 目标记忆失效）
+                id => { targetMatrixId = resolveTargetId("matrix", id) ?? id; });
+        }
+        rootEl.appendChild(matrixRow);
+
+        const composerRow = el("div", "lkdoc-row");
+        renderSelect(composerRow, "编排", composerCandidates(), targetComposerId,
+            id => { targetComposerId = resolveTargetId("composer", id) ?? id; });
+        rootEl.appendChild(composerRow);
+
+        const actionRow = el("div", "lkdoc-row");
+        const btn = el("button", "lkdoc-btn lkdoc-primary", "导入");
+        const hasErrors = (parsed?.diagnostics || []).some(d => d.severity === "error");
+        if (!parsed) {
+            btn.disabled = true;
+            btn.title = "先「选择文档」解析文档（重启后解析状态会清空，需重新选择一次）";
+        } else if (!resolveTargetId("matrix", effMatrixId())) {
+            // 使能判定也过自愈（R1-JS F-11）：死 id 是真值，跳过自愈会出现
+            // 「下拉显示（画布上没有）、按钮却可点」的不一致（点了也能恢复，
+            // 纯一致性）。
+            btn.disabled = true;
+            btn.title = "先绑定目标矩阵台：连「绑定矩阵台」线，或在下方下拉选择";
+        } else if (hasErrors) {
+            btn.disabled = true;
+            btn.title = "存在 error 级诊断（见错误列表），修正文档后再导入";
+        } else {
+            btn.title = "导入即结果：以文档为准覆盖台面（写入前有确认摘要）";
+            btn.addEventListener("click", () => runAction());
+        }
+        actionRow.appendChild(btn);
+        rootEl.appendChild(actionRow);
+
+        rootEl.appendChild(el("div", "lkdoc-note",
+            "导入即结果：文档为准覆盖台面——行数/提示词/时长/外壳以文档为准"
+            + "（写入前有确认摘要）。默认清空现有行的参考媒体/LoRA/静音；"
+            + "修订同一部片时把节点上的「清空分镜参考」切到否 = 同序号行保留参考。"
+            + "队列不写面板；一切写入都是这里的显式动作。"));
+        fit();
+    };
+
+    const PANEL_WIDGET_NAME = "文档导入面板";
+    const ensureWidget = () => {
+        const byName = (node.widgets || []).filter(w => w.name === PANEL_WIDGET_NAME);
+        for (let i = byName.length - 1; i >= 1; i--) {
+            const idx = node.widgets.indexOf(byName[i]);
+            if (idx >= 0) node.widgets.splice(idx, 1);
+        }
+        const existing = byName.find(w => w._lkdocRoot);
+        for (const shell of byName) {
+            if (shell !== existing) {
+                const idx = node.widgets.indexOf(shell);
+                if (idx >= 0) node.widgets.splice(idx, 1);
+            }
+        }
+        if (existing && existing._lkdocRoot) {
+            panelWidget = existing;
+            rootEl = existing._lkdocRoot;
+            if (!rootEl.isConnected) {
+                const container = existing.inputEl?.parentElement
+                    || existing.domElement?.parentElement
+                    || existing.element?.parentElement;
+                if (container) container.appendChild(rootEl);
+            }
+            return;
+        }
+        rootEl = document.createElement("div");
+        rootEl.className = "lkdoc-root";
+        rootEl.style.width = "100%";
+        rootEl.style.minWidth = "0";
+        rootEl.style.maxWidth = "440px";
+        panelWidget = node.addDOMWidget(PANEL_WIDGET_NAME, "lkdoc_panel", rootEl,
+            { serialize: false, hideOnZoom: false });
+        panelWidget.options = panelWidget.options || {};
+        panelWidget.options.serialize = false;
+        panelWidget.serialize = false;
+        panelWidget.options.getMinHeight = () => 160;
+        panelWidget.options.getHeight = () => "100%";
+        panelWidget.options.minNodeSize = [DOC_PANEL_WIDTH, 0];
+        panelWidget._lkdocRoot = rootEl;
+        render();
+    };
+    ensureWidget();
+    installFlushHook();
+
+    const baseComputeSize = node.computeSize.bind(node);
+    node.computeSize = function(out) {
+        const measured = baseComputeSize(out);
+        measured[0] = DOC_PANEL_WIDTH;
+        return measured;
+    };
+
+    // 账本 → 面板态播种（R1-JS F-16：init 与 onConfigure 曾各抄一份，必漂移）。
+    const seedFromLedger = () => {
+        if (ledger) {
+            targetMatrixId = ledger.target?.matrix_id ?? null;
+            targetComposerId = ledger.target?.composer_id ?? null;
+            status = `已导入 ${ledger.row_count ?? ledger.baseline_rows?.length ?? 0} 块 · 来源 ${ledger.source?.name || "?"}`
+                + `（${String(ledger.source?.sha || "").slice(0, 8)}）· ${String(ledger.imported_at || "").slice(0, 10)}`;
+            statusTone = "ok";
+        } else {
+            status = "未导入";
+            statusTone = "idle";
+        }
+    };
+
+    parseLedgerState(false);
+    seedFromLedger();
+    render();
+
+    let lastTargetSig = null;
+    const watchdog = setInterval(() => {
+        if (restoring) return;
+        const widgetAlive = (node.widgets || []).some(w => w.name === PANEL_WIDGET_NAME
+            && w._lkdocRoot && w._lkdocRoot.isConnected);
+        if (!widgetAlive) ensureWidget();
+        installFlushHook();
+        // 目标候选集变化（先加导入节点、后加矩阵台/编排的时序，或节点被删，
+        // 或绑定线连上/断开）→ 重渲染：目标下拉不能停在「画布上没有」
+        // ——那是选不了目标的死路；绑定线状态也要及时反映到钉死下拉。
+        const sig = String(wiredMatrixIdFor(node)) + "#"
+            + matrixCandidates().map(n => n.id).join(",") + "|"
+            + composerCandidates().map(n => n.id).join(",");
+        if (sig !== lastTargetSig) {
+            lastTargetSig = sig;
+            render();
+        }
+    }, 2500);
+
+    return {
+        onAdded() {
+            setTimeout(() => { ensureWidget(); fit(); }, 0);
+        },
+        onConfigure() {
+            restoring = true;
+            setTimeout(() => {
+                parseLedgerState(true);
+                seedFromLedger();
+                restoring = false;
+                render();
+            }, 0);
+        },
+        onRemoved() {
+            clearInterval(watchdog);
         },
     };
 }
@@ -2758,7 +4985,14 @@ function resyncSchemaWidgets(node, why) {
     let healed = 0;
     (node.widgets || []).forEach((widget, index) => {
         if (!widget || widget.serialize === false) return;
-        if (widget._ghh3Shot || widget._ghh3Group) return; // 面板行由各自看门狗管理
+        if (widget._ghh3Shot || widget._ghh3Group || widget._ghh3Matrix) return; // 面板行由各自看门狗管理
+        // 面板管理的隐藏状态 widget：值由面板双镜像实时维护，而 widgets_values
+        // 数组只在 configure/save 时重算——resync 拿旧数组「纠偏」实时值会把
+        // 用户刚编辑的分镜静默回退（队列发旧状态）。按名排除（group_json 此前
+        // 仅靠 LKH3ShotGroup 不在 LK_TITLES 才侥幸安全）。
+        if (widget.name === "matrix_json" || widget.name === "group_json"
+            || widget.name === "shot_json" || widget.name === "segments_json"
+            || widget.name === "import_state") return;
         // number widget 类型守卫（2026-11-20）：旧画布控件错位会把字符串残留
         // （如 model_tag 指纹 "auto-xxxxxxxx"）落进 FLOAT 槽——ComfyUI core
         // 校验直接拒队列（"无法转换为 FLOAT"），后端 _finite_clamp 兜不到。
@@ -2802,10 +5036,12 @@ function scheduleSchemaResync(node, why) {
 
 const LK_TITLES = {
     LKH3Shot: "MiniMaxH3分镜（LK）",
+    LKH3ShotMatrix: "MiniMaxH3 矩阵分镜台（LK）",
     LKH3Composer: "MiniMaxH3 长视频编排（LK）",
     LKH3SegmentGuider: "MiniMax-H3 分段引导（LK）",
     LKH3RefineSegments: "MiniMax-H3 二跑分段精修（LK）",
-    LKH3AVDecode: "MiniMax-H3 AV解码（LK）",
+    LKH3AVDecode: "MiniMax-H3 AV解码出片（LK）",
+    LKH3DocImport: "MiniMaxH3 文档导入分镜（LK）",
 };
 app.registerExtension({
     name: "longvideo.titles",
@@ -3119,6 +5355,88 @@ app.registerExtension({
             const w = this.addWidget("button", "🗂 项目束管理…", null, () => lkOpenBundleManager());
             w.serialize = false;
             w.options = { ...(w.options || {}), serialize: false };
+            return result;
+        };
+    },
+});
+
+// ---------------------------------------------------------------- 单镜抽卡激活徽标（2026-11-22）
+// 防呆定案（用户拍板）：默认模式已翻转为「定格当前」，抽卡成为显式选择；
+// 徽标是第二道保险——抽卡激活且镜号表非空时，节点顶部常驻警告条，把
+// 「每轮队列将重抽哪些镜」从静默状态变成看得见的状态。残留表在定格档
+// 零成本零惊变；本块只画布 overlay，不加控件、不动 widgets_values。
+function lkParseShotSelectionLoose(text) {
+    // 与后端 _parse_shot_selection(strict=False) 同一套词法（R1 深审对齐：
+    // 旧实现多容 ; ；— ～ 和 0 → 徽标过亮；不归一全角数字/+号 → 后端会重抽
+    // 而徽标不亮=漏亮，抽卡档下静默重烧算力）。方向规则与后端逐条镜像：
+    // 区间不换向（20-14 忽略）、n<1 忽略、非法项忽略。越界钳制由后端做，
+    // 前端只钳巨区间防卡顿。
+    const norm = String(text || "")
+        .replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFF10 + 0x30))
+        .replace(/[，；;]/g, ",")
+        .replace(/[－–—~～]/g, "-");
+    const out = new Set();
+    for (const raw of norm.split(",")) {
+        const part = raw.trim();
+        if (!part) continue;
+        const m = part.match(/^(\+?\d+)\s*-\s*(\+?\d+)$/);
+        if (m) {
+            const a = parseInt(m[1], 10);
+            let b = parseInt(m[2], 10);   // let：巨区间钳制会重赋值（R2 F-1：const 曾使宽区间输入 TypeError→徽标整块失效）
+            if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+            if (a < 1 || b < a) continue;   // 后端同款：非法区间整项忽略（不换向）
+            if (b - a > 500) b = a + 500;
+            for (let i = a; i <= b; i++) out.add(i);
+        } else if (/^\+?\d+$/.test(part)) {
+            const n = parseInt(part, 10);
+            if (n >= 1) out.add(n);         // 后端同款：n<1 忽略（+7 合法）
+        }
+    }
+    return [...out].sort((x, y) => x - y);
+}
+
+app.registerExtension({
+    name: "longvideo.minimax_h3_rehash_badge",
+    async beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData?.name !== "LKH3ShotRehash") return;
+        const previousCreated = nodeType.prototype.onNodeCreated;
+        nodeType.prototype.onNodeCreated = function() {
+            const result = previousCreated?.apply(this, arguments);
+            const node = this;
+            const previousForeground = node.onDrawForeground;
+            node.onDrawForeground = function(ctx) {
+                const prevResult = previousForeground?.apply(this, arguments);
+                try {
+                    const widgets = node.widgets || [];
+                    const modeW = widgets.find(w => w.name === "mode");
+                    const selW = widgets.find(w => w.name === "shot_selection");
+                    const shots = (modeW && /抽卡/.test(String(modeW.value || "")))
+                        ? lkParseShotSelectionLoose(selW ? selW.value : "") : [];
+                    if (shots.length) {
+                        const shown = shots.slice(0, 4).join("、")
+                            + (shots.length > 4 ? " 等" + shots.length + "镜" : "");
+                        const label = "⚠ 抽卡激活：每轮队列将重抽 镜" + shown + "（新 take）";
+                        const w = node.size[0];
+                        ctx.save();
+                        roundRectPath(ctx, 4, 2, w - 8, 18, 4);
+                        ctx.fillStyle = "#6b3d10";
+                        ctx.fill();
+                        ctx.fillStyle = "#ffd9a0";
+                        ctx.font = "11px sans-serif";
+                        const maxW = w - 22;
+                        let text = label;
+                        if (ctx.measureText(text).width > maxW) {
+                            while (text.length > 4 && ctx.measureText(text + "…").width > maxW) {
+                                text = text.slice(0, -1);
+                            }
+                            text += "…";
+                        }
+                        ctx.fillText(text, 12, 15);
+                        ctx.restore();
+                    }
+                } catch (e) { /* 画布装饰绝不干扰执行 */ }
+                return prevResult;
+            };
             return result;
         };
     },

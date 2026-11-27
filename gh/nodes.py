@@ -23,9 +23,13 @@ from comfy_extras import nodes_audio
 from .conditioning import build_conditioning
 from .core import RUNTIME_TYPE, align_frame_count_down
 from . import bundle as gh_bundle
+from . import doc_import
 from .long_video import (
+    MAX_DURATION,
     MAX_SEGMENTS,
+    MIN_DURATION,
     SEGMENT_TYPE,
+    _parse_shot_selection,
     build_empty_plan_latent,
     build_plan_from_shot_nodes,
 )
@@ -302,13 +306,16 @@ def _load_video_frames(value, target_frames):
     return frames, components.audio
 
 
-def _load_video_object(video, target_frames):
+def _load_video_object(video, target_frames, label=""):
     """Decode a connected io.Video socket object into (frames, soundtrack)."""
     if video is None:
         return None, None
     try:
         components = video.get_components()
-    except Exception:
+    except Exception as exc:
+        # VideoFromFile 惰性：损坏文件能通过存在性预检在这里才炸——静默吞掉
+        # 会让参考视频无声缺席条件化，必须留痕（label 带镜号/槽位归属）。
+        logging.warning("[LKH3] %s参考视频解码失败（跳过）：%s", label, exc)
         return None, None
     frames = components.images
     if frames is None:
@@ -469,7 +476,10 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
                 default=_default_model(folder_paths.get_filename_list("vae"), DEFAULT_AUDIO_VAE),
             ),
             io.Combo.Input("aspect", options=list(ASPECTS), default="adaptive"),
-            io.Float.Input("megapixels", default=0.5, min=0.2, max=2.0, step=0.1, round=0.1),
+            io.Float.Input("megapixels", default=0.5, min=0.05, max=2.0, step=0.05, round=0.05,
+                tooltip="画布百万像素：越低越快越省显存（H3 token 随像素线性下降，低 MP 远离窗口上限）。"
+                    + "草稿建议 0.05-0.1，满意后改高 MP 重跑成片（MP 变化 = 新 film_identity = 整片重采，属预期）。"
+                    + "0.05 以下收益递减：时间维/音频 token 固定成本开始主导。"),
             io.Combo.Input(
                 "ref_image_size",
                 options=["match", "1.2x", "1.5x", "2x", "max"],
@@ -510,6 +520,22 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
                 tooltip="锐度锚（防逐镜软化，建议开）：每镜把上一镜末帧解码为附加参考图；anchor/chained 两种续接模式下都可开。"
                         "改此开关 = 全部镜头缓存换代重采一次。",
             ),
+            io.Boolean.Input(
+                "voice_anchor",
+                default=True,
+                tooltip="声音锚（音频版的锐度锚）：每镜把上一镜音频的最响窗解码为附加参考音频（声音身份样本），"
+                        "压制重跑 take 与续拍镜头的音色/语气漂移。参考已满 3 条音频的镜自动让位（丢弃并告警）。"
+                        "改此开关 = 全部镜头缓存换代重采一次。",
+            ),
+            io.Boolean.Input(
+                "audio_seam_heal",
+                default=True,
+                tooltip="出口音频治愈（修单镜重跑后的语调语气接缝）：编辑重采的出口命中镜做「视频钉死 + 音频重采」——"
+                        "音频头部续接新上游、尾部按静音门钉回锚点，缝不再下传；尾窗有台词（非静音）时缝顺延到下一镜"
+                        "逐镜治愈，遇静音尾窗/短镜（时长 ≲2.4s，帧格对齐后不足 73 帧）/静音镜/lock 音频镜/片尾收敛。"
+                        "每次治愈 = 该镜一次完整采样步数（视频钉死不重画，但模型仍全程前向）+ 二跑对该镜重精修一次。"
+                        "改此开关不换代缓存。LK_AUDIO_HEAL=off 可整体关闭。",
+            ),
         ]
         # v3 起：散点/组的接入统一走 分镜序列（链式串联），原 分镜 1-8 口
         # 已移除。旧工作流请改用各节点的 分镜序列 输出串接后接入此口。
@@ -517,8 +543,9 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
             "shot_group_chain",
             display_name="分镜序列",
             optional=True,
-            tooltip="分镜序列：接 分镜组/散点分镜 的「分镜序列」输出（多节点首尾相接）。顺序 = 链上各镜依序展开，无镜数上限。",
+            tooltip="分镜序列：接 分镜组/散点分镜/矩阵分镜台 的「分镜序列」输出（多节点首尾相接）。顺序 = 链上各镜依序展开，无镜数上限。",
         ))
+
         return io.Schema(
             node_id="LKH3Composer",
             display_name="MiniMaxH3 长视频编排（LK）",
@@ -532,7 +559,7 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
             outputs=[
                 io.Custom(SEGMENT_TYPE).Output(
                     display_name="分段计划",
-                    tooltip="分段计划 — 接 分段引导/二跑分段精修/学习型放大 的 segments 输入。",
+                    tooltip="分段计划 — 接 分段引导/二跑分段精修/学习型放大 的 分段计划 输入。",
                 ),
                 io.Latent.Output(
                     "av_template", display_name="空白AV模板",
@@ -552,7 +579,8 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
                 aspect, megapixels, ref_image_size, audio_mode,
                 latent_continue=True, range_start=1, range_end=1,
                 shot_group_chain=None,
-                carry_source="anchor（锚点库：只重采被改的镜）", sharpness_anchor=True):
+                carry_source="anchor（锚点库：只重采被改的镜）", sharpness_anchor=True,
+                voice_anchor=True, audio_seam_heal=True):
         # Loaders cache by name — the same objects the samplers would load.
         clip = nodes.CLIPLoader().load_clip(clip_name, "minimax")[0] if clip_name else None
         video_vae = nodes.VAELoader().load_vae(video_vae_name)[0] if video_vae_name else None
@@ -591,6 +619,10 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
         # 锐度锚 = 片级开关随 plan 下行（一跑执行器从 plan 读取）。键名保持
         # sharpness_anchor——存量缓存条目按同名键比对，不受控件搬家影响。
         plan["sharpness_anchor"] = bool(sharpness_anchor)
+        # 声音锚 / 出口音频治愈 = 同款片级开关（执行器从 plan 读取；前者进
+        # 缓存键规格，后者不进——只重采音频不改配方语义）。
+        plan["voice_anchor"] = bool(voice_anchor)
+        plan["audio_seam_heal"] = bool(audio_seam_heal)
         # 项目束 = 纯逐镜性能缓存，**全自动**（2026-11-18 用户拍板）：恒在
         # output/LK_H3_projects/ 下按片身份（film_key）开**子束**——多部片
         # 各占一个文件夹，互不串缓存；束内容全部可再生，sweep 按阈值整束
@@ -623,7 +655,7 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
         start = int(plan["range"]["start"]) - 1
         end = int(plan["range"]["end"]) - 1
         template = build_empty_plan_latent(plan, start, end)
-        # 分镜计划携带逐镜窗口布局——学习型放大的分镜对齐前向与逐镜缓存
+        # 分段计划携带逐镜窗口布局——学习型放大的分镜对齐前向与逐镜缓存
         # 从这根线上读取（与 SCA 的 av_latent 输出互为备份：SCA 只传 samples
         # 张量，布局元数据会丢）。
         plan["lk_layout"] = template.get("lk_layout")
@@ -632,10 +664,143 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
         # MUST mirror the outputs list: segments, template, runtime.
         return io.NodeOutput(plan, template, runtime)
 
+
+_REHASH_MODES = {
+    "抽卡（每轮自动新 take）": 2,
+    "定格当前 take": 1,
+    "初稿（回到原版）": 0,
+}
+
+
+class MiniMaxH3ShotRehashGH(io.ComfyNode):
+    """单镜抽卡：对分镜序列中的一批镜（镜号表，单个与区间混合）做 take 级
+    重掷，其余镜缓存不动。
+
+    三模式（用户不管理任何数字）：
+    * 抽卡 —— 每跑一轮自动出一个新 take（内部计数走项目束台账跨轮记忆）；
+    * 定格当前 take —— 锁住最近一次抽中的 take（缓存命中，跑多少遍端多少遍）；
+    * 初稿 —— 回到最初的版本。
+    默认 = 定格（2026-11-22 防呆定案）：残留镜号表在默认档零成本零惊变，
+    抽卡须显式选用（前端有激活徽标常驻提示）。
+    与镜头提示词/时长的修改正交（可同时生效）；可链式叠加多个本节点对多个
+    镜各自抽卡。全局种子请保持 fixed——本节点与全局种子是两套互不干扰的机制。"""
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="LKH3ShotRehash",
+            display_name="MiniMaxH3 单镜抽卡（LK）",
+            category=NODE_CATEGORY,
+            description=(
+                "Per-shot take reroll for the LK long-video pipeline: pick a shot, "
+                "gacha new takes automatically, freeze the one you like, or revert "
+                "to the original. Everything else stays cache-hit. Chain it upstream "
+                "of BOTH the draft arm and the refine arm — if only the draft arm "
+                "sees it, the refine arm's review decode falls back to the whole film."
+            ),
+            inputs=[
+                io.Custom(SEGMENT_TYPE).Input(
+                    "segments",
+                    display_name="分段计划",
+                    tooltip="接 编排节点（或上级单镜抽卡节点）的 分段计划 输出。",
+                ),
+                io.String.Input(
+                    "shot_selection",
+                    default="",
+                    display_name="重跑镜号表",
+                    tooltip="管理本轮对分镜的重跑：支持单个与区间混合，如 7,12,14-20（中英文逗号/分号、连字符/破折号/波浪线、全角数字均可）。"
+                    "所选镜按下方模式统一处理；不同镜要不同模式 = 再串一个本节点。"
+                    "镜号 = 链上展开序号（分镜组/散点分镜展开出的镜同样适用）。"
+                    "留空 = 本轮不重跑（其余镜全命中）；数字错误/越界静默忽略。草稿审片节点会自动解码这里列出的镜。",
+                ),
+                io.Combo.Input(
+                    "mode",
+                    options=list(_REHASH_MODES),
+                    # 默认定格（2026-11-22 用户拍板防呆）：残留镜号表不再每轮
+                    # 烧算力/静默改内容——抽卡成为显式选择。value 字符串原样
+                    # （mode 不进 spec，翻默认零缓存换代）；现役画布已保存的
+                    # widgets_values 优先于此默认，需手动切一次定格并保存。
+                    default="定格当前 take",
+                    tooltip="抽卡 = 每跑一轮自动换一个新 take（表内镜每轮重采——仅审片迭代时显式选用）；"
+                            "定格当前 = 锁住最近抽中的 take（默认安全档：残留表全命中）；初稿 = 回到原版。",
+                ),
+            ],
+            outputs=[
+                io.Custom(SEGMENT_TYPE).Output(
+                    display_name="分段计划",
+                    tooltip="应用重掷后的分段计划 — 接 分段引导/二跑分段精修，或再串下一个单镜抽卡节点。",
+                ),
+            ],
+        )
+
+    @classmethod
+    def fingerprint_inputs(cls, **kwargs):
+        # NaN ≠ NaN（且每次调用产生新对象）→ ComfyUI 每队列都判定本节点
+        # 「已变化」→ 跨队列必重执行。真实机理（对抗复审 #7 修正）：本节点
+        # 重执行使其输出 plan 每队列新对象 → 签名传染强制下游整链（一跑/
+        # 放大/二跑/解码）每队列换键重跑——未变镜由项目束缓存兜底命中，
+        # 抽卡的 take 推进与审片解码因此每轮都真实发生。
+        return float("nan")
+
+    @classmethod
+    def execute(cls, segments, shot_selection, mode):
+        if not isinstance(segments, dict) or not segments.get("segments"):
+            raise ValueError("单镜抽卡需要接 编排节点（或上级单镜抽卡节点）的 分段计划 输入。")
+        count = len(segments.get("segments") or [])
+        # 静默语义（用户定案）：留空/数字错误/越界统统静默处理——迭代队列
+        # 绝不让重跑表格式掀翻；本节点不重跑 = 纯直通，其余镜照常命中。
+        shots = _parse_shot_selection(shot_selection, count, strict=False)
+        if not shots:
+            logging.info("[LKH3] 重跑镜号表为空或全部无效——本轮不重跑（其余镜全命中）")
+            # 空表 = 非抽卡轮：复位与下方显式盖章同规（R1-A P3-5）——直通对象
+            # 若带外来 heal_defer/rehash_resolved 残留，会被本轮静默继承。
+            out = dict(segments)
+            out.pop("rehash_resolved", None)
+            out["heal_defer"] = False
+            return io.NodeOutput(out)
+        plan = dict(segments)
+        # 本轮 range 外的镜号：条目写入但休眠（本轮不执行该镜）——扩 起始/结束
+        # 镜头 或整片跑时兑现；静默告警提示，绝不报错（迭代队列容忍度定案）。
+        _run_range = plan.get("range") or {}
+        _rs = int(_run_range.get("start") or 1)
+        _re = int(_run_range.get("end") or count)
+        _outside = [n for n in shots if not (_rs <= n <= _re)]
+        if _outside:
+            logging.warning(
+                "[LKH3] 重跑镜号表：镜 %s 在本轮范围（镜头%s-%s）之外——本轮不生效"
+                "（扩 起始/结束镜头 或整片跑时兑现）", _outside, _rs, _re,
+            )
+        rmap = dict(plan.get("rehash_map") or {})
+        # 防呆（R1 深审）：残留/手改的 mode 串（如未来改标签后的旧画布）直接
+        # 下标会掀翻迭代队列——回落「定格当前」（新默认档，零成本零惊变）并告警。
+        mode_val = _REHASH_MODES.get(mode)
+        if mode_val is None:
+            logging.warning("[LKH3] 未知抽卡模式 %r——回落「定格当前 take」", mode)
+            mode_val = 1
+        for shot_i in shots:
+            rmap[str(shot_i)] = mode_val
+        plan["rehash_map"] = rmap
+        # 抽卡轮顺延音频治愈（2026-11-23 用户拍板候选1）：抽卡迭代审的是内容，
+        # 接缝音频是次要诉求——本轮下游零成本（承接路由服务旧内容+单边界硬切），
+        # 治愈被压制（下游不逐镜音频重采）。锁版轮（表清空/定格/初稿）不盖章 →
+        # 治愈恢复，承接+治愈一轮收敛全片无缝。
+        if mode_val == 2:
+            plan["heal_defer"] = True
+        else:
+            # 显式复位（R1 深审 F4）：盖章必须是【本节点输出的完整事实】而非
+            # 「只在抽卡时补写」——外来 plan / 手改 JSON 残留的 heal_defer=True
+            # 会被锁版轮静默继承，治愈永久压制。写 False 而非 pop：runner 只读
+            # 真值，两种写法等价，显式 False 让审计一目了然。
+            plan["heal_defer"] = False
+        plan.pop("rehash_resolved", None)  # 新模式进来 → 采样器需重新解析
+        logging.info("[LKH3] 单镜抽卡：镜头 %s 模式=%s", shots, mode)
+        return io.NodeOutput(plan)
+
+
 class MiniMaxH3ShotGH(io.ComfyNode):
     """One shot of the long video: duration, prompt, reference media and
     per-shot LoRA rows (managed by the panel through ``shot_json``).
-    Output chains through 前序分镜/分镜序列 into the composer.
+    Output chains through the 分镜序列 wire into the composer.
     """
 
     @classmethod
@@ -647,7 +812,7 @@ class MiniMaxH3ShotGH(io.ComfyNode):
             description="One long-video shot. Media arrives through the link sockets; LoRA rows are managed by the panel.",
             inputs=[
                 io.Int.Input(
-                    "duration", default=5, min=2, max=30, step=1,
+                    "duration", default=5, min=1, max=15, step=1,
                     tooltip="Shot length in seconds (snapped to the model's frame grid).",
                 ),
                 io.String.Input("prompt", multiline=True, dynamic_prompts=True, default=""),
@@ -672,14 +837,14 @@ class MiniMaxH3ShotGH(io.ComfyNode):
                 # original index - the chain input is purely additive.
                 io.Custom("LK_H3_SHOT_GROUP").Input(
                     "group_in", optional=True,
-                    display_name="前序分镜",
+                    display_name="分镜序列",
                     tooltip="接上一个 分镜 或 分镜组 的「分镜序列」输出——本镜排在序列尾。",
                 ),
             ],
             outputs=[
                 io.Custom("LK_H3_SHOT_GROUP").Output(
                     display_name="分镜序列",
-                    tooltip="以本镜结尾的分镜序列。接下一镜/组的 前序分镜，或接 Composer 的 分镜序列。",
+                    tooltip="以本镜结尾的分镜序列。接上一镜/组的 分镜序列，或接 Composer 的 分镜序列。",
                 ),
             ],
         )
@@ -692,7 +857,7 @@ class MiniMaxH3ShotGH(io.ComfyNode):
                 ref_audio_1=None, ref_audio_2=None, ref_audio_3=None,
                 shot_json="", group_in=None):
         if group_in is not None and not isinstance(group_in, list):
-            raise ValueError("前序分镜 输入必须是分镜序列（请连接上一个 分镜/分镜组 的「分镜序列」输出）。")
+            raise ValueError("分镜序列 输入必须是分镜链（请连接上一个 分镜/分镜组 的「分镜序列」输出）。")
         loras = []
         audio_mode = ""
         try:
@@ -729,14 +894,36 @@ GROUP_MAX_SHOTS = 3
 MAX_SHOT_LORAS = 4
 
 
-def _load_video_by_name(name):
-    """按 input 目录文件名加载 V3 Video 对象（分镜组弹出镜上传通道）。"""
+def _load_video_by_name(name, source="分镜组", label=""):
+    """按 input 目录文件名加载 V3 Video 对象（分镜组/矩阵分镜台上传通道）。
+
+    VideoFromFile 惰性打开、构造期不校验文件存在性——缺失文件必须在这里
+    预检拦截，否则 dangling 对象带病进链（原「加载失败（跳过）」日志分支
+    因此永不触发）。存在但损坏的文件构造期无法发现，由消费端
+    _load_video_object 兜底告警。"""
     if not name or name == "(none)":
         return None
     try:
-        return VideoFromFile(folder_paths.get_annotated_filepath(name))
+        path = folder_paths.get_annotated_filepath(name)
+        if not os.path.exists(path):
+            logging.warning("[LKH3] %s：%s参考视频 %s 不存在（跳过）", source, label, name)
+            return None
+        return VideoFromFile(path)
     except Exception as exc:
-        logging.info("[LKH3] 分镜组：参考视频 %s 加载失败（跳过）：%s", name, exc)
+        logging.warning("[LKH3] %s：%s参考视频 %s 加载失败（跳过）：%s", source, label, name, exc)
+        return None
+
+
+def _safe_media_load(loader, kind, label, name):
+    """单媒体槽位容错：加载失败只跳过该槽位并按行归属告警，不炸节点。
+
+    矩阵分镜台与分镜组共用；视频走 _load_video_by_name（自带存在性预检
+    与告警，不会抛到这里）。KeyboardInterrupt/SystemExit 等 BaseException
+    不拦；MemoryError/OOM 归入跳过——单文件失败不该炸整片。"""
+    try:
+        return loader(name)
+    except Exception as exc:
+        logging.warning("[LKH3] %s 的%s「%s」加载失败（跳过）：%s", label, kind, name, exc)
         return None
 
 
@@ -781,14 +968,16 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
     时长/音频模式/LoRA），参考默认「继承主分镜」，需要不同的参考时
     用卡片里的 ＋图片/＋视频/＋音频/＋首帧/＋尾帧 按钮上传（lanxi 操作台
     同款按钮驱动方式）。输出 = 上游链 + 本组活动分镜（prompt 非空或有媒体
-    才算活动），接到 Composer 的「分镜序列」口；多节点首尾相接即完整片顺序。
+    才算活动；参考媒体全部加载失败的行同样按参与门消失），接到 Composer
+    的「分镜序列」口；多节点首尾相接即完整片顺序。矩阵分镜台对同类行
+    （加载失败）则保留原位为空镜以保束稳定——两节点口径差异见各自 docstring。
     """
 
     @classmethod
     def define_schema(cls):
         inputs = [
             io.Custom("LK_H3_SHOT_GROUP").Input(
-                "group_in", optional=True, display_name="前序分镜",
+                "group_in", optional=True, display_name="分镜序列",
                 tooltip="链接上一个分镜组的输出（多组首尾相接）。组链传递顺序与参考上下文：各镜「参考」开关默认「继承」，无自己连线/上传时自动取链上就近声明的参考；提示词/LoRA/音频模式/首尾帧等参数永不跨组。",
             ),
             io.String.Input(
@@ -811,7 +1000,7 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
             outputs=[
                 io.Custom("LK_H3_SHOT_GROUP").Output(
                     display_name="分镜序列",
-                    tooltip="本组活动分镜 + 前序分镜 组成的分镜序列。接下一镜/组的 前序分镜，或接 Composer 的 分镜序列。",
+                    tooltip="本组活动分镜 + 上游链 组成的分镜序列。接上一镜/组的 分镜序列，或接 Composer 的 分镜序列。",
                 ),
             ],
         )
@@ -819,7 +1008,7 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
     @classmethod
     def execute(cls, group_in=None, group_json=""):
         if group_in is not None and not isinstance(group_in, list):
-            raise ValueError("前序分镜 输入必须是分镜序列（请连接上一个 分镜/分镜组 的「分镜序列」输出）。")
+            raise ValueError("分镜序列 输入必须是分镜链（请连接上一个 分镜/分镜组 的「分镜序列」输出）。")
 
         # 面板状态：三行（缺行用默认值容错，风格同 LKH3Shot 的解析）。弹出镜
         # 的参考媒体是卡片按钮上传的文件名（lanxi 操作台同款按钮驱动）。
@@ -849,8 +1038,10 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
             if shot_audio not in ("lock_source", "reference_only", "native"):
                 shot_audio = ""
             try:
-                duration = max(2, min(30, int(row.get("duration") or 5)))
-            except (TypeError, ValueError):
+                # 显式缺省判定（or 会把合法 0 当缺省）——0 钳到下界，与矩阵台
+                # 同款；分镜组与矩阵台对 0 的产物一致（都是 MIN_DURATION）。
+                duration = max(MIN_DURATION, min(MAX_DURATION, int(row.get("duration") or 5)))
+            except (TypeError, ValueError, OverflowError):
                 duration = 5
             states.append({
                 "duration": duration,
@@ -873,14 +1064,19 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
         main_first = main_last = None
         if states[0]["images"] or states[0]["videos"] or states[0]["audios"] \
                 or states[0]["first_frame"] or states[0]["last_frame"]:
-            main_images = [img for img in (_load_image_file(name) for name in states[0]["images"])
+            main_images = [img for img in (_safe_media_load(_load_image_file, "参考图", "分镜组 分镜1", name)
+                                           for name in states[0]["images"])
                            if img is not None]
-            main_videos = [vid for vid in (_load_video_by_name(name) for name in states[0]["videos"])
+            main_videos = [vid for vid in (_load_video_by_name(name, label="分镜1 的")
+                                           for name in states[0]["videos"])
                            if vid is not None]
-            main_audios = [aud for aud in (_load_audio_file(name) for name in states[0]["audios"])
+            main_audios = [aud for aud in (_safe_media_load(_load_audio_file, "参考音频", "分镜组 分镜1", name)
+                                           for name in states[0]["audios"])
                            if aud is not None]
-            main_first = _load_image_file(states[0]["first_frame"]) if states[0]["first_frame"] else None
-            main_last = _load_image_file(states[0]["last_frame"]) if states[0]["last_frame"] else None
+            main_first = _safe_media_load(_load_image_file, "首帧", "分镜组 分镜1", states[0]["first_frame"]) \
+                if states[0]["first_frame"] else None
+            main_last = _safe_media_load(_load_image_file, "尾帧", "分镜组 分镜1", states[0]["last_frame"]) \
+                if states[0]["last_frame"] else None
 
         shots_out = [item for item in (group_in or []) if isinstance(item, dict)]
         kept, skipped = [], []
@@ -951,14 +1147,19 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
                 continue
 
             # 加载弹出镜自己上传的参考（继承模式下为空列表，不产生 IO）。
-            loaded_images = [img for img in (_load_image_file(name) for name in state["images"])
+            loaded_images = [img for img in (_safe_media_load(_load_image_file, "参考图", f"分镜组 分镜{n}", name)
+                                             for name in state["images"])
                              if img is not None]
-            loaded_videos = [vid for vid in (_load_video_by_name(name) for name in state["videos"])
+            loaded_videos = [vid for vid in (_load_video_by_name(name, label=f"分镜{n} 的")
+                                             for name in state["videos"])
                              if vid is not None]
-            loaded_audios = [aud for aud in (_load_audio_file(name) for name in state["audios"])
+            loaded_audios = [aud for aud in (_safe_media_load(_load_audio_file, "参考音频", f"分镜组 分镜{n}", name)
+                                             for name in state["audios"])
                              if aud is not None]
-            loaded_first = _load_image_file(state["first_frame"]) if state["first_frame"] else None
-            loaded_last = _load_image_file(state["last_frame"]) if state["last_frame"] else None
+            loaded_first = _safe_media_load(_load_image_file, "首帧", f"分镜组 分镜{n}", state["first_frame"]) \
+                if state["first_frame"] else None
+            loaded_last = _safe_media_load(_load_image_file, "尾帧", f"分镜组 分镜{n}", state["last_frame"]) \
+                if state["last_frame"] else None
             # 参考继承判定只看图/视频/音频——首尾帧是锚定件不参与继承
             # （tooltip 口径），只传了首帧的分镜 2/3 仍应继承主镜参考。
             has_own = bool(loaded_images or loaded_videos or loaded_audios)
@@ -997,7 +1198,8 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
                 "refs_source": refs_source,
             })
         if skipped:
-            logging.info("[LKH3] 分镜组：跳过无内容的 %s", "、".join(skipped))
+            logging.info("[LKH3] 分镜组：跳过 %s（无内容，或参考媒体全部加载失败后为空）",
+                         "、".join(skipped))
         if kept or shots_out:
             logging.info(
                 "[LKH3] 分镜组：活动 %s%s",
@@ -1005,3 +1207,335 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
                 f"（含上游 {len(shots_out) - len(kept)} 镜）" if len(shots_out) > len(kept) else "",
             )
         return io.NodeOutput(shots_out)
+
+
+class MiniMaxH3ShotMatrixGH(io.ComfyNode):
+    """矩阵分镜台：整片分镜收纳在一个节点里，前端网格 tile + 弹窗编辑。
+
+    逐镜状态经隐藏 ``matrix_json`` widget 序列化（面板双镜像 properties +
+    widget，分镜组面板同款基建），行数无上限。参考媒体走文件名通道（卡片
+    按钮上传，分镜组同款语义），队列时按名加载——单个文件缺失只跳过该
+    槽位并告警，不炸节点（行归属写进日志）。
+
+    参考继承 = 「跟随就近」（逐行显式开启；字段缺失 = 关闭——旧画布升级
+    零重采，新行由面板默认写入）：本镜未上传参考时，自动沿用链上最近一个
+    声明了参考的镜（含上游分镜组/散点链）。静音行的声明保留——其原参考
+    仍供下游继承，静音对继承下游零级联；stub 本身零参考。
+
+    静音 = 软删除：行保持原位（位置喂 media_hashes 按位查表与 seed 偏移；
+    且 film_identity 含 segment_count，束目录不换），内容坍缩成统一的
+    1 秒空镜 stub——本轮其余镜缓存全不动；其下游在下轮按新 stub 世代收敛
+    重采一次（锚点 2026-11-22 起最新写入获胜，与编辑收敛同款语义），
+    恢复时原字段原样回来。
+    硬删除才会动位置：segment_count 变化 → film_key 变化 → 整片搬到新束、
+    全部镜重采。无内容的行透明（分镜组同款参与门），静音与否都不占
+    时间轴槽位。与分镜组的口径分叉：本台「有内容但媒体全部加载失败」的
+    行保持原位为空镜（segment_count/film_key 不漂移，缓存最优）；分镜组
+    同类行按参与门消失。
+
+    「文档导入」输入（doc_bind）仅作绑定声明——供文档导入分镜面板在
+    「导入写入」时沿线定位本台，队列时忽略；分镜仍只来自面板 matrix_json。
+    """
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="LKH3ShotMatrix",
+            display_name="MiniMaxH3 矩阵分镜台（LK）",
+            category=NODE_CATEGORY,
+            description=(
+                "Whole-film shot matrix in one node: grid tiles + popup editor "
+                "on the panel.  Mute = soft delete (1s empty stub keeps the "
+                "shot's position and the film's bundle — cache-safe and "
+                "reversible); hard delete changes the film identity "
+                "(segment_count) and re-samples the WHOLE film into a new "
+                "bundle."
+            ),
+            inputs=[
+                io.Custom("LK_H3_SHOT_GROUP").Input(
+                    "group_in", optional=True,
+                    display_name="分镜序列",
+                    tooltip="链接上一个 分镜/分镜组/矩阵分镜台 的「分镜序列」输出——本台的分镜排在序列尾。",
+                ),
+                io.Custom("LK_H3_DOC_BIND").Input(
+                    "doc_bind", optional=True,
+                    display_name="文档导入",
+                    tooltip="绑定声明：接 文档导入分镜 的「绑定矩阵台」输出——其「导入写入」按钮沿这根线定位本台并写入面板分镜。仅作绑定，队列时忽略。",
+                ),
+                io.String.Input(
+                    "matrix_json", default="", optional=True, extra_dict={"hidden": True},
+                    tooltip="Per-shot matrix state (managed by the panel)",
+                ),
+            ],
+            outputs=[
+                io.Custom("LK_H3_SHOT_GROUP").Output(
+                    display_name="分镜序列",
+                    tooltip="上游链 + 本台分镜（静音镜以 1 秒空镜占位）组成的分镜序列。接上一镜/组的 分镜序列，或接 Composer 的 分镜序列。",
+                ),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, group_in=None, matrix_json="", doc_bind=None):
+        # doc_bind 仅是文档导入面板的绑定声明（「导入写入」按钮沿线定位本台），
+        # 队列时收下即忽略——分镜内容只来自 matrix_json（面板单一事实源）。
+        del doc_bind
+        if group_in is not None and not isinstance(group_in, list):
+            raise ValueError("分镜序列 输入必须是分镜链（请连接上一个 分镜/分镜组/矩阵分镜台 的「分镜序列」输出）。")
+
+        rows = []
+        parsed = None
+        try:
+            parsed = json.loads(matrix_json) if isinstance(matrix_json, str) and matrix_json.strip() else {}
+        except (TypeError, ValueError):
+            parsed = None
+        if parsed is None and isinstance(matrix_json, str) and matrix_json.strip():
+            # 语法错误 / 字面 null（手改 JSON 才会出现）：与标量/对象形同款留痕。
+            logging.warning("[LKH3] 矩阵分镜台：matrix_json 解析失败，全部行按透明处理。")
+        if isinstance(parsed, dict):
+            rows = parsed.get("shots") or []
+        elif isinstance(parsed, list):
+            rows = parsed
+        elif parsed is not None:
+            # 顶层标量（手改 JSON 才会出现）：与对象形同款留痕，不静默。
+            logging.warning("[LKH3] 矩阵分镜台：matrix_json 既非对象也非数组，全部行按透明处理。")
+        if rows and not isinstance(rows, list):
+            # {"shots": {...}} 对象形（手改 JSON 才会出现）：静默空链最难排查，留痕。
+            logging.warning("[LKH3] 矩阵分镜台：matrix_json 的 shots 不是数组，全部行按透明处理。")
+            rows = []
+
+        def _name_list(value):
+            if not isinstance(value, list):
+                return []
+            return [str(item).strip() for item in value if str(item or "").strip()]
+
+        def _has_content(row):
+            return bool(str(row.get("prompt") or "").strip()) \
+                or _name_list(row.get("images")) or _name_list(row.get("videos")) \
+                or _name_list(row.get("audios")) \
+                or str(row.get("first_frame") or "").strip() \
+                or str(row.get("last_frame") or "").strip()
+
+        kept, skipped, muted = [], [], []
+        chain = [item for item in (group_in or []) if isinstance(item, dict)]
+        # 「跟随就近」声明指针：上游链先行——组/散点的 dict 已是解析后的最终
+        # 参考（张量形态）；矩阵行按序更新声明。静音行的声明保留（其原参考
+        # 文件名仍供下游继承——静音对继承下游零级联），但 stub 本身零参考。
+        declared = None
+        for up in reversed(chain):
+            if up.get("images") or up.get("videos") or up.get("audios"):
+                declared = {"images": list(up.get("images") or []),
+                            "videos": list(up.get("videos") or []),
+                            "audios": list(up.get("audios") or [])}
+                break
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict):
+                skipped.append(f"第{i + 1}行(非对象)")
+                continue
+            n = i + 1
+            row_prompt = str(row.get("prompt") or "")
+            if not _has_content(row):
+                # 空行透明（分镜组同款）：静音与否都不占时间轴槽位。
+                skipped.append(f"分镜{n}")
+                continue
+
+            if row.get("muted") is True:
+                # 软删除 stub：duration 地板 = MIN_DURATION（钳位与 widget/
+                # build_plan 同源），prompt 留空 → 继承全片提示词 = 既有
+                # 「无内容的分镜为空镜」语义。均匀 stub 保证静音一万次都是
+                # 同一个键。stub 自身零参考；但本行原参考文件名的「声明」
+                # 保留——下游继承仍取到同一批参考，静音对继承下游零级联。
+                m_images = _name_list(row.get("images"))
+                m_videos = _name_list(row.get("videos"))
+                m_audios = _name_list(row.get("audios"))
+                if m_images or m_videos or m_audios:
+                    # 先加载进局部变量，非空才接管指针——文件全缺失时必须
+                    # 保持原指针（擦成 None 会让静音链上的下游继承被静默换源）。
+                    m_declared = {
+                        "images": [t for t in (_safe_media_load(_load_image_file, "参考图",
+                                                f"矩阵分镜台 分镜{n}(静音继承源)", name)
+                                                for name in m_images) if t is not None],
+                        "videos": [v for v in (_load_video_by_name(name, "矩阵分镜台",
+                                                f"分镜{n} 的") for name in m_videos) if v is not None],
+                        "audios": [a for a in (_safe_media_load(_load_audio_file, "参考音频",
+                                                 f"矩阵分镜台 分镜{n}(静音继承源)", name)
+                                                 for name in m_audios) if a is not None],
+                    }
+                    if m_declared["images"] or m_declared["videos"] or m_declared["audios"]:
+                        declared = m_declared
+                    # 文件全部缺失：声明不成立，指针保持原位（不擦除）。
+                muted.append(f"分镜{n}")
+                chain.append({
+                    "duration": MIN_DURATION,
+                    "prompt": "",
+                    "first_frame": None,
+                    "last_frame": None,
+                    "images": [], "videos": [], "audios": [],
+                    "loras": [],
+                    "audio_mode": "",
+                    "muted": True,
+                })
+                kept.append(f"分镜{n}(静音)")
+                continue
+
+            shot_audio = str(row.get("audio_mode") or "").strip().lower()
+            if shot_audio not in ("lock_source", "reference_only", "native"):
+                shot_audio = ""
+            loras = list(row.get("loras") or [])[:MAX_SHOT_LORAS] if isinstance(row.get("loras"), list) else []
+            raw_duration = row.get("duration")
+            try:
+                # 显式缺省判定：0 是合法输入（钳到下界），不能被 or 当成缺省
+                # （0→5 会与前端 clamp 的 0→1 分歧）。OverflowError 兜 json
+                # 扩展常量 Infinity（int(float('inf')) 会炸出 except 元组）。
+                duration = max(MIN_DURATION, min(MAX_DURATION,
+                            5 if raw_duration in (None, "") else int(raw_duration)))
+            except (TypeError, ValueError, OverflowError):
+                duration = 5
+            loaded_images = [img for img in (_safe_media_load(_load_image_file, "参考图",
+                                             f"矩阵分镜台 分镜{n}", name)
+                                             for name in _name_list(row.get("images")))
+                             if img is not None]
+            loaded_videos = [vid for vid in (_load_video_by_name(name, "矩阵分镜台", f"分镜{n} 的")
+                             for name in _name_list(row.get("videos")))
+                             if vid is not None]
+            loaded_audios = [aud for aud in (_safe_media_load(_load_audio_file, "参考音频",
+                                             f"矩阵分镜台 分镜{n}", name)
+                                             for name in _name_list(row.get("audios")))
+                             if aud is not None]
+            first_name = str(row.get("first_frame") or "").strip()
+            last_name = str(row.get("last_frame") or "").strip()
+            loaded_first = _safe_media_load(_load_image_file, "首帧", f"矩阵分镜台 分镜{n}", first_name) \
+                if first_name else None
+            loaded_last = _safe_media_load(_load_image_file, "尾帧", f"矩阵分镜台 分镜{n}", last_name) \
+                if last_name else None
+            # 参考解析：自己上传 > 跟随就近（声明指针，含上游链与静音行保留
+            # 的声明）> 空。独立行也更新声明——它上传的参考对下游同样是
+            # 场景声明（独立只约束本行的回退，不剥夺声明权）。
+            # 字段缺失 = 继承关闭（旧画布升级零重采——旧行保持原条件化）；
+            # 显式 true 才跟随就近（新行由面板默认写入）。
+            inherit_refs = row.get("inherit_refs") is True
+            if loaded_images or loaded_videos or loaded_audios:
+                refs_images, refs_videos, refs_audios = loaded_images, loaded_videos, loaded_audios
+                refs_source = "own"
+                declared = {"images": refs_images, "videos": refs_videos, "audios": refs_audios}
+            elif inherit_refs and declared is not None:
+                refs_images, refs_videos, refs_audios = (
+                    declared["images"], declared["videos"], declared["audios"])
+                refs_source = "inherit"
+            else:
+                refs_images, refs_videos, refs_audios = [], [], []
+                refs_source = "inherit" if inherit_refs else "none"
+            chain.append({
+                "duration": duration,
+                "prompt": row_prompt,
+                "first_frame": loaded_first,
+                "last_frame": loaded_last,
+                "images": refs_images,
+                "videos": refs_videos,
+                "audios": refs_audios,
+                "loras": loras,
+                "audio_mode": shot_audio,
+                "refs_source": refs_source,
+            })
+            kept.append(f"分镜{n}")
+        if skipped:
+            logging.info("[LKH3] 矩阵分镜台：跳过无内容的 %s", "、".join(skipped))
+        if muted:
+            logging.info(
+                "[LKH3] 矩阵分镜台：%s 已静音（1 秒空镜占位，原内容保留在面板，解除静音即恢复）",
+                "、".join(muted),
+            )
+        if kept or chain:
+            logging.info(
+                "[LKH3] 矩阵分镜台：活动 %s%s",
+                "、".join(kept) or "（无）",
+                f"（含上游 {len(chain) - len(kept)} 镜）" if len(chain) > len(kept) else "",
+            )
+        return io.NodeOutput(chain)
+
+
+class MiniMaxH3DocImportGH(io.ComfyNode):
+    """文档导入分镜：格式性文档（md/txt/docx）→ 矩阵分镜台 rows + Composer 外壳。
+
+    导入语义（2026-11-23 用户定案：**导入即结果**）——文档为唯一权威：
+    行数 = 文档块数，prompt/时长/外壳一律以文档覆盖，台面现有行的参考
+    媒体/LoRA/静音旗随导入清除（前端确认框明示）。原三态对账/主权机制
+    退役（学习成本 > 收益；节点未发布无兼容包袱）。
+
+    队列纯 passthrough（不变量：**队列永不写面板**——ComfyUI 执行结果无法
+    回流 widget，导入是面板动作）。节点常驻工作流承载导入记录：
+
+    「绑定矩阵台」输出（doc_bind）= 绑定声明线：面板在「导入写入」时沿线
+    定位目标矩阵台（线是绑定语义，不是队列数据流），不连线回落目标下拉。
+
+    解析与对账在 gh.doc_import（纯函数）；面板经路由调用，写入复用矩阵
+    面板自己的收敛路径（矩阵台本体仅加可选 doc_bind 输入口，execute 忽略）。
+    """
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="LKH3DocImport",
+            display_name="MiniMaxH3 文档导入分镜（LK）",
+            category=NODE_CATEGORY,
+            description=(
+                "Import a formatted script document (md/txt/docx) into the "
+                "shot matrix: blocks -> matrix rows, shell -> Composer "
+                "film_prompt.  Import is the result - the document is the "
+                "single authority: row count = doc blocks; prompt/duration/"
+                "shell are overwritten from the document.  清空分镜参考=否 "
+                "keeps same-position rows' reference media (revised-script "
+                "workflow)."
+            ),
+            inputs=[
+                io.String.Input(
+                    "import_state", default="", optional=True,
+                    extra_dict={"hidden": True},
+                    tooltip="Import ledger (managed by the panel)",
+                ),
+                io.Boolean.Input(
+                    "clear_refs", default=True,
+                    tooltip="导入时是否清空台面现有行的参考资产（参考图/参考视频/参考音频/首尾帧/LoRA/静音标记）。"
+                            "是（默认）= 全部清除，台面完全以文档为准；否 = 同序号行保留这些资产——"
+                            "修订同一部片的文档时免重传参考。导入全新脚本请保持「是」："
+                            "否则旧片参考会错挂到新片前 N 行，直接污染条件化。",
+                ),
+            ],
+            outputs=[
+                io.String.Output(
+                    display_name="外壳提示词",
+                    tooltip="最近一次成功导入的外壳原文快照（film_prompt 转输入可接；"
+                            "不接线也不影响导入——面板直写 Composer）。未导入时为空。",
+                ),
+                io.Custom("LK_H3_DOC_BIND").Output(
+                    "doc_bind",
+                    display_name="绑定矩阵台",
+                    tooltip="绑定声明：接目标 矩阵分镜台 的「文档导入」输入。「导入写入」沿这根线"
+                            "定位矩阵台并写入其面板分镜；不连线时面板回落到目标下拉。"
+                            "不参与队列数据流（队列时仅回放绑定目标 id）。",
+                ),
+            ],
+        )
+
+    @classmethod
+    def execute(cls, import_state="", clear_refs=True):
+        # 纯 passthrough：只回放账本里的外壳快照与绑定目标 id，绝不写任何面板
+        # 状态（绑定线的目标解析发生在面板按钮按下时，不在队列里）。
+        shell_text = ""
+        bind_marker = ""
+        try:
+            ledger = json.loads(import_state) if isinstance(import_state, str) and import_state.strip() else None
+        except (TypeError, ValueError):
+            ledger = None
+        if isinstance(ledger, dict):
+            shell_text = str(ledger.get("baseline_shell") or "")
+            target = ledger.get("target")
+            if isinstance(target, dict):
+                bind_marker = str(target.get("matrix_id") or "")
+        if shell_text:
+            logging.info(
+                "[LKH3] 文档导入分镜：队列透传外壳快照（%d 字符）",
+                len(shell_text),
+            )
+        # 输出顺序镜像 outputs：外壳提示词、绑定矩阵台。
+        return io.NodeOutput(shell_text, bind_marker)

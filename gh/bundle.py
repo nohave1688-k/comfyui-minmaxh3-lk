@@ -29,6 +29,8 @@ import time
 import folder_paths
 import torch
 
+from .core import CARRY_AUDIO_STEPS, CARRY_TOKENS
+
 MANIFEST_NAME = "manifest.json"
 PASS_FIRST = "first"
 PASS_SECOND = "second"
@@ -76,6 +78,21 @@ def canonical_hash(payload) -> str:
 def pair_hash(video, audio) -> str:
     """Hash of a latent pair (the carry-chain link between segments)."""
     return f"{sha256_tensor(video)[:16]}:{sha256_tensor(audio)[:16]}"
+
+
+def carry_tail(video, audio):
+    """续接内容的唯一定义：上一镜输出的末 CARRY_TOKENS 视频 token +
+    末 CARRY_AUDIO_STEPS 音频步 —— 恰为 _carry_latent 实际消费的窗口。
+
+    锚点落盘与缓存键的 carry 哈希【必须】共用本切片（口径唯一）。2026-11-21
+    根治：此前锚点落盘把 [..., -7:] 切在了宽度维上（视频 latent 时间维是
+    dim2，末维是 W），存出 (T_整镜, H, 7) 的窄条；而缓存键按【整窗】哈希 ——
+    两套口径永不相遇，锚点分支的 ledger 规则永假，锚点库整体死锁，编辑任意
+    分镜照样级联重采下游全部镜头。对已切片输入幂等（锚点路径的 carry 就是
+    锚点自身，再切片结果不变），锚定命中与链式续接因此产出同一个键。"""
+    v = video[:, :, -min(CARRY_TOKENS, int(video.shape[2])):, :, :]
+    a = audio[..., -min(CARRY_AUDIO_STEPS, int(audio.shape[-1])):]
+    return v, a
 
 
 # ------------------------------------------------------------ bundle paths
@@ -541,7 +558,15 @@ def spec_hash(plan, index: int, seg_seed: int, sampling: dict, pass_name: str) -
     """Content hash of ONE segment's full conditioning contract: the segment
     spec, film-level params, this segment's absolute seed, and (second pass)
     the refine recipe.  Changing any of these must miss this segment only."""
+    return canonical_hash(_spec_payload(plan, index, seg_seed, sampling, pass_name))
+
+
+def _spec_payload(plan, index: int, seg_seed: int, sampling: dict, pass_name: str) -> dict:
+    """spec_hash 摘要前的载荷字典（独立出来供字节级兼容测试）。
+    rehash（单镜抽卡 take）仅在非零时进载荷——0 缺席保证与旧版（无重掷特性
+    时代码）的载荷逐字节同构：本特性升级对存量缓存零失效。"""
     segment = plan["segments"][index]
+    _rehash_v = int((plan.get("rehash_map") or {}).get(str(index + 1), 0))
     spec = {
         "pass": pass_name,
         "segment": {
@@ -554,6 +579,9 @@ def spec_hash(plan, index: int, seg_seed: int, sampling: dict, pass_name: str) -
         # 字段只是文件名串，内容盲——换参考图必须通过这里才能 miss。
         "media": (plan.get("media_hashes") or {}).get(str(index + 1)),
         "seed": int(seg_seed),
+        # 单镜抽卡 take（composer 后的单镜抽卡节点解析值）：非零才进载荷
+        #（0 缺席 = 与旧版载荷逐字节同构，升级零缓存失效）。
+        **(({"rehash": _rehash_v}) if _rehash_v else {}),
         "film": {
             key: plan.get(key)
             for key in ("film_prompt",) if plan.get(key) is not None
@@ -567,7 +595,42 @@ def spec_hash(plan, index: int, seg_seed: int, sampling: dict, pass_name: str) -
         },
         "sampling": sampling,
     }
-    return canonical_hash(spec)
+    return spec
+
+
+def plan_content_hash(plan, index: int, seed_base: int, take: int = 0) -> str:
+    """计划侧内容身份（2026-11-26 用户定案「匹配机制」）：对【计划/内容侧】字段
+    （段规格、媒体内容 hash、片块、基种子、take）做 canonical 哈希——刻意【不含】
+    采样配方（steps/sampler 等只影响怎么采，不影响「这是哪个剧本」）。
+
+    用途：接力/精修逐镜校验「束内内容代次 vs 当前分段计划」——B 剧本的计划
+    不得搭配 A 剧本的一跑 latent（精修以新计划条件化重绘旧代次内容 = 画面被
+    拉向新剧本而音频 keep 旧剧本的音画异源）。与 spec_hash 的分工：spec=
+    完整重采判据（含配方，配方一变全换代）；plan_hash=剧本身份（跨配方稳定，
+    换步数/采样器不触发失配）。台账条目由一跑 note_segment 写入；legacy 条目
+    无此字段 → 匹配校验跳过（重跑草稿臂后自动生效）。"""
+    segment = plan["segments"][index]
+    spec = {
+        "segment": {
+            key: segment.get(key)
+            for key in ("duration", "prompt", "length", "loras",
+                        "audio_mode",
+                        "first_frame", "last_frame", "images", "videos", "audios")
+        },
+        "media": (plan.get("media_hashes") or {}).get(str(index + 1)),
+        "seed": int(seed_base),
+        **(({"rehash": int(take)}) if int(take) else {}),
+        "film": {
+            key: plan.get(key)
+            for key in ("film_prompt",) if plan.get(key) is not None
+        } | {
+            "width": plan.get("width"), "height": plan.get("height"),
+            "latent_continue": bool(plan.get("latent_continue", True)),
+            "audio_mode": plan.get("audio_mode"),
+            "ref_image_size": plan.get("ref_image_size"),
+        },
+    }
+    return canonical_hash(spec)[:16]
 
 
 def key_of(spec_hash: str, carry_hash: str) -> str:
@@ -625,11 +688,13 @@ def has_segment(bundle_dir: str, pass_name: str, index: int, key: str | None = N
 
 
 # ---------------------------------------------------------------- anchor store
-# 出口锚点库（一跑「续接来源=anchor」）：每个位置的首采尾部（视频末 CARRY_TOKENS
-# 个 token + 音频末 CARRY_AUDIO_STEPS 步）写一次即不可变。编辑任意分镜后：
-# 被编辑的镜重采（carry = 锚点库里的原始上文），其余镜的 carry 哈希不变 →
-# 全部缓存命中 = 「修改任意分镜不影响其他分镜」。锚点是【真实首采 latent】，
-# 不参与生成条件化的合成模板——采样过程与 chained 路径逐位一致。
+# 出口锚点库（一跑「续接来源=anchor」）：每个位置的采样输出尾窗（视频末
+# CARRY_TOKENS 个 token + 音频末 CARRY_AUDIO_STEPS 步），**最新写入获胜**
+# （2026-11-22 语义变更，原为写一次即不可变）。编辑任意分镜后：本轮下游按
+# 旧锚点代次命中（批准窗口），下一轮按新锚点代次链式重采承接——全片一轮
+# 收敛到最新编辑，剪辑点自愈（完整语义见 save_anchor_tail docstring）。
+# 锚点是【真实采样 latent 尾窗】，不参与生成条件化的合成模板——采样过程
+# 与 chained 路径逐位一致。
 
 
 def anchor_path(bundle_dir: str, index: int, film_key: str | None = None) -> str:
@@ -669,14 +734,19 @@ def load_anchor_tail(bundle_dir: str, index: int, film_key: str | None = None):
 
 def save_anchor_tail(bundle_dir: str, index: int, video, audio,
                      film_key: str | None = None) -> bool:
-    """写镜头 index 的锚点尾部。写一次即不可变：已存在时跳过（返回 False），
-    保证编辑重采不会改写锚点、后续镜的 carry 哈希保持稳定。
+    """写镜头 index 的锚点尾部。**最新写入获胜**（2026-11-22 用户语义变更，
+    原为写一次即不可变）：每次采样都覆写为本镜最新输出尾窗。下游镜的
+    ledger 规则（记录 carry 哈希 == 当前锚点哈希）在其后一轮自然失配 →
+    链式重采承接新上文 → 全片一轮收敛到最新编辑，2/3 之间的剪辑点自愈
+    （不再永久钉住旧上下文）。抽卡经济：抽卡迭代轮（range 只含表内镜）每轮
+    只花这些镜——下游不在 range 内不参与评估；与整片预览交错时，抽卡轮推进
+    的锚点代次会在下一个整片轮让下游收敛重采一次（最新写入获胜的收敛语义，
+    R2 深审注记）。force 死参数已删（R1 深审：语义被
+    最新写入获胜吸收，全仓无调用方传）。
 
-    tmp + os.replace 原子写（同 save_segment）：进程中断/断电留下的只能是
-    无人引用的 .tmp，绝不会是会被幂等门锁死的半截锚点（R1-B 发现1）。"""
+    不变量仍由 tmp + os.replace 原子写保证（同 save_segment）：
+    进程中断/断电留下的只能是无人引用的 .tmp，绝不会是半截锚点（R1-B 发现1）。"""
     path = anchor_path(bundle_dir, index, film_key)
-    if os.path.isfile(path):
-        return False
     tmp = path + ".tmp"
     try:
         from safetensors.torch import save_file
@@ -771,12 +841,21 @@ def miss_reason(manifest, pass_name: str, index: int, key: str, spec_hash: str, 
 
 
 def note_segment(manifest: dict, pass_name: str, index: int, *, key, spec_hash, carry_hash,
-                 seed: int, audio_mode: str | None = None) -> None:
+                 seed: int, audio_mode: str | None = None, rehash: int = 0,
+                 plan_hash: str | None = None, regen: int = 0) -> None:
     entries = manifest.setdefault(pass_name, {})
     entries[str(index)] = {
         "key": key, "spec_hash": spec_hash, "carry_hash": carry_hash,
-        "seed": int(seed), "updated": _now(),
+        # seed = 基种子（不含重掷偏移）——锚点重定基判据比较的是它；
+        # rehash 单记，旧台账无此字段视为 0（兼容）。
+        "seed": int(seed), "rehash": int(rehash), "updated": _now(),
         **({"audio_mode": audio_mode} if audio_mode else {}),
+        # 计划侧内容身份（匹配机制）：接力/精修逐镜校验「内容代次 vs 当前计划」。
+        # None（旧调用方）缺席 = 旧台账条目，匹配校验对其跳过。
+        **(({"plan_hash": plan_hash}) if plan_hash else {}),
+        # 计划自适应再生标记（2026-11-26）：regen=1 的条目音频是【再生产物】，
+        # 命中回放必须取缓存音频而非合成当前一跑音频（keep 合成只对非再生窗成立）。
+        **(({"regen": int(regen)}) if regen else {}),
     }
 
 

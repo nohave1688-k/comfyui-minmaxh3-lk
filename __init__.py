@@ -10,6 +10,9 @@ Node roster:
   sockets; shots 2-3 are panel-edited and inherit shot 1's refs by default).
   Groups chain through group_in/group_out and feed the composer's
   分镜组链 input, lifting the 8-shot ceiling.
+* LKH3ShotMatrix — whole-film shot matrix in one node: grid tiles + popup
+  editor.  Mute = soft delete (1s empty stub keeps the shot's position —
+  cache-safe and reversible); hard delete changes film identity and re-samples the whole film into a new bundle.
 * LKH3SegmentGuider — first pass: owns the segmented loop (per-shot
   conditioning + LoRA, latent continuation) and emits its own SAMPLER/SIGMAS.
 * LKH3RefineSegments — second pass: refines the upscaled whole-film latent
@@ -23,6 +26,10 @@ Node roster:
   decode_temporal call into one MP4 via a write-through sink (RAM = one block).
 * LKH3LoadFirstPass — loads the cached first-pass draft from the project bundle as a
   packed AV latent, so the refine arm can run without re-executing the draft sampler.
+* LKH3DocImport — imports a formatted script document (md/txt/docx) into the
+  shot matrix: blocks -> matrix rows, shell -> Composer film_prompt.  The node
+  stays in the workflow as the ownership ledger: manual edits always win over
+  re-imports, updates only touch doc-owned fields and never user media.
 
 The plan socket type is LANXI_H3_SEGMENTS on purpose: plans stay
 interchangeable with the predecessor pack's long-video samplers.
@@ -41,29 +48,38 @@ from .gh import sampling as _gh_sampling
 from .gh import audio_ops as _gh_audio_ops
 from .gh import prompt_optimizer as _gh_prompt_optimizer  # noqa: F401  (registers prompt-optimizer routes)
 from .gh import bundle as _gh_bundle
+from .gh import doc_import as _gh_doc_import
 
-__version__ = "2.0.1"
+_gh_doc_import.register_doc_import_routes()
+
+__version__ = "2.1.0"
 
 NODE_CLASS_MAPPINGS = {
     "LKH3Shot": _gh_nodes.MiniMaxH3ShotGH,
     "LKH3ShotGroup": _gh_nodes.MiniMaxH3ShotGroupGH,
+    "LKH3ShotMatrix": _gh_nodes.MiniMaxH3ShotMatrixGH,
     "LKH3AVLearnedUpscale": _gh_learned_upscale.MiniMaxH3AVLearnedUpscaleGH,
     "LKH3AVDecode": _gh_audio_ops.MiniMaxH3AVDecodeGH,
     "LKH3LoadFirstPass": _gh_long_video.LKH3LoadFirstPassGH,
     "LKH3SegmentGuider": _gh_long_video.MiniMaxH3SegmentGuiderGH,
     "LKH3RefineSegments": _gh_long_video.MiniMaxH3RefineSegmentsGH,
     "LKH3Composer": _gh_nodes.MiniMaxH3ComposerGH,
+    "LKH3ShotRehash": _gh_nodes.MiniMaxH3ShotRehashGH,
+    "LKH3DocImport": _gh_nodes.MiniMaxH3DocImportGH,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "LKH3Shot": "MiniMaxH3分镜（LK）",
     "LKH3ShotGroup": "MiniMaxH3 分镜组（LK）",
+    "LKH3ShotMatrix": "MiniMaxH3 矩阵分镜台（LK）",
     "LKH3AVLearnedUpscale": "MiniMax-H3 AV学习型放大（LK）",
     "LKH3AVDecode": "MiniMax-H3 AV解码出片（LK）",
     "LKH3LoadFirstPass": "MiniMaxH3 一跑接力（LK）",
     "LKH3SegmentGuider": "MiniMax-H3 分段引导（LK）",
     "LKH3RefineSegments": "MiniMax-H3 二跑分段精修（LK）",
     "LKH3Composer": "MiniMaxH3 长视频编排（LK）",
+    "LKH3ShotRehash": "MiniMaxH3 单镜抽卡（LK）",
+    "LKH3DocImport": "MiniMaxH3 文档导入分镜（LK）",
 }
 
 # LoRA list for the per-segment LoRA slots.  ``folder_paths`` is resolved at
@@ -133,9 +149,13 @@ _register_bundle_routes()
 
 logging.basicConfig(level=logging.INFO)
 logging.info(
-    "[LKH3] LK 包 v%s 已加载: %d 个节点（Composer/Shot/ShotGroup/SegmentGuider/RefineSegments/"
-    "AVLearnedUpscale/AVDecode）",
+    "[LKH3] LK 包 v%s 已加载: %d 个节点（Composer/Shot/ShotGroup/ShotMatrix/SegmentGuider/RefineSegments/"
+    "AVLearnedUpscale/AVDecode/LoadFirstPass/ShotRehash/DocImport）",
     __version__, len(NODE_CLASS_MAPPINGS),
 )
+
+# 草稿审片 + aimdo 降级恢复在包加载期执行（S3）：编排节点先于 runner 装载模型——
+# 恢复必须发生在任何模型装载之前才兑现「零失败起步」。
+_gh_long_video._restore_aimdo_degradation()
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS", "WEB_DIRECTORY"]

@@ -84,6 +84,9 @@ AUDIO_LATENT_FPS = 40
 # 三站治愈算术必须同源，改这里一处（勿在模块内硬编码 7/36 字面量）。
 CARRY_TOKENS = 7
 CARRY_AUDIO_STEPS = 36
+# 单镜抽卡重掷偏移的种子步长（质数）：镜级 rehash 计数 × 步长 加到该镜采样
+# 种子上——改计数=换该镜骰子，其余镜不受影响。
+REHASH_SEED_STRIDE = 7919
 MIN_TRAINED_FRAMES = 124
 MAX_TRAINED_FRAMES = 362
 

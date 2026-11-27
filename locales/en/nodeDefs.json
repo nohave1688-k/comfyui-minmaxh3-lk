@@ -112,7 +112,7 @@
         "name": "audio 3"
       },
       "group_in": {
-        "name": "前序分镜",
+        "name": "分镜序列",
         "tooltip": "Chain from the previous 分镜组/散点分镜 分镜序列 output — this shot lands at the chain tail (no need to route through the 分镜 1-8 slots)."
       },
       "shot_json": {
@@ -166,7 +166,7 @@
     "description": "Up to 3 shots in one node: shot 1 keeps the full reference sockets; shots 2-3 are panel-edited and inherit shot 1's references by default.  Output = upstream chain + this group's active shots; chain groups into the Composer's 分镜组链 to lift the 8-shot ceiling.  Project-bundle caching is automatically compatible (same plan channel after flattening).",
     "inputs": {
       "group_in": {
-        "name": "前序分镜",
+        "name": "分镜序列",
         "tooltip": "Output of the previous shot group (chain end-to-end).  The chain carries order and the reference context: each shot's 参考 toggle defaults to inherit, pulling the nearest declared upstream references when the shot has no own wiring; prompts/LoRA/audio modes/first-last frames never cross groups."
       },
       "group_json": {
@@ -181,6 +181,30 @@
       }
     }
   },
+  "LKH3ShotMatrix": {
+    "display_name": "MiniMaxH3 Shot Matrix (LK)",
+    "description": "The whole film's shots in one node: grid tiles + popup editor on the panel, no per-node shot cap.  Mute = soft delete - the shot keeps its position and queues as a 1-second empty-prompt stub (other shots stay cache-hit this round; their downstream converges next round with the new stub generation - reversible); hard delete shifts every later shot's position and re-samples them.  Reference media uploads through card buttons (shot-group semantics); chains into the Composer's 分镜序列.",
+    "inputs": {
+      "group_in": {
+        "name": "分镜序列",
+        "tooltip": "Output of the previous shot/shot-group/shot-matrix (chain end-to-end) - this matrix's shots append to the sequence tail."
+      },
+      "doc_bind": {
+        "name": "文档导入",
+        "tooltip": "Binding declaration: connect the Doc Import node's 绑定矩阵台 output - its 导入写入 button follows this wire to locate this matrix and write panel rows into it.  Binding only; ignored at queue time."
+      },
+      "matrix_json": {
+        "name": "矩阵分镜状态",
+        "tooltip": "Per-shot panel state (prompt/duration/audio mode/LoRA/media/mute flag/ref inheritance) - do not hand-edit."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "分镜序列",
+        "tooltip": "Upstream chain + this matrix's shots (muted shots occupy a 1-second empty stub).  Connect to the Composer's 分镜序列 input, or to the previous shot/group's 分镜序列."
+      }
+    }
+  },
   "LKH3SegmentGuider": {
     "display_name": "MiniMax-H3 Segment Guider (LK)",
     "description": "T8-style GUIDER for the first pass: owns the segmented loop and emits its own matching SAMPLER/SIGMAS - one source of truth for the first-pass recipe. Wire its three outputs (GUIDER/SAMPLER/SIGMAS) into SamplerCustomAdvanced, plus noise from any NOISE primitive and latent_image from the empty-AV template.",
@@ -192,7 +216,8 @@
         "name": "分段计划"
       },
       "steps": {
-        "name": "steps"
+        "name": "steps",
+        "tooltip": "First-pass step count. Step-distillation LoRAs (4step/step600/6-step etc.) only honor conditioning within their own short windows."
       },
       "shift_video": {
         "name": "视频偏移"
@@ -219,7 +244,8 @@
         "tooltip": "Bundled CLIP + video/audio VAE - one wire from the composer's 解码设置 output; falls back to name-based loading when absent."
       },
       "sampler_name": {
-        "name": "sampler"
+        "name": "sampler",
+        "tooltip": "dual_clock_euler = built-in dual-clock Euler; standard sampler names switch to the FLOW_AV patch."
       },
       "scheduler": {
         "name": "scheduler",
@@ -248,7 +274,8 @@
     "description": "Segmented HD second pass: refines the upscaled whole-film latent one shot at a time.",
     "inputs": {
       "av_latent": {
-        "name": "AV Latent"
+        "name": "AV Latent",
+        "tooltip": "The upscaled whole-film AV latent (with lk_layout) — its layout must match the segment plan."
       },
       "segments": {
         "name": "分段计划"
@@ -299,10 +326,12 @@
         "name": "噪声"
       },
       "base_steps": {
-        "name": "base_steps"
+        "name": "base_steps",
+        "tooltip": "Step count of the full base schedule (T8 ParityPlan 'base'). Refine steps = base - coarse."
       },
       "coarse_steps": {
-        "name": "coarse_steps"
+        "name": "coarse_steps",
+        "tooltip": "Coarse cutoff: the base schedule enters the refine segment from sigma N onward (T8 ParityPlan 'coarse')."
       },
       "sampler_name": {
         "name": "二采采样器",
@@ -329,7 +358,8 @@
     "description": "One-stop long-video composer: whole-film prompt, model selection, shot collection, and the empty-AV template in one node.",
     "inputs": {
       "film_prompt": {
-        "name": "Film Prompt"
+        "name": "Film Prompt",
+        "tooltip": "Whole-film content prepended to every shot prompt (subject definitions, style blocks, <Picture n> tags). Leave empty to append nothing."
       },
       "clip_name": {
         "name": "CLIP"
@@ -364,12 +394,20 @@
       },
       "shot_group_chain": {
         "name": "分镜序列",
-        "tooltip": "Chain of shot groups: connect a 分镜组's 分镜序列 output (chain multiple groups end-to-end).  Order = the chain itself, node by node (the shots 1-8 slots are gone); lifts the 8-shot ceiling."
+        "tooltip": "Chain of shot groups / scatter shots / the shot matrix: connect a node's 分镜序列 output (chain multiple end-to-end).  Order = the chain itself, node by node (the shots 1-8 slots are gone); lifts the 8-shot ceiling."
       },
       "carry_source": {},
       "sharpness_anchor": {
         "name": "Sharpness Anchor",
         "tooltip": "Sharpness anchor (proven against long-film softening): decodes the previous shot's last frame after each sample and feeds it as an extra reference for this shot - temporal attention matches real previous-frame sharpness, blocking per-hop drift. Film-level toggle, valid under both chained and anchor carry (subset starts auto-decode the stored previous tail, so subset samples equal what the full film would sample). Toggling it re-keys the whole-film cache once."
+      },
+      "voice_anchor": {
+        "name": "Voice Anchor",
+        "tooltip": "Voice anchor (the audio twin of the sharpness anchor): decodes the loudest window of the previous shot's audio as an extra standalone reference audio (a voice-identity sample), suppressing timbre/tone drift across re-takes and continuation shots; walks backwards from the tail past quiet windows and injects nothing when the whole audio is silent. Stands down automatically when a shot already has 3 standalone reference audios (dropped with a warning). Toggling it re-keys the whole-film cache once."
+      },
+      "audio_seam_heal": {
+        "name": "Audio Seam Heal",
+        "tooltip": "Audio seam heal (fixes the tone/prosody seam after single-shot re-runs): the first cache-hit shot after an edit region is re-sampled with the video pinned (bit-exact) and only the audio regenerated - the new audio continues the fresh upstream tail, and its own tail is pinned back to the anchor behind a silence gate (pinned heals keep the carry tail bit-exact, so keys/ledger/downstream all stay stable). If the tail carries speech (non-quiet), the seam walks one shot forward and healing continues there until a quiet tail / short shot (≲2.4s duration, under 73 frames after grid alignment) / muted stub / lock-audio shot / film end stops it. Each heal costs one full sampling pass of that shot (the video is pinned but the model still runs every step) plus one re-refine of that shot in the second pass. Exits beyond the run range are healed by the next full-film run. Toggling does not re-key the cache; LK_AUDIO_HEAL=off disables it entirely."
       }
     },
     "outputs": {
@@ -391,6 +429,54 @@
     "display_name": {
       "zh": "MiniMaxH3 一跑接力（LK）",
       "en": "MiniMax-H3 First-Pass Relay (LK)"
+    }
+  },
+  "LKH3DocImport": {
+    "display_name": "MiniMaxH3 Doc Import (LK)",
+    "description": "Imports a formatted script document (md/txt/docx) into the shot matrix: blocks -> matrix rows, shell -> Composer film_prompt.  Import is the result - the document is the single authority: row count = doc blocks; prompt/duration/shell are overwritten from the document; existing rows' reference media/LoRA/mute flags are cleared with the import (a plain-language summary confirms before writing).",
+    "inputs": {
+      "import_state": {
+        "name": "导入账本",
+        "tooltip": "Last-import record managed by the panel (source/time/target binding) - do not hand-edit."
+      },
+      "clear_refs": {
+        "name": "清空分镜参考",
+        "tooltip": "Whether importing clears the existing rows' reference assets (ref images/videos/audios, first/last frames, LoRAs, mute flags). Yes (default) = all cleared, the board becomes exactly the document; No = same-position rows keep those assets - handy when revising the same film's document. Keep Yes when importing a brand-new script: otherwise the old film's refs would land on the new film's first rows and pollute conditioning."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "外壳提示词",
+        "tooltip": "Snapshot of the shell text from the last successful import (film_prompt converted-to-input can link it; leaving it unwired does not affect the import - the panel writes the Composer directly).  Empty before the first import."
+      },
+      "1": {
+        "name": "绑定矩阵台",
+        "tooltip": "Binding declaration: connect to the target shot matrix's 文档导入 input.  The 导入 button follows this wire to locate the matrix and write panel rows into it; unwired, the panel falls back to the target dropdown.  Not part of the queue dataflow (queue-time output is just the bound target id)."
+      }
+    }
+  },
+  "LKH3ShotRehash": {
+    "display_name": "MiniMaxH3 Per-Shot Reroll (LK)",
+    "description": "Per-shot reroll (a fresh take every queue) / freeze current / revert to draft — only shots listed in the table are touched; everything else stays cache-hit. Chain the composer's segment sequence (or an upstream reroll node). Chain it upstream of BOTH the draft arm and the refine arm - if only the draft arm sees it, the refine arm's review decode falls back to the whole film.",
+    "inputs": {
+      "segments": {
+        "name": "Segment Sequence",
+        "tooltip": "Connect the Segment Sequence output of the composer (or an upstream reroll node)."
+      },
+      "shot_selection": {
+        "name": "Rerun Shot Table",
+        "tooltip": "Manage which shots rerun this round: single numbers and ranges mix freely, e.g. 7,12,14-20 (CN/EN commas/semicolons, hyphens/dashes/tilde and full-width digits all accepted). Selected shots follow the mode below; different modes per shot = chain another node of this type. Shot numbers are chain-expanded positions (shots expanded from groups/scatters included). Empty = no rerun this round (all other shots cache-hit); invalid/out-of-range entries are silently ignored. The draft review node auto-decodes the shots listed here."
+      },
+      "mode": {
+        "name": "Mode",
+        "tooltip": "Gacha = a fresh take every queue (listed shots resample each run — pick explicitly for review iterations); Freeze = lock the latest gacha take (default safe mode: leftover tables all cache-hit); Draft = revert to the original."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Segment Sequence",
+        "tooltip": "The segment sequence with rerolls applied — feed Segment Guider / Second-pass Refine, or chain the next reroll node."
+      }
     }
   }
 }

@@ -1120,6 +1120,25 @@ def _system_prompt(
         "to a defined subject. Before returning, scan the complete result and replace every standalone bare S1-S20 "
         "with its exact parenthesized form."
     )
+    # 台词边界纪律（2026-11-21 音频接缝定案）：长片按镜独立生成，邻镜音频无法
+    # 接被切断的句子——句尾落点在镜尾停顿上，重跑单镜后的拼接才落在静音处。
+    # 声音描述跨镜逐字一致，配合包内的声音锚（上一镜音频参考）压制音色漂移。
+    # 默认启用（R1 深审 2026-11-22：原设计等外部调用方传 film_shot: true，
+    # 但上线以来无任何调用方传过——规则形同虚设，治愈链的「预防」腿缺失）。
+    # H3 音频按生成单元独立出声：句尾落停顿对单片同样正确；声描逐字一致在
+    # 无邻镜时无副作用。外部调用方可用 context.film_shot=false 显式关闭。
+    film_discipline_rule = ""
+    if context.get("film_shot") is not False:
+        film_discipline_rule = (
+            " This prompt belongs to one shot of a multi-shot long film where each shot's audio is generated "
+            "independently and the shots are joined into one continuous take; neighboring shots can never continue "
+            "a line that is still open at the boundary. Complete every spoken sentence within this shot's own "
+            "duration: the final words and their natural decay must land before the shot ends so the boundary "
+            "falls on a pause or breath, never mid-word or mid-sentence. Do not write lines that reference or "
+            "depend on speech happening in a neighboring shot. Keep each speaker's voice description (gender, age "
+            "range, timbre, accent, pace) verbatim-identical to how the same speaker is worded in the other film "
+            "shots, so voice identity stays stable across independently generated shots."
+        )
     return (
         "You are a professional prompt writer for the open-source MiniMax H3 audiovisual model. Return only the "
         "final production-ready prompt without explanations, markdown fences, filenames, or invented media. "
@@ -1159,7 +1178,7 @@ def _system_prompt(
         "or replace labels with filenames. "
         f"Task={task}; duration={duration:.2f}s; available labels={', '.join(labels) or 'none'}. "
         f"{label_rule} {keyframe_rule} {audio_rule} {structure}{singing_rule}{transfer_rule} {dialogue_rule} "
-        f"{subject_shorthand_rule} "
+        f"{subject_shorthand_rule}{film_discipline_rule} "
         "Audio items are label-only references; never claim you listened to them. Before returning, silently check "
         "that every required section is present in the correct order, every used label exists, no filename appears, "
         "no audio content was fabricated, all timing fits the target duration, and the audio relationship matches "
