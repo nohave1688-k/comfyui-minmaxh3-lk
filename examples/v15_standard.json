@@ -1,0 +1,2312 @@
+{
+ "id": "4e8bdf8a-36e2-491c-97df-37123c3baaa1",
+ "revision": 0,
+ "last_node_id": 20,
+ "last_link_id": 31,
+ "nodes": [
+  {
+   "id": 1,
+   "type": "LKH3DocImport",
+   "pos": [
+    3133.4476014091765,
+    2602.668203223174
+   ],
+   "size": [
+    460,
+    542
+   ],
+   "flags": {},
+   "order": 0,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "清空分镜参考",
+     "name": "clear_refs",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "clear_refs"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "导入账本",
+     "name": "import_state",
+     "shape": 7,
+     "type": "STRING",
+     "widget": {
+      "name": "import_state"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "外壳提示词",
+     "name": "外壳提示词",
+     "type": "STRING",
+     "links": [
+      28
+     ]
+    },
+    {
+     "localized_name": "绑定矩阵台",
+     "name": "绑定矩阵台",
+     "type": "LK_H3_DOC_BIND",
+     "links": [
+      2
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LKH3DocImport",
+    "gh_h3_doc_import_state": {
+     "version": 1,
+     "source": {
+      "name": "一条过-第1集-开场与单身打工-分镜块(1).md",
+      "sha": "9506f6435657d0807525af4a1aeeaf85e95f02b1fd6cc7675c515de653fb1fd9"
+     },
+     "target": {
+      "matrix_id": "3",
+      "composer_id": "2"
+     },
+     "row_count": 24,
+     "baseline_shell": "subject_definitions:\n<Subject 1> is the solo stand-up performer on this stage, derived entirely from <Picture 1>: face, hair, build, clothing, footwear and every visible detail come from the reference image only and are never re-described in text.\n<Subject 2> is a black handheld dynamic microphone with a thin foam ring at the grille, text-defined, held in <Subject 1>'s right hand for the whole piece.\n<Subject 3> is a text-defined off-screen voice (not present in <Picture 1>), heard as (S2): an unseen man in the front row, answering in a flat adult male Mandarin voice with a clipped, unimpressed delivery, never entering frame and never given a face, clothing or position on camera.\n<Subject 4> is a text-defined off-screen voice (not present in <Picture 1>), heard as (S3): an unseen woman in the same front row, answering in a bright adult female Mandarin voice, slightly higher and quicker than the man's, never entering frame and never given a face, clothing or position on camera.\n\nscene_and_lighting:\nA small theatre stage under bright, even, high-key lighting: a warm-white key from front-of-house above, a soft cool-white fill from both sides, and a gentle backlight that lifts his shoulders and hair off the cloth; exposure open and bright, shadows clean and detailed, no haze and no visible fixtures in frame. Behind him the entire backdrop is a deep-red silk curtain with soft vertical folds that catch the light, running edge to edge, carrying no pattern, lettering or logo; the stage floor is bare and matte, and the dark wings fall away on both sides. The house sits close and softly out of focus in the near foreground, faces blurred and unidentifiable.\n\nsummary:\n[text-to-video] One continuous performance in the space described above, captured in a fixed vocabulary of framings with clean shot-to-shot continuity. Reference roles are fixed for the whole piece: <Subject 1> comes entirely from <Picture 1> and is never re-described in text; <Subject 2> is the text-defined handheld microphone he holds throughout. The house audience remains a soft out-of-focus foreground layer with no identifiable faces. Applause, laughter and whistles are text-defined sound events, never referenced audio. Two audience voices answer from the house, one man speaking as (S2) and one woman speaking as (S3): each stays off-screen in every shot and neither is ever given a face or a body. No subtitle, caption, lower-third, logo or readable text appears at any point.\n\nretention_analysis:\n<Subject 1> (every shot of the piece): fully_preserved - face, hair, build, clothing, footwear and every visible detail come from <Picture 1> and stay identical throughout; nothing is reinterpreted or re-described in text.\n<Subject 2> (every shot of the piece): fully_preserved - the handheld microphone keeps the same size, finish and right-hand grip throughout.\n<Subject 3> (voice only in every shot): reference - one consistent off-screen adult male voice from the front row; no face, clothing or position is ever shown on camera.\n<Subject 4> (voice only in every shot): reference - one consistent off-screen adult female voice from the same front row, clearly distinct from the male voice; no face, clothing or position is ever shown on camera.\n\noverall_soundscape:\nRoom tone of a small theatre, a live audience close to the stage: laughter and applause in bursts, each burst entering, peaking and settling back into the room tone before it ends, a chair creaking, cloth shifting, the mic handling and his breath close to the grille. Audience voices also call out from the dark of the house. A restrained music bed sits under all of it.\n\nnon_diegetic_music:\nA light comedic cabaret-jazz bed, audience-only: brushed snare, upright bass, warm piano comping, a dry muted trumpet answering now and then, a relaxed swing feel at an easy mid-tempo with no percussive stabs. It sits low under the voice, dips to near-bed under every spoken line and every laugh, and fades out before the closing applause finishes.\n\nimage_quality:\nBright, clean, high-key image: sharp focus held on his eyes and face, natural skin texture, crisp fabric edges, smooth soft falloff into the red silk behind him, consistent exposure and colour across every cut, no grain, no compression artifacts, no on-screen text and no subtitles.",
+     "imported_at": "2026-11-28T06:20:21.391Z"
+    }
+   },
+   "widgets_values": [
+    "",
+    true
+   ],
+   "widgets_values_named": {
+    "clear_refs": "文档版优先（覆盖手动修改需逐条确认）",
+    "import_state": "{\"version\":1,\"source\":{\"name\":\"一条过-第1集-开场与单身打工-分镜块(1).md\",\"sha\":\"9506f6435657d0807525af4a1aeeaf85e95f02b1fd6cc7675c515de653fb1fd9\"},\"target\":{\"matrix_id\":\"3\",\"composer_id\":\"2\"},\"row_count\":24,\"baseline_shell\":\"subject_definitions:\\n<Subject 1> is the solo stand-up performer on this stage, derived entirely from <Picture 1>: face, hair, build, clothing, footwear and every visible detail come from the reference image only and are never re-described in text.\\n<Subject 2> is a black handheld dynamic microphone with a thin foam ring at the grille, text-defined, held in <Subject 1>'s right hand for the whole piece.\\n<Subject 3> is a text-defined off-screen voice (not present in <Picture 1>), heard as (S2): an unseen man in the front row, answering in a flat adult male Mandarin voice with a clipped, unimpressed delivery, never entering frame and never given a face, clothing or position on camera.\\n<Subject 4> is a text-defined off-screen voice (not present in <Picture 1>), heard as (S3): an unseen woman in the same front row, answering in a bright adult female Mandarin voice, slightly higher and quicker than the man's, never entering frame and never given a face, clothing or position on camera.\\n\\nscene_and_lighting:\\nA small theatre stage under bright, even, high-key lighting: a warm-white key from front-of-house above, a soft cool-white fill from both sides, and a gentle backlight that lifts his shoulders and hair off the cloth; exposure open and bright, shadows clean and detailed, no haze and no visible fixtures in frame. Behind him the entire backdrop is a deep-red silk curtain with soft vertical folds that catch the light, running edge to edge, carrying no pattern, lettering or logo; the stage floor is bare and matte, and the dark wings fall away on both sides. The house sits close and softly out of focus in the near foreground, faces blurred and unidentifiable.\\n\\nsummary:\\n[text-to-video] One continuous performance in the space described above, captured in a fixed vocabulary of framings with clean shot-to-shot continuity. Reference roles are fixed for the whole piece: <Subject 1> comes entirely from <Picture 1> and is never re-described in text; <Subject 2> is the text-defined handheld microphone he holds throughout. The house audience remains a soft out-of-focus foreground layer with no identifiable faces. Applause, laughter and whistles are text-defined sound events, never referenced audio. Two audience voices answer from the house, one man speaking as (S2) and one woman speaking as (S3): each stays off-screen in every shot and neither is ever given a face or a body. No subtitle, caption, lower-third, logo or readable text appears at any point.\\n\\nretention_analysis:\\n<Subject 1> (every shot of the piece): fully_preserved - face, hair, build, clothing, footwear and every visible detail come from <Picture 1> and stay identical throughout; nothing is reinterpreted or re-described in text.\\n<Subject 2> (every shot of the piece): fully_preserved - the handheld microphone keeps the same size, finish and right-hand grip throughout.\\n<Subject 3> (voice only in every shot): reference - one consistent off-screen adult male voice from the front row; no face, clothing or position is ever shown on camera.\\n<Subject 4> (voice only in every shot): reference - one consistent off-screen adult female voice from the same front row, clearly distinct from the male voice; no face, clothing or position is ever shown on camera.\\n\\noverall_soundscape:\\nRoom tone of a small theatre, a live audience close to the stage: laughter and applause in bursts, each burst entering, peaking and settling back into the room tone before it ends, a chair creaking, cloth shifting, the mic handling and his breath close to the grille. Audience voices also call out from the dark of the house. A restrained music bed sits under all of it.\\n\\nnon_diegetic_music:\\nA light comedic cabaret-jazz bed, audience-only: brushed snare, upright bass, warm piano comping, a dry muted trumpet answering now and then, a relaxed swing feel at an easy mid-tempo with no percussive stabs. It sits low under the voice, dips to near-bed under every spoken line and every laugh, and fades out before the closing applause finishes.\\n\\nimage_quality:\\nBright, clean, high-key image: sharp focus held on his eyes and face, natural skin texture, crisp fabric edges, smooth soft falloff into the red silk behind him, consistent exposure and colour across every cut, no grain, no compression artifacts, no on-screen text and no subtitles.\",\"imported_at\":\"2026-11-28T06:20:21.391Z\"}"
+   }
+  },
+  {
+   "id": 2,
+   "type": "LKH3Composer",
+   "pos": [
+    4171.423400247286,
+    2518.6682032231747
+   ],
+   "size": [
+    528.7634943181815,
+    623.107244318182
+   ],
+   "flags": {},
+   "order": 7,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "分镜序列",
+     "name": "shot_group_chain",
+     "shape": 7,
+     "type": "LK_H3_SHOT_GROUP",
+     "link": 1
+    },
+    {
+     "localized_name": "全片提示词",
+     "name": "film_prompt",
+     "type": "STRING",
+     "widget": {
+      "name": "film_prompt"
+     },
+     "link": 28
+    },
+    {
+     "localized_name": "CLIP模型",
+     "name": "clip_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "clip_name"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "视频 VAE",
+     "name": "video_vae_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "video_vae_name"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "音频 VAE",
+     "name": "audio_vae_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "audio_vae_name"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "宽高比例",
+     "name": "aspect",
+     "type": "COMBO",
+     "widget": {
+      "name": "aspect"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "百万像素",
+     "name": "megapixels",
+     "type": "FLOAT",
+     "widget": {
+      "name": "megapixels"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "参考素材尺寸",
+     "name": "ref_image_size",
+     "type": "COMBO",
+     "widget": {
+      "name": "ref_image_size"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "音频参考模式",
+     "name": "audio_mode",
+     "type": "COMBO",
+     "widget": {
+      "name": "audio_mode"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "潜空间续接",
+     "name": "latent_continue",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "latent_continue"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "起始镜头",
+     "name": "range_start",
+     "type": "INT",
+     "widget": {
+      "name": "range_start"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "结束镜头",
+     "name": "range_end",
+     "type": "INT",
+     "widget": {
+      "name": "range_end"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "carry_source",
+     "name": "carry_source",
+     "type": "COMBO",
+     "widget": {
+      "name": "carry_source"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "锐度锚",
+     "name": "sharpness_anchor",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "sharpness_anchor"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "声音锚",
+     "name": "voice_anchor",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "voice_anchor"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "出口音频治愈",
+     "name": "audio_seam_heal",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "audio_seam_heal"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "分段计划",
+     "name": "分段计划",
+     "type": "LKH3_H3_SEGMENTS",
+     "links": [
+      9,
+      29
+     ]
+    },
+    {
+     "localized_name": "空白AV模板",
+     "name": "空白AV模板",
+     "type": "LATENT",
+     "links": [
+      14
+     ]
+    },
+    {
+     "localized_name": "解码设置",
+     "name": "解码设置",
+     "type": "LK_H3_RUNTIME",
+     "links": [
+      7,
+      18,
+      23,
+      25
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LKH3Composer"
+   },
+   "widgets_values": [
+    "subject_definitions:\n<Subject 1> is the solo stand-up performer on this stage, derived entirely from <Picture 1>: face, hair, build, clothing, footwear and every visible detail come from the reference image only and are never re-described in text.\n<Subject 2> is a black handheld dynamic microphone with a thin foam ring at the grille, text-defined, held in <Subject 1>'s right hand for the whole piece.\n<Subject 3> is a text-defined off-screen voice (not present in <Picture 1>), heard as (S2): an unseen man in the front row, answering in a flat adult male Mandarin voice with a clipped, unimpressed delivery, never entering frame and never given a face, clothing or position on camera.\n<Subject 4> is a text-defined off-screen voice (not present in <Picture 1>), heard as (S3): an unseen woman in the same front row, answering in a bright adult female Mandarin voice, slightly higher and quicker than the man's, never entering frame and never given a face, clothing or position on camera.\n\nscene_and_lighting:\nA small theatre stage under bright, even, high-key lighting: a warm-white key from front-of-house above, a soft cool-white fill from both sides, and a gentle backlight that lifts his shoulders and hair off the cloth; exposure open and bright, shadows clean and detailed, no haze and no visible fixtures in frame. Behind him the entire backdrop is a deep-red silk curtain with soft vertical folds that catch the light, running edge to edge, carrying no pattern, lettering or logo; the stage floor is bare and matte, and the dark wings fall away on both sides. The house sits close and softly out of focus in the near foreground, faces blurred and unidentifiable.\n\nsummary:\n[text-to-video] One continuous performance in the space described above, captured in a fixed vocabulary of framings with clean shot-to-shot continuity. Reference roles are fixed for the whole piece: <Subject 1> comes entirely from <Picture 1> and is never re-described in text; <Subject 2> is the text-defined handheld microphone he holds throughout. The house audience remains a soft out-of-focus foreground layer with no identifiable faces. Applause, laughter and whistles are text-defined sound events, never referenced audio. Two audience voices answer from the house, one man speaking as (S2) and one woman speaking as (S3): each stays off-screen in every shot and neither is ever given a face or a body. No subtitle, caption, lower-third, logo or readable text appears at any point.\n\nretention_analysis:\n<Subject 1> (every shot of the piece): fully_preserved - face, hair, build, clothing, footwear and every visible detail come from <Picture 1> and stay identical throughout; nothing is reinterpreted or re-described in text.\n<Subject 2> (every shot of the piece): fully_preserved - the handheld microphone keeps the same size, finish and right-hand grip throughout.\n<Subject 3> (voice only in every shot): reference - one consistent off-screen adult male voice from the front row; no face, clothing or position is ever shown on camera.\n<Subject 4> (voice only in every shot): reference - one consistent off-screen adult female voice from the same front row, clearly distinct from the male voice; no face, clothing or position is ever shown on camera.\n\noverall_soundscape:\nRoom tone of a small theatre, a live audience close to the stage: laughter and applause in bursts, each burst entering, peaking and settling back into the room tone before it ends, a chair creaking, cloth shifting, the mic handling and his breath close to the grille. Audience voices also call out from the dark of the house. A restrained music bed sits under all of it.\n\nnon_diegetic_music:\nA light comedic cabaret-jazz bed, audience-only: brushed snare, upright bass, warm piano comping, a dry muted trumpet answering now and then, a relaxed swing feel at an easy mid-tempo with no percussive stabs. It sits low under the voice, dips to near-bed under every spoken line and every laugh, and fades out before the closing applause finishes.\n\nimage_quality:\nBright, clean, high-key image: sharp focus held on his eyes and face, natural skin texture, crisp fabric edges, smooth soft falloff into the red silk behind him, consistent exposure and colour across every cut, no grain, no compression artifacts, no on-screen text and no subtitles.",
+    "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+    "minimax_h3_video_vae_fp16.safetensors",
+    "minimax_h3_audio_vae_fp32.safetensors",
+    "9:16",
+    0.8,
+    "match",
+    "reference_only",
+    true,
+    1,
+    22,
+    "anchor（锚点库：只重采被改的镜）",
+    true,
+    true,
+    true
+   ],
+   "widgets_values_named": {
+    "film_prompt": "subject_definitions:\n<Subject 1> is the solo stand-up performer on this stage, derived entirely from <Picture 1>: face, hair, build, clothing, footwear and every visible detail come from the reference image only and are never re-described in text.\n<Subject 2> is a black handheld dynamic microphone with a thin foam ring at the grille, text-defined, held in <Subject 1>'s right hand for the whole piece.\n<Subject 3> is a text-defined off-screen voice (not present in <Picture 1>), heard as (S2): an unseen man in the front row, answering in a flat adult male Mandarin voice with a clipped, unimpressed delivery, never entering frame and never given a face, clothing or position on camera.\n<Subject 4> is a text-defined off-screen voice (not present in <Picture 1>), heard as (S3): an unseen woman in the same front row, answering in a bright adult female Mandarin voice, slightly higher and quicker than the man's, never entering frame and never given a face, clothing or position on camera.\n\nscene_and_lighting:\nA small theatre stage under bright, even, high-key lighting: a warm-white key from front-of-house above, a soft cool-white fill from both sides, and a gentle backlight that lifts his shoulders and hair off the cloth; exposure open and bright, shadows clean and detailed, no haze and no visible fixtures in frame. Behind him the entire backdrop is a deep-red silk curtain with soft vertical folds that catch the light, running edge to edge, carrying no pattern, lettering or logo; the stage floor is bare and matte, and the dark wings fall away on both sides. The house sits close and softly out of focus in the near foreground, faces blurred and unidentifiable.\n\nsummary:\n[text-to-video] One continuous performance in the space described above, captured in a fixed vocabulary of framings with clean shot-to-shot continuity. Reference roles are fixed for the whole piece: <Subject 1> comes entirely from <Picture 1> and is never re-described in text; <Subject 2> is the text-defined handheld microphone he holds throughout. The house audience remains a soft out-of-focus foreground layer with no identifiable faces. Applause, laughter and whistles are text-defined sound events, never referenced audio. Two audience voices answer from the house, one man speaking as (S2) and one woman speaking as (S3): each stays off-screen in every shot and neither is ever given a face or a body. No subtitle, caption, lower-third, logo or readable text appears at any point.\n\nretention_analysis:\n<Subject 1> (every shot of the piece): fully_preserved - face, hair, build, clothing, footwear and every visible detail come from <Picture 1> and stay identical throughout; nothing is reinterpreted or re-described in text.\n<Subject 2> (every shot of the piece): fully_preserved - the handheld microphone keeps the same size, finish and right-hand grip throughout.\n<Subject 3> (voice only in every shot): reference - one consistent off-screen adult male voice from the front row; no face, clothing or position is ever shown on camera.\n<Subject 4> (voice only in every shot): reference - one consistent off-screen adult female voice from the same front row, clearly distinct from the male voice; no face, clothing or position is ever shown on camera.\n\noverall_soundscape:\nRoom tone of a small theatre, a live audience close to the stage: laughter and applause in bursts, each burst entering, peaking and settling back into the room tone before it ends, a chair creaking, cloth shifting, the mic handling and his breath close to the grille. Audience voices also call out from the dark of the house. A restrained music bed sits under all of it.\n\nnon_diegetic_music:\nA light comedic cabaret-jazz bed, audience-only: brushed snare, upright bass, warm piano comping, a dry muted trumpet answering now and then, a relaxed swing feel at an easy mid-tempo with no percussive stabs. It sits low under the voice, dips to near-bed under every spoken line and every laugh, and fades out before the closing applause finishes.\n\nimage_quality:\nBright, clean, high-key image: sharp focus held on his eyes and face, natural skin texture, crisp fabric edges, smooth soft falloff into the red silk behind him, consistent exposure and colour across every cut, no grain, no compression artifacts, no on-screen text and no subtitles.",
+    "clip_name": "qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+    "video_vae_name": "minimax_h3_video_vae_fp16.safetensors",
+    "audio_vae_name": "minimax_h3_audio_vae_fp32.safetensors",
+    "aspect": "9:16",
+    "megapixels": 0.8,
+    "ref_image_size": "match",
+    "audio_mode": "reference_only",
+    "latent_continue": true,
+    "range_start": 1,
+    "range_end": 22,
+    "carry_source": "anchor（锚点库：只重采被改的镜）",
+    "sharpness_anchor": true,
+    "voice_anchor": true,
+    "audio_seam_heal": true
+   }
+  },
+  {
+   "id": 3,
+   "type": "LKH3ShotMatrix",
+   "pos": [
+    3619.8728052347765,
+    2590.668203223174
+   ],
+   "size": [
+    352,
+    1068
+   ],
+   "flags": {},
+   "order": 5,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "分镜序列",
+     "name": "group_in",
+     "shape": 7,
+     "type": "LK_H3_SHOT_GROUP",
+     "link": null
+    },
+    {
+     "localized_name": "文档导入",
+     "name": "doc_bind",
+     "shape": 7,
+     "type": "LK_H3_DOC_BIND",
+     "link": 2
+    },
+    {
+     "localized_name": "矩阵分镜状态",
+     "name": "matrix_json",
+     "shape": 7,
+     "type": "STRING",
+     "widget": {
+      "name": "matrix_json"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "分镜序列",
+     "name": "分镜序列",
+     "type": "LK_H3_SHOT_GROUP",
+     "links": [
+      1
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LKH3ShotMatrix",
+    "gh_h3_matrix_state": {
+     "shots": [
+      {
+       "duration": 6,
+       "prompt": "[Shot 1] A front-on medium shot. <Subject 1> (S1) walks in from stage left holding <Subject 2>, stops at the mic position, settles onto both feet, waits for the applause to peak, then says as the applause thins under his first words: <d>[Chinese]感谢大家，你们的掌声让我对接下来的几分钟，充满信心</d> The applause thins out and settles into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [
+        "ComfyUI_temp_jtggk_00002_.png"
+       ],
+       "videos": [],
+       "audios": [
+        "罗可音频参考.MP3"
+       ],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 5,
+       "prompt": "[Shot 1] A front-on medium shot. He steps to the edge of the mic position, looks down into the front row, and asks: <d>[Chinese]前排这位大哥，你是被谁拽来的？</d>\n[Shot 2] At 00:02.000, the shot cuts to a chest-up close-up. <Subject 3> (S2), off-screen, answers from the front row in a flat, unimpressed male voice: <d>[Chinese]我媳妇。</d> He blinks, holds a beat, nods once toward the voice, then comes back to the room.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 5,
+       "prompt": "[Shot 1] A chest-up close-up. He leans a half step toward the front row and asks: <d>[Chinese]她今天怎么没来？</d> His lips close on the last syllable and stay closed.\n[Shot 2] At 00:03.000, the shot cuts to a three-quarter medium close-up. Only <Subject 3> (S2), off-screen, speaks: <d>[Chinese]她嫌丢人。</d> The line comes from the same seat off-frame and is never lip-synced by anyone in frame. <Subject 1> (S1) stays silent with his mouth shut, turns his head toward the voice, holds a beat, then nods at the room.\n",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 5,
+       "prompt": "[Shot 1] A three-quarter medium close-up. He shifts his weight, free hand loose at his side, and says: <d>[Chinese]那她判断挺准的。</d> A wave of laughter rolls through the audience, peaks, then settles into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 7,
+       "prompt": "[Shot 1] A front-on medium shot. He rocks back on his heels and holds the room, and says: <d>[Chinese]我哥本来要来，他是医生。他说：要么我去救人，要么我陪你去丢人。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 5,
+       "prompt": "[Shot 1] A chest-up close-up. The last of the previous laugh is still thinning in the house as he starts. He taps his temple twice, and says: <d>[Chinese]我学的计算机，本来挺有前途。我说不，我要去讲段子。</d>",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 9,
+       "prompt": "[Shot 1] A three-quarter medium close-up. He steps a half step toward the front row, and says: <d>[Chinese]我这个年纪，朋友全结婚了。结了婚的人有个毛病——忘了单身有多惨，还特别爱打电话来给你上课。\"你太幸福了，单身多好。\"</d>",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 8,
+       "prompt": "[Shot 1] A front-on medium shot. He lifts his chin and lets the line sit, and says: <d>[Chinese]我一进门，我媳妇就开始念叨：又这么晚回来。我说：念叨这事儿我自己来，不麻烦你。我一进门就问自己：回家这个事，几点算晚？</d>",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 6,
+       "prompt": "[Shot 1] A chest-up close-up. He shifts his weight, free hand loose at his side, and says: <d>[Chinese]有时候我真觉得，我对自己太不上心了。</d>",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 8,
+       "prompt": "[Shot 1] A chest-up close-up. He sweeps one open palm across the room, and says: <d>[Chinese]我前面说了，我是外地来的，在这个城市待了十年。刚来那阵儿，满耳朵都是本地朋友在聊\"大环境不行\"\"日子难过\"。</d>",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 7,
+       "prompt": "[Shot 1] A three-quarter medium close-up. He lifts his chin and lets the line sit, and says: <d>[Chinese]我心里想：哥，你见过什么叫不行吗？这在我们那儿属于形势大好。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 7,
+       "prompt": "[Shot 1] A front-on medium shot. The last of the previous laugh is still thinning in the house as he starts. He paddles the air at waist height, and says: <d>[Chinese]这叫难过？那慈善晚会呢？那些年年唱歌募捐的明星呢？我们那儿淹水那年，也没见谁来\"慰问演出\"。</d>",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 7,
+       "prompt": "[Shot 1] A chest-up close-up. He looks up and traces a slow arc across the sky, and says: <d>[Chinese]等哪天有无人机从这个城市上空飞过去，往下空投小笼包——那才叫难过。</d> A long burst of laughter, a whistle and a clap from the back; he turns away, covers his mouth, and the laughter peaks, then decays into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 8,
+       "prompt": "[Shot 1] A three-quarter medium close-up. The last of the previous laugh is still thinning in the house as he starts. He mimes sipping through a straw, and says: <d>[Chinese]等哪天电视上播：一个镇上的小伙子为了买杯奶茶，一天要走五公里——那才叫难过。</d> A wave of laughter rolls through the audience, holds, then settles into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 9,
+       "prompt": "[Shot 1] A front-on medium shot. He holds an invisible phone to his ear, and says: <d>[Chinese]等哪天银行把客服全挪到我们县，你打过去，对面是我表姐，一口我们那儿的话：\"您说。\"——那才叫难过。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 5,
+       "prompt": "[Shot 1] A chest-up close-up. The last of the previous laugh is still thinning in the house as he starts. He points at one seat in the front row, and asks: <d>[Chinese]大姐，我这段你听着耳熟？</d>\n[Shot 2] At 00:02.000, the shot cuts to a three-quarter medium close-up. <Subject 4> (S3), off-screen, answers from that seat in a bright, quick female voice, clearly a different person from the man: <d>[Chinese]我儿子就这样。</d> He tilts his head toward the voice, holds a beat, then turns back to the room.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 5,
+       "prompt": "[Shot 1] A three-quarter medium close-up. He rocks back on his heels and holds the room, and says: <d>[Chinese]那你回去跟他说，台上有人替他挨骂呢。</d> A wave of laughter rolls through the audience, peaks, then settles into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 6,
+       "prompt": "[Shot 1] A front-on medium shot. <Subject 3> (S2), off-screen, shouts from the back of the house in the same flat male voice: <d>[Chinese]再来一段！</d> He holds up a flat palm, traffic-cop style, waits for the room to settle, and says: <d>[Chinese]我这段还没讲完呢。你这就跟领导催进度一样。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 9,
+       "prompt": "[Shot 1] A chest-up close-up. The last of the previous laugh is still thinning in the house as he starts. He turns to the front row and points at one seat, and says: <d>[Chinese]我这个人看不得人哭。也不擅长安慰人，我只会再讲一个更惨的。散场的时候，一位大姐拍了我一下：小伙子，你讲得真好。</d>",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 5,
+       "prompt": "[Shot 1] A three-quarter medium close-up. He points at the exit, then back at himself, and says: <d>[Chinese]我说谢谢。她说：你明天还讲吗？我说讲。她说：那我明天不来了。</d>",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 5,
+       "prompt": "[Shot 1] A front-on medium shot. He rocks back on his heels and holds the room, and says: <d>[Chinese]……也行，至少她诚实。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      },
+      {
+       "duration": 5,
+       "prompt": "[Shot 1] A chest-up close-up. He gives the closing line with a light upward flick of his free hand: <d>[Chinese]谢谢大家，点赞关注一条过，祝大家年薪百万</d>\n[Shot 2] At 00:02.000, the shot cuts to a wide shot. He pauses, then bows from the waist, microphone hand crossing his chest, and steps back as the closing applause and a few whistles rise, hold, then settle into the room tone before the block ends.",
+       "audio_mode": "",
+       "loras": [],
+       "images": [],
+       "videos": [],
+       "audios": [],
+       "first_frame": "",
+       "last_frame": "",
+       "muted": false,
+       "inherit_refs": true
+      }
+     ]
+    }
+   },
+   "widgets_values": [
+    "{\"shots\":[{\"duration\":6,\"prompt\":\"[Shot 1] A front-on medium shot. <Subject 1> (S1) walks in from stage left holding <Subject 2>, stops at the mic position, settles onto both feet, waits for the applause to peak, then says as the applause thins under his first words: <d>[Chinese]感谢大家，你们的掌声让我对接下来的几分钟，充满信心</d> The applause thins out and settles into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[\"ComfyUI_temp_jtggk_00002_.png\"],\"videos\":[],\"audios\":[\"罗可音频参考.MP3\"],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A front-on medium shot. He steps to the edge of the mic position, looks down into the front row, and asks: <d>[Chinese]前排这位大哥，你是被谁拽来的？</d>\\n[Shot 2] At 00:02.000, the shot cuts to a chest-up close-up. <Subject 3> (S2), off-screen, answers from the front row in a flat, unimpressed male voice: <d>[Chinese]我媳妇。</d> He blinks, holds a beat, nods once toward the voice, then comes back to the room.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A chest-up close-up. He leans a half step toward the front row and asks: <d>[Chinese]她今天怎么没来？</d> His lips close on the last syllable and stay closed.\\n[Shot 2] At 00:03.000, the shot cuts to a three-quarter medium close-up. Only <Subject 3> (S2), off-screen, speaks: <d>[Chinese]她嫌丢人。</d> The line comes from the same seat off-frame and is never lip-synced by anyone in frame. <Subject 1> (S1) stays silent with his mouth shut, turns his head toward the voice, holds a beat, then nods at the room.\\n\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A three-quarter medium close-up. He shifts his weight, free hand loose at his side, and says: <d>[Chinese]那她判断挺准的。</d> A wave of laughter rolls through the audience, peaks, then settles into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":7,\"prompt\":\"[Shot 1] A front-on medium shot. He rocks back on his heels and holds the room, and says: <d>[Chinese]我哥本来要来，他是医生。他说：要么我去救人，要么我陪你去丢人。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A chest-up close-up. The last of the previous laugh is still thinning in the house as he starts. He taps his temple twice, and says: <d>[Chinese]我学的计算机，本来挺有前途。我说不，我要去讲段子。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":9,\"prompt\":\"[Shot 1] A three-quarter medium close-up. He steps a half step toward the front row, and says: <d>[Chinese]我这个年纪，朋友全结婚了。结了婚的人有个毛病——忘了单身有多惨，还特别爱打电话来给你上课。\\\"你太幸福了，单身多好。\\\"</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":8,\"prompt\":\"[Shot 1] A front-on medium shot. He lifts his chin and lets the line sit, and says: <d>[Chinese]我一进门，我媳妇就开始念叨：又这么晚回来。我说：念叨这事儿我自己来，不麻烦你。我一进门就问自己：回家这个事，几点算晚？</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":6,\"prompt\":\"[Shot 1] A chest-up close-up. He shifts his weight, free hand loose at his side, and says: <d>[Chinese]有时候我真觉得，我对自己太不上心了。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":8,\"prompt\":\"[Shot 1] A chest-up close-up. He sweeps one open palm across the room, and says: <d>[Chinese]我前面说了，我是外地来的，在这个城市待了十年。刚来那阵儿，满耳朵都是本地朋友在聊\\\"大环境不行\\\"\\\"日子难过\\\"。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":7,\"prompt\":\"[Shot 1] A three-quarter medium close-up. He lifts his chin and lets the line sit, and says: <d>[Chinese]我心里想：哥，你见过什么叫不行吗？这在我们那儿属于形势大好。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":7,\"prompt\":\"[Shot 1] A front-on medium shot. The last of the previous laugh is still thinning in the house as he starts. He paddles the air at waist height, and says: <d>[Chinese]这叫难过？那慈善晚会呢？那些年年唱歌募捐的明星呢？我们那儿淹水那年，也没见谁来\\\"慰问演出\\\"。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":7,\"prompt\":\"[Shot 1] A chest-up close-up. He looks up and traces a slow arc across the sky, and says: <d>[Chinese]等哪天有无人机从这个城市上空飞过去，往下空投小笼包——那才叫难过。</d> A long burst of laughter, a whistle and a clap from the back; he turns away, covers his mouth, and the laughter peaks, then decays into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":8,\"prompt\":\"[Shot 1] A three-quarter medium close-up. The last of the previous laugh is still thinning in the house as he starts. He mimes sipping through a straw, and says: <d>[Chinese]等哪天电视上播：一个镇上的小伙子为了买杯奶茶，一天要走五公里——那才叫难过。</d> A wave of laughter rolls through the audience, holds, then settles into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":9,\"prompt\":\"[Shot 1] A front-on medium shot. He holds an invisible phone to his ear, and says: <d>[Chinese]等哪天银行把客服全挪到我们县，你打过去，对面是我表姐，一口我们那儿的话：\\\"您说。\\\"——那才叫难过。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A chest-up close-up. The last of the previous laugh is still thinning in the house as he starts. He points at one seat in the front row, and asks: <d>[Chinese]大姐，我这段你听着耳熟？</d>\\n[Shot 2] At 00:02.000, the shot cuts to a three-quarter medium close-up. <Subject 4> (S3), off-screen, answers from that seat in a bright, quick female voice, clearly a different person from the man: <d>[Chinese]我儿子就这样。</d> He tilts his head toward the voice, holds a beat, then turns back to the room.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A three-quarter medium close-up. He rocks back on his heels and holds the room, and says: <d>[Chinese]那你回去跟他说，台上有人替他挨骂呢。</d> A wave of laughter rolls through the audience, peaks, then settles into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":6,\"prompt\":\"[Shot 1] A front-on medium shot. <Subject 3> (S2), off-screen, shouts from the back of the house in the same flat male voice: <d>[Chinese]再来一段！</d> He holds up a flat palm, traffic-cop style, waits for the room to settle, and says: <d>[Chinese]我这段还没讲完呢。你这就跟领导催进度一样。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":9,\"prompt\":\"[Shot 1] A chest-up close-up. The last of the previous laugh is still thinning in the house as he starts. He turns to the front row and points at one seat, and says: <d>[Chinese]我这个人看不得人哭。也不擅长安慰人，我只会再讲一个更惨的。散场的时候，一位大姐拍了我一下：小伙子，你讲得真好。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A three-quarter medium close-up. He points at the exit, then back at himself, and says: <d>[Chinese]我说谢谢。她说：你明天还讲吗？我说讲。她说：那我明天不来了。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A front-on medium shot. He rocks back on his heels and holds the room, and says: <d>[Chinese]……也行，至少她诚实。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A chest-up close-up. He gives the closing line with a light upward flick of his free hand: <d>[Chinese]谢谢大家，点赞关注一条过，祝大家年薪百万</d>\\n[Shot 2] At 00:02.000, the shot cuts to a wide shot. He pauses, then bows from the waist, microphone hand crossing his chest, and steps back as the closing applause and a few whistles rise, hold, then settle into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true}]}"
+   ],
+   "widgets_values_named": {
+    "matrix_json": "{\"shots\":[{\"duration\":6,\"prompt\":\"[Shot 1] A front-on medium shot. <Subject 1> (S1) walks in from stage left holding <Subject 2>, stops at the mic position, settles onto both feet, waits for the applause to peak, then says as the applause thins under his first words: <d>[Chinese]感谢大家，你们的掌声让我对接下来的几分钟，充满信心</d> The applause thins out and settles into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[\"ComfyUI_temp_jtggk_00002_.png\"],\"videos\":[],\"audios\":[\"罗可音频参考.MP3\"],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A front-on medium shot. He steps to the edge of the mic position, looks down into the front row, and asks: <d>[Chinese]前排这位大哥，你是被谁拽来的？</d>\\n[Shot 2] At 00:02.000, the shot cuts to a chest-up close-up. <Subject 3> (S2), off-screen, answers from the front row in a flat, unimpressed male voice: <d>[Chinese]我媳妇。</d> He blinks, holds a beat, nods once toward the voice, then comes back to the room.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A chest-up close-up. He leans a half step toward the front row and asks: <d>[Chinese]她今天怎么没来？</d> His lips close on the last syllable and stay closed.\\n[Shot 2] At 00:03.000, the shot cuts to a three-quarter medium close-up. Only <Subject 3> (S2), off-screen, speaks: <d>[Chinese]她嫌丢人。</d> The line comes from the same seat off-frame and is never lip-synced by anyone in frame. <Subject 1> (S1) stays silent with his mouth shut, turns his head toward the voice, holds a beat, then nods at the room.\\n\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A three-quarter medium close-up. He shifts his weight, free hand loose at his side, and says: <d>[Chinese]那她判断挺准的。</d> A wave of laughter rolls through the audience, peaks, then settles into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":7,\"prompt\":\"[Shot 1] A front-on medium shot. He rocks back on his heels and holds the room, and says: <d>[Chinese]我哥本来要来，他是医生。他说：要么我去救人，要么我陪你去丢人。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A chest-up close-up. The last of the previous laugh is still thinning in the house as he starts. He taps his temple twice, and says: <d>[Chinese]我学的计算机，本来挺有前途。我说不，我要去讲段子。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":9,\"prompt\":\"[Shot 1] A three-quarter medium close-up. He steps a half step toward the front row, and says: <d>[Chinese]我这个年纪，朋友全结婚了。结了婚的人有个毛病——忘了单身有多惨，还特别爱打电话来给你上课。\\\"你太幸福了，单身多好。\\\"</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":8,\"prompt\":\"[Shot 1] A front-on medium shot. He lifts his chin and lets the line sit, and says: <d>[Chinese]我一进门，我媳妇就开始念叨：又这么晚回来。我说：念叨这事儿我自己来，不麻烦你。我一进门就问自己：回家这个事，几点算晚？</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":6,\"prompt\":\"[Shot 1] A chest-up close-up. He shifts his weight, free hand loose at his side, and says: <d>[Chinese]有时候我真觉得，我对自己太不上心了。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":8,\"prompt\":\"[Shot 1] A chest-up close-up. He sweeps one open palm across the room, and says: <d>[Chinese]我前面说了，我是外地来的，在这个城市待了十年。刚来那阵儿，满耳朵都是本地朋友在聊\\\"大环境不行\\\"\\\"日子难过\\\"。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":7,\"prompt\":\"[Shot 1] A three-quarter medium close-up. He lifts his chin and lets the line sit, and says: <d>[Chinese]我心里想：哥，你见过什么叫不行吗？这在我们那儿属于形势大好。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":7,\"prompt\":\"[Shot 1] A front-on medium shot. The last of the previous laugh is still thinning in the house as he starts. He paddles the air at waist height, and says: <d>[Chinese]这叫难过？那慈善晚会呢？那些年年唱歌募捐的明星呢？我们那儿淹水那年，也没见谁来\\\"慰问演出\\\"。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":7,\"prompt\":\"[Shot 1] A chest-up close-up. He looks up and traces a slow arc across the sky, and says: <d>[Chinese]等哪天有无人机从这个城市上空飞过去，往下空投小笼包——那才叫难过。</d> A long burst of laughter, a whistle and a clap from the back; he turns away, covers his mouth, and the laughter peaks, then decays into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":8,\"prompt\":\"[Shot 1] A three-quarter medium close-up. The last of the previous laugh is still thinning in the house as he starts. He mimes sipping through a straw, and says: <d>[Chinese]等哪天电视上播：一个镇上的小伙子为了买杯奶茶，一天要走五公里——那才叫难过。</d> A wave of laughter rolls through the audience, holds, then settles into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":9,\"prompt\":\"[Shot 1] A front-on medium shot. He holds an invisible phone to his ear, and says: <d>[Chinese]等哪天银行把客服全挪到我们县，你打过去，对面是我表姐，一口我们那儿的话：\\\"您说。\\\"——那才叫难过。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A chest-up close-up. The last of the previous laugh is still thinning in the house as he starts. He points at one seat in the front row, and asks: <d>[Chinese]大姐，我这段你听着耳熟？</d>\\n[Shot 2] At 00:02.000, the shot cuts to a three-quarter medium close-up. <Subject 4> (S3), off-screen, answers from that seat in a bright, quick female voice, clearly a different person from the man: <d>[Chinese]我儿子就这样。</d> He tilts his head toward the voice, holds a beat, then turns back to the room.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A three-quarter medium close-up. He rocks back on his heels and holds the room, and says: <d>[Chinese]那你回去跟他说，台上有人替他挨骂呢。</d> A wave of laughter rolls through the audience, peaks, then settles into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":6,\"prompt\":\"[Shot 1] A front-on medium shot. <Subject 3> (S2), off-screen, shouts from the back of the house in the same flat male voice: <d>[Chinese]再来一段！</d> He holds up a flat palm, traffic-cop style, waits for the room to settle, and says: <d>[Chinese]我这段还没讲完呢。你这就跟领导催进度一样。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":9,\"prompt\":\"[Shot 1] A chest-up close-up. The last of the previous laugh is still thinning in the house as he starts. He turns to the front row and points at one seat, and says: <d>[Chinese]我这个人看不得人哭。也不擅长安慰人，我只会再讲一个更惨的。散场的时候，一位大姐拍了我一下：小伙子，你讲得真好。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A three-quarter medium close-up. He points at the exit, then back at himself, and says: <d>[Chinese]我说谢谢。她说：你明天还讲吗？我说讲。她说：那我明天不来了。</d>\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A front-on medium shot. He rocks back on his heels and holds the room, and says: <d>[Chinese]……也行，至少她诚实。</d> A burst of laughter and a whistle from the back; he steps back half a step, lets it peak, and the burst thins into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true},{\"duration\":5,\"prompt\":\"[Shot 1] A chest-up close-up. He gives the closing line with a light upward flick of his free hand: <d>[Chinese]谢谢大家，点赞关注一条过，祝大家年薪百万</d>\\n[Shot 2] At 00:02.000, the shot cuts to a wide shot. He pauses, then bows from the waist, microphone hand crossing his chest, and steps back as the closing applause and a few whistles rise, hold, then settle into the room tone before the block ends.\",\"audio_mode\":\"\",\"loras\":[],\"images\":[],\"videos\":[],\"audios\":[],\"first_frame\":\"\",\"last_frame\":\"\",\"muted\":false,\"inherit_refs\":true}]}"
+   }
+  },
+  {
+   "id": 4,
+   "type": "RandomNoise",
+   "pos": [
+    4279.729712083709,
+    3198.180628854921
+   ],
+   "size": [
+    390,
+    142
+   ],
+   "flags": {},
+   "order": 1,
+   "mode": 0,
+   "inputs": [
+    {
+     "label": "noise_seed",
+     "localized_name": "噪波随机种",
+     "name": "noise_seed",
+     "type": "INT",
+     "widget": {
+      "name": "noise_seed"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "label": "NOISE",
+     "localized_name": "噪波",
+     "name": "NOISE",
+     "type": "NOISE",
+     "links": [
+      10,
+      19
+     ]
+    }
+   ],
+   "title": "LOW noise",
+   "properties": {
+    "Node name for S&R": "RandomNoise",
+    "cnr_id": "comfy-core",
+    "widget_ue_connectable": {
+     "noise_seed": true
+    }
+   },
+   "widgets_values": [
+    221949245888035,
+    "fixed"
+   ],
+   "widgets_values_named": {
+    "noise_seed": 221949245888035,
+    "control_after_generate": "fixed"
+   }
+  },
+  {
+   "id": 6,
+   "type": "ManualSigmas",
+   "pos": [
+    4953.59657033137,
+    3133.180652904257
+   ],
+   "size": [
+    300,
+    100
+   ],
+   "flags": {
+    "disabled": false
+   },
+   "order": 2,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "sigmas",
+     "name": "sigmas",
+     "type": "STRING",
+     "widget": {
+      "name": "sigmas"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "Sigmas",
+     "name": "SIGMAS",
+     "type": "SIGMAS",
+     "links": [
+      13
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "ManualSigmas"
+   },
+   "widgets_values": [
+    "1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0"
+   ],
+   "widgets_values_named": {
+    "sigmas": "1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0"
+   }
+  },
+  {
+   "id": 7,
+   "type": "LKH3AVLearnedUpscale",
+   "pos": [
+    4995.37901327377,
+    3800.7705802477503
+   ],
+   "size": [
+    458.154166709558,
+    258
+   ],
+   "flags": {
+    "disabled": false
+   },
+   "order": 13,
+   "mode": 4,
+   "inputs": [
+    {
+     "localized_name": "AV 潜空间",
+     "name": "av_latent",
+     "type": "LATENT",
+     "link": 3
+    },
+    {
+     "localized_name": "分段计划",
+     "name": "segments",
+     "shape": 7,
+     "type": "LKH3_H3_SEGMENTS",
+     "link": 30
+    },
+    {
+     "localized_name": "放大模型",
+     "name": "model_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "model_name"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "放大倍数",
+     "name": "scale_by",
+     "type": "FLOAT",
+     "widget": {
+      "name": "scale_by"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "精度",
+     "name": "precision",
+     "type": "COMBO",
+     "widget": {
+      "name": "precision"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "推理后策略",
+     "name": "release_policy",
+     "type": "COMBO",
+     "widget": {
+      "name": "release_policy"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "前向分批",
+     "name": "chunk_mode",
+     "type": "COMBO",
+     "widget": {
+      "name": "chunk_mode"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "窗口帧数",
+     "name": "chunk_window",
+     "type": "INT",
+     "widget": {
+      "name": "chunk_window"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "AV 潜空间",
+     "name": "AV 潜空间",
+     "type": "LATENT",
+     "links": [
+      15
+     ]
+    },
+    {
+     "localized_name": "宽度",
+     "name": "宽度",
+     "type": "INT",
+     "links": []
+    },
+    {
+     "localized_name": "高度",
+     "name": "高度",
+     "type": "INT",
+     "links": []
+    },
+    {
+     "localized_name": "报告",
+     "name": "报告",
+     "type": "STRING",
+     "links": []
+    },
+    {
+     "localized_name": "分段计划",
+     "name": "分段计划",
+     "type": "LKH3_H3_SEGMENTS",
+     "links": [
+      31
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LKH3AVLearnedUpscale"
+   },
+   "widgets_values": [
+    "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+    1.1,
+    "fp16",
+    "offload_after",
+    "segments",
+    96
+   ],
+   "widgets_values_named": {
+    "model_name": "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+    "scale_by": 1.1,
+    "precision": "fp16",
+    "release_policy": "offload_after",
+    "chunk_mode": "segments",
+    "chunk_window": 96
+   }
+  },
+  {
+   "id": 8,
+   "type": "LKH3SegmentGuider",
+   "pos": [
+    4953.596773676782,
+    2559.519736427036
+   ],
+   "size": [
+    286.1861328125,
+    338
+   ],
+   "flags": {
+    "disabled": false
+   },
+   "order": 14,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "模型",
+     "name": "model",
+     "type": "MODEL",
+     "link": 5
+    },
+    {
+     "localized_name": "分段计划",
+     "name": "segments",
+     "type": "LKH3_H3_SEGMENTS",
+     "link": 6
+    },
+    {
+     "localized_name": "解码设置",
+     "name": "runtime",
+     "shape": 7,
+     "type": "LK_H3_RUNTIME",
+     "link": 7
+    },
+    {
+     "localized_name": "步数",
+     "name": "steps",
+     "type": "INT",
+     "widget": {
+      "name": "steps"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "视频偏移",
+     "name": "shift_video",
+     "type": "FLOAT",
+     "widget": {
+      "name": "shift_video"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "音频偏移",
+     "name": "shift_audio",
+     "type": "FLOAT",
+     "widget": {
+      "name": "shift_audio"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "采样器",
+     "name": "sampler_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "sampler_name"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "调度器",
+     "name": "scheduler",
+     "type": "COMBO",
+     "widget": {
+      "name": "scheduler"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "分段种子策略",
+     "name": "seed_policy",
+     "type": "COMBO",
+     "widget": {
+      "name": "seed_policy"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "Context noise",
+     "name": "context_noise",
+     "type": "FLOAT",
+     "widget": {
+      "name": "context_noise"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "采样前释放文本编码器",
+     "name": "release_clip",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "release_clip"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "分段间释放缓存",
+     "name": "free_between_segments",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "free_between_segments"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "引导器",
+     "name": "GUIDER",
+     "type": "GUIDER",
+     "links": [
+      11
+     ]
+    },
+    {
+     "localized_name": "sampler",
+     "name": "sampler",
+     "type": "SAMPLER",
+     "links": [
+      12
+     ]
+    },
+    {
+     "localized_name": "sigmas",
+     "name": "sigmas",
+     "type": "SIGMAS",
+     "links": []
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LKH3SegmentGuider"
+   },
+   "widgets_values": [
+    6,
+    12,
+    3,
+    "lcm",
+    "native_flow",
+    "fixed",
+    0.35,
+    false,
+    true
+   ],
+   "widgets_values_named": {
+    "steps": 6,
+    "shift_video": 12,
+    "shift_audio": 3,
+    "sampler_name": "lcm",
+    "scheduler": "native_flow",
+    "seed_policy": "fixed",
+    "context_noise": 0.35,
+    "release_clip": false,
+    "free_between_segments": true
+   }
+  },
+  {
+   "id": 9,
+   "type": "LKH3LoadFirstPass",
+   "pos": [
+    5004.394963816049,
+    3684.734421678808
+   ],
+   "size": [
+    220.0611328125,
+    46
+   ],
+   "flags": {
+    "disabled": false
+   },
+   "order": 11,
+   "mode": 4,
+   "inputs": [
+    {
+     "localized_name": "分段计划",
+     "name": "segments",
+     "type": "LKH3_H3_SEGMENTS",
+     "link": 29
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "AV潜空间",
+     "name": "AV潜空间",
+     "type": "LATENT",
+     "links": [
+      3
+     ]
+    },
+    {
+     "localized_name": "分段计划",
+     "name": "分段计划",
+     "type": "LKH3_H3_SEGMENTS",
+     "links": [
+      30
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LKH3LoadFirstPass"
+   }
+  },
+  {
+   "id": 10,
+   "type": "LKH3ShotRehash",
+   "pos": [
+    5376.847019109579,
+    3095.7697345854535
+   ],
+   "size": [
+    280.0611328125,
+    82
+   ],
+   "flags": {},
+   "order": 9,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "分镜序列",
+     "name": "segments",
+     "type": "LKH3_H3_SEGMENTS",
+     "link": 9
+    },
+    {
+     "localized_name": "重跑镜号表",
+     "name": "shot_selection",
+     "type": "STRING",
+     "widget": {
+      "name": "shot_selection"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "模式",
+     "name": "mode",
+     "type": "COMBO",
+     "widget": {
+      "name": "mode"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "分镜序列",
+     "name": "分段计划",
+     "type": "LKH3_H3_SEGMENTS",
+     "links": [
+      6
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LKH3ShotRehash"
+   },
+   "widgets_values": [
+    "",
+    "抽卡（每轮自动新 take）"
+   ],
+   "widgets_values_named": {
+    "shot_selection": "",
+    "mode": "抽卡（每轮自动新 take）"
+   }
+  },
+  {
+   "id": 11,
+   "type": "SamplerCustomAdvanced",
+   "pos": [
+    5365.941283080308,
+    2571.519736427036
+   ],
+   "size": [
+    390,
+    326.0000000000002
+   ],
+   "flags": {
+    "disabled": false
+   },
+   "order": 16,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "噪波",
+     "name": "noise",
+     "type": "NOISE",
+     "link": 10
+    },
+    {
+     "localized_name": "引导器",
+     "name": "guider",
+     "type": "GUIDER",
+     "link": 11
+    },
+    {
+     "localized_name": "采样器",
+     "name": "sampler",
+     "type": "SAMPLER",
+     "link": 12
+    },
+    {
+     "localized_name": "西格玛",
+     "name": "sigmas",
+     "type": "SIGMAS",
+     "link": 13
+    },
+    {
+     "localized_name": "Latent图像",
+     "name": "latent_image",
+     "type": "LATENT",
+     "link": 14
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "Latent",
+     "name": "output",
+     "type": "LATENT",
+     "links": [
+      24
+     ]
+    },
+    {
+     "localized_name": "降噪Latent",
+     "name": "denoised_output",
+     "type": "LATENT",
+     "links": []
+    }
+   ],
+   "title": "PASS 1 - 分段一采（外接原语）",
+   "properties": {
+    "Node name for S&R": "SamplerCustomAdvanced",
+    "cnr_id": "comfy-core"
+   }
+  },
+  {
+   "id": 12,
+   "type": "UNETLoader",
+   "pos": [
+    4147.323594044813,
+    4049.3951771064576
+   ],
+   "size": [
+    735.088259540461,
+    154.6018829345703
+   ],
+   "flags": {},
+   "order": 3,
+   "mode": 0,
+   "inputs": [
+    {
+     "label": "unet_name",
+     "localized_name": "UNet名称",
+     "name": "unet_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "unet_name"
+     },
+     "link": null
+    },
+    {
+     "label": "weight_dtype",
+     "localized_name": "数据类型",
+     "name": "weight_dtype",
+     "type": "COMBO",
+     "widget": {
+      "name": "weight_dtype"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "label": "MODEL",
+     "localized_name": "模型",
+     "name": "MODEL",
+     "type": "MODEL",
+     "links": [
+      21
+     ]
+    }
+   ],
+   "title": "H3 FL2VA",
+   "properties": {
+    "Node name for S&R": "UNETLoader",
+    "cnr_id": "comfy-core",
+    "widget_ue_connectable": {
+     "weight_dtype": true,
+     "unet_name": true
+    }
+   },
+   "widgets_values": [
+    "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+    "default"
+   ],
+   "widgets_values_named": {
+    "unet_name": "minimax_h3_hybrid_fl2va_ref2va_b25-49-int8.safetensors",
+    "weight_dtype": "default"
+   }
+  },
+  {
+   "id": 13,
+   "type": "LKH3RefineSegments",
+   "pos": [
+    5509.93503341664,
+    3604.2170225298755
+   ],
+   "size": [
+    314.1861328125,
+    662
+   ],
+   "flags": {
+    "disabled": false
+   },
+   "order": 15,
+   "mode": 4,
+   "inputs": [
+    {
+     "localized_name": "AV 潜空间",
+     "name": "av_latent",
+     "type": "LATENT",
+     "link": 15
+    },
+    {
+     "localized_name": "分段计划",
+     "name": "segments",
+     "type": "LKH3_H3_SEGMENTS",
+     "link": 31
+    },
+    {
+     "localized_name": "模型",
+     "name": "model",
+     "type": "MODEL",
+     "link": 17
+    },
+    {
+     "localized_name": "解码设置",
+     "name": "runtime",
+     "shape": 7,
+     "type": "LK_H3_RUNTIME",
+     "link": 18
+    },
+    {
+     "localized_name": "噪声",
+     "name": "noise",
+     "shape": 7,
+     "type": "NOISE",
+     "link": 19
+    },
+    {
+     "localized_name": "视频偏移",
+     "name": "shift_video",
+     "type": "FLOAT",
+     "widget": {
+      "name": "shift_video"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "音频偏移",
+     "name": "shift_audio",
+     "type": "FLOAT",
+     "widget": {
+      "name": "shift_audio"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "基础步数",
+     "name": "base_steps",
+     "type": "INT",
+     "widget": {
+      "name": "base_steps"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "粗采步数",
+     "name": "coarse_steps",
+     "type": "INT",
+     "widget": {
+      "name": "coarse_steps"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "二采采样器",
+     "name": "sampler_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "sampler_name"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "音频策略",
+     "name": "audio_policy",
+     "type": "COMBO",
+     "widget": {
+      "name": "audio_policy"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "采样前释放文本编码器",
+     "name": "release_clip",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "release_clip"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "分段间释放缓存",
+     "name": "free_between_segments",
+     "type": "BOOLEAN",
+     "widget": {
+      "name": "free_between_segments"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "续接来源",
+     "name": "carry_source",
+     "type": "COMBO",
+     "widget": {
+      "name": "carry_source"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "精修调度",
+     "name": "refine_schedule",
+     "type": "COMBO",
+     "widget": {
+      "name": "refine_schedule"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "续接头重加噪",
+     "name": "context_noise",
+     "shape": 7,
+     "type": "FLOAT",
+     "widget": {
+      "name": "context_noise"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "精修去噪强度 (denoise)",
+     "name": "refine_entry_sigma",
+     "shape": 7,
+     "type": "FLOAT",
+     "widget": {
+      "name": "refine_entry_sigma"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "续接混合比例",
+     "name": "carry_blend",
+     "shape": 7,
+     "type": "FLOAT",
+     "widget": {
+      "name": "carry_blend"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "AV 潜空间",
+     "name": "AV 潜空间",
+     "type": "LATENT",
+     "links": [
+      22
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LKH3RefineSegments"
+   },
+   "widgets_values": [
+    12,
+    3,
+    8,
+    2,
+    "lcm",
+    "keep",
+    true,
+    true,
+    "hybrid",
+    "native_tail",
+    0,
+    0.4,
+    0.5
+   ],
+   "widgets_values_named": {
+    "shift_video": 12,
+    "shift_audio": 3,
+    "base_steps": 8,
+    "coarse_steps": 2,
+    "sampler_name": "lcm",
+    "audio_policy": "keep",
+    "release_clip": true,
+    "free_between_segments": true,
+    "carry_source": "hybrid",
+    "refine_schedule": "native_tail",
+    "context_noise": 0,
+    "refine_entry_sigma": 0.4,
+    "carry_blend": 0.5
+   }
+  },
+  {
+   "id": 14,
+   "type": "LoraLoaderModelOnly",
+   "pos": [
+    4514.867723815043,
+    4277.038793956282
+   ],
+   "size": [
+    373.72904986173853,
+    82
+   ],
+   "flags": {},
+   "order": 8,
+   "mode": 0,
+   "inputs": [
+    {
+     "label": "model",
+     "localized_name": "模型",
+     "name": "model",
+     "type": "MODEL",
+     "link": 20
+    },
+    {
+     "label": "lora_name",
+     "localized_name": "LoRA名称",
+     "name": "lora_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "lora_name"
+     },
+     "link": null
+    },
+    {
+     "label": "strength_model",
+     "localized_name": "模型强度",
+     "name": "strength_model",
+     "type": "FLOAT",
+     "widget": {
+      "name": "strength_model"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "label": "MODEL",
+     "localized_name": "模型",
+     "name": "MODEL",
+     "type": "MODEL",
+     "links": [
+      26
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LoraLoaderModelOnly",
+    "widget_ue_connectable": {}
+   },
+   "widgets_values": [
+    "H3_Combat_V2.safetensors",
+    0.7000000000000002
+   ],
+   "widgets_values_named": {
+    "lora_name": "H3_Combat_V2.safetensors",
+    "strength_model": 0.7000000000000002
+   }
+  },
+  {
+   "id": 15,
+   "type": "LoraLoaderModelOnly",
+   "pos": [
+    4147.323594044813,
+    4277.038793956282
+   ],
+   "size": [
+    270,
+    82
+   ],
+   "flags": {},
+   "order": 6,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "模型",
+     "name": "model",
+     "type": "MODEL",
+     "link": 21
+    },
+    {
+     "localized_name": "LoRA名称",
+     "name": "lora_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "lora_name"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "模型强度",
+     "name": "strength_model",
+     "type": "FLOAT",
+     "widget": {
+      "name": "strength_model"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "模型",
+     "name": "MODEL",
+     "type": "MODEL",
+     "links": [
+      20
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LoraLoaderModelOnly"
+   },
+   "widgets_values": [
+    "pika_h3_flex_ref2va_comfy_bf16加速6步.safetensors",
+    1
+   ],
+   "widgets_values_named": {
+    "lora_name": "pika_h3_flex_ref2va_comfy_bf16加速6步.safetensors",
+    "strength_model": 1
+   }
+  },
+  {
+   "id": 16,
+   "type": "LKH3AVDecode",
+   "pos": [
+    5878.128396370952,
+    3639.0226705874716
+   ],
+   "size": [
+    244.5474609375,
+    565.958056640625
+   ],
+   "flags": {
+    "disabled": false
+   },
+   "order": 17,
+   "mode": 4,
+   "inputs": [
+    {
+     "localized_name": "AV 潜空间",
+     "name": "av_latent",
+     "type": "LATENT",
+     "link": 22
+    },
+    {
+     "localized_name": "解码设置",
+     "name": "runtime",
+     "type": "LK_H3_RUNTIME",
+     "link": 23
+    },
+    {
+     "localized_name": "filename_prefix",
+     "name": "filename_prefix",
+     "type": "STRING",
+     "widget": {
+      "name": "filename_prefix"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "crf",
+     "name": "crf",
+     "type": "INT",
+     "widget": {
+      "name": "crf"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "decode_mode",
+     "name": "decode_mode",
+     "type": "COMBO",
+     "widget": {
+      "name": "decode_mode"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "视频编码器",
+     "name": "video_encoder",
+     "type": "COMBO",
+     "widget": {
+      "name": "video_encoder"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "decode_scope",
+     "name": "decode_scope",
+     "type": "COMBO",
+     "widget": {
+      "name": "decode_scope"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "图像",
+     "name": "frames",
+     "type": "IMAGE",
+     "links": []
+    },
+    {
+     "localized_name": "音频",
+     "name": "audio",
+     "type": "AUDIO",
+     "links": []
+    },
+    {
+     "localized_name": "视频(mp4)",
+     "name": "video_mp4",
+     "type": "VIDEO",
+     "links": []
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LKH3AVDecode"
+   },
+   "widgets_values": [
+    "LK_H3/MiniMaxH3",
+    18,
+    "auto（默认：小片出帧，超长片自动落盘）",
+    "h264_nvenc（NVIDIA 硬编，速度优先）",
+    "全片解码（默认）"
+   ],
+   "widgets_values_named": {
+    "filename_prefix": "LK_H3/MiniMaxH3",
+    "crf": 18,
+    "decode_mode": "auto（默认：小片出帧，超长片自动落盘）",
+    "video_encoder": "h264_nvenc（NVIDIA 硬编，速度优先）",
+    "decode_scope": "全片解码（默认）"
+   }
+  },
+  {
+   "id": 17,
+   "type": "LKH3AVDecode",
+   "pos": [
+    5852.451498245558,
+    2573.519736427036
+   ],
+   "size": [
+    244.5474609375,
+    608.4001598011364
+   ],
+   "flags": {
+    "disabled": false
+   },
+   "order": 18,
+   "mode": 0,
+   "inputs": [
+    {
+     "localized_name": "AV 潜空间",
+     "name": "av_latent",
+     "type": "LATENT",
+     "link": 24
+    },
+    {
+     "localized_name": "解码设置",
+     "name": "runtime",
+     "type": "LK_H3_RUNTIME",
+     "link": 25
+    },
+    {
+     "localized_name": "filename_prefix",
+     "name": "filename_prefix",
+     "type": "STRING",
+     "widget": {
+      "name": "filename_prefix"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "crf",
+     "name": "crf",
+     "type": "INT",
+     "widget": {
+      "name": "crf"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "decode_mode",
+     "name": "decode_mode",
+     "type": "COMBO",
+     "widget": {
+      "name": "decode_mode"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "视频编码器",
+     "name": "video_encoder",
+     "type": "COMBO",
+     "widget": {
+      "name": "video_encoder"
+     },
+     "link": null
+    },
+    {
+     "localized_name": "decode_scope",
+     "name": "decode_scope",
+     "type": "COMBO",
+     "widget": {
+      "name": "decode_scope"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "localized_name": "图像",
+     "name": "frames",
+     "type": "IMAGE",
+     "links": []
+    },
+    {
+     "localized_name": "音频",
+     "name": "audio",
+     "type": "AUDIO",
+     "links": []
+    },
+    {
+     "localized_name": "视频(mp4)",
+     "name": "video_mp4",
+     "type": "VIDEO",
+     "links": []
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LKH3AVDecode"
+   },
+   "widgets_values": [
+    "LK_H3/MiniMaxH3",
+    18,
+    "auto（默认：小片出帧，超长片自动落盘）",
+    "h264_nvenc（NVIDIA 硬编，速度优先）",
+    "全片解码（默认）"
+   ],
+   "widgets_values_named": {
+    "filename_prefix": "LK_H3/MiniMaxH3",
+    "crf": 18,
+    "decode_mode": "auto（默认：小片出帧，超长片自动落盘）",
+    "video_encoder": "h264_nvenc（NVIDIA 硬编，速度优先）",
+    "decode_scope": "全片解码（默认）"
+   }
+  },
+  {
+   "id": 18,
+   "type": "LoraLoaderModelOnly",
+   "pos": [
+    4147.323594044814,
+    4426.284728174845
+   ],
+   "size": [
+    270,
+    82
+   ],
+   "flags": {},
+   "order": 10,
+   "mode": 0,
+   "inputs": [
+    {
+     "label": "model",
+     "localized_name": "模型",
+     "name": "model",
+     "type": "MODEL",
+     "link": 26
+    },
+    {
+     "label": "lora_name",
+     "localized_name": "LoRA名称",
+     "name": "lora_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "lora_name"
+     },
+     "link": null
+    },
+    {
+     "label": "strength_model",
+     "localized_name": "模型强度",
+     "name": "strength_model",
+     "type": "FLOAT",
+     "widget": {
+      "name": "strength_model"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "label": "MODEL",
+     "localized_name": "模型",
+     "name": "MODEL",
+     "type": "MODEL",
+     "links": [
+      27
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LoraLoaderModelOnly",
+    "widget_ue_connectable": {}
+   },
+   "widgets_values": [
+    "Motion_Repair.safetensors",
+    0.7000000000000002
+   ],
+   "widgets_values_named": {
+    "lora_name": "Motion_Repair.safetensors",
+    "strength_model": 0.7000000000000002
+   }
+  },
+  {
+   "id": 19,
+   "type": "LoraLoaderModelOnly",
+   "pos": [
+    4506.030315054497,
+    4421.145742969113
+   ],
+   "size": [
+    382.566458622284,
+    87.13898520573281
+   ],
+   "flags": {},
+   "order": 12,
+   "mode": 0,
+   "inputs": [
+    {
+     "label": "model",
+     "localized_name": "模型",
+     "name": "model",
+     "type": "MODEL",
+     "link": 27
+    },
+    {
+     "label": "lora_name",
+     "localized_name": "LoRA名称",
+     "name": "lora_name",
+     "type": "COMBO",
+     "widget": {
+      "name": "lora_name"
+     },
+     "link": null
+    },
+    {
+     "label": "strength_model",
+     "localized_name": "模型强度",
+     "name": "strength_model",
+     "type": "FLOAT",
+     "widget": {
+      "name": "strength_model"
+     },
+     "link": null
+    }
+   ],
+   "outputs": [
+    {
+     "label": "MODEL",
+     "localized_name": "模型",
+     "name": "MODEL",
+     "type": "MODEL",
+     "links": [
+      5,
+      17
+     ]
+    }
+   ],
+   "properties": {
+    "Node name for S&R": "LoraLoaderModelOnly",
+    "widget_ue_connectable": {}
+   },
+   "widgets_values": [
+    "Minimax H3真实电影质感.safetensors",
+    0.5000000000000001
+   ],
+   "widgets_values_named": {
+    "lora_name": "Minimax H3真实电影质感.safetensors",
+    "strength_model": 0.5000000000000001
+   }
+  }
+ ],
+ "links": [
+  [
+   1,
+   3,
+   0,
+   2,
+   0,
+   "LK_H3_SHOT_GROUP"
+  ],
+  [
+   2,
+   1,
+   1,
+   3,
+   1,
+   "LK_H3_DOC_BIND"
+  ],
+  [
+   3,
+   9,
+   0,
+   7,
+   0,
+   "LATENT"
+  ],
+  [
+   5,
+   19,
+   0,
+   8,
+   0,
+   "MODEL"
+  ],
+  [
+   6,
+   10,
+   0,
+   8,
+   1,
+   "LKH3_H3_SEGMENTS"
+  ],
+  [
+   7,
+   2,
+   2,
+   8,
+   2,
+   "LK_H3_RUNTIME"
+  ],
+  [
+   9,
+   2,
+   0,
+   10,
+   0,
+   "LKH3_H3_SEGMENTS"
+  ],
+  [
+   10,
+   4,
+   0,
+   11,
+   0,
+   "NOISE"
+  ],
+  [
+   11,
+   8,
+   0,
+   11,
+   1,
+   "GUIDER"
+  ],
+  [
+   12,
+   8,
+   1,
+   11,
+   2,
+   "SAMPLER"
+  ],
+  [
+   13,
+   6,
+   0,
+   11,
+   3,
+   "SIGMAS"
+  ],
+  [
+   14,
+   2,
+   1,
+   11,
+   4,
+   "LATENT"
+  ],
+  [
+   15,
+   7,
+   0,
+   13,
+   0,
+   "LATENT"
+  ],
+  [
+   17,
+   19,
+   0,
+   13,
+   2,
+   "MODEL"
+  ],
+  [
+   18,
+   2,
+   2,
+   13,
+   3,
+   "LK_H3_RUNTIME"
+  ],
+  [
+   19,
+   4,
+   0,
+   13,
+   4,
+   "NOISE"
+  ],
+  [
+   20,
+   15,
+   0,
+   14,
+   0,
+   "MODEL"
+  ],
+  [
+   21,
+   12,
+   0,
+   15,
+   0,
+   "MODEL"
+  ],
+  [
+   22,
+   13,
+   0,
+   16,
+   0,
+   "LATENT"
+  ],
+  [
+   23,
+   2,
+   2,
+   16,
+   1,
+   "LK_H3_RUNTIME"
+  ],
+  [
+   24,
+   11,
+   0,
+   17,
+   0,
+   "LATENT"
+  ],
+  [
+   25,
+   2,
+   2,
+   17,
+   1,
+   "LK_H3_RUNTIME"
+  ],
+  [
+   26,
+   14,
+   0,
+   18,
+   0,
+   "MODEL"
+  ],
+  [
+   27,
+   18,
+   0,
+   19,
+   0,
+   "MODEL"
+  ],
+  [
+   28,
+   1,
+   0,
+   2,
+   1,
+   "STRING"
+  ],
+  [
+   29,
+   2,
+   0,
+   9,
+   0,
+   "LKH3_H3_SEGMENTS"
+  ],
+  [
+   30,
+   9,
+   1,
+   7,
+   1,
+   "LKH3_H3_SEGMENTS"
+  ],
+  [
+   31,
+   7,
+   4,
+   13,
+   1,
+   "LKH3_H3_SEGMENTS"
+  ]
+ ],
+ "groups": [
+  {
+   "id": 1,
+   "title": "分镜链",
+   "bounding": [
+    3072.1347073543056,
+    2488.6682032231747,
+    1065.1888866905072,
+    1137.5029341604352
+   ],
+   "color": "#3f789e",
+   "flags": {}
+  },
+  {
+   "id": 2,
+   "title": "一次采样",
+   "bounding": [
+    4898.596773676782,
+    2471.519736427037,
+    1516.6102518589769,
+    927.4742187500001
+   ],
+   "color": "#3f789e",
+   "flags": {}
+  },
+  {
+   "id": 3,
+   "title": "二次采样",
+   "bounding": [
+    4943.120043351967,
+    3534.217022529875,
+    1507.4330185390345,
+    927.4742187500001
+   ],
+   "color": "#3f789e",
+   "flags": {}
+  },
+  {
+   "id": 4,
+   "title": "模型加载",
+   "bounding": [
+    4137.323594044813,
+    3979.3951771064576,
+    761.2731796319686,
+    538.8895510683883
+   ],
+   "color": "#3f789e",
+   "flags": {}
+  }
+ ],
+ "config": {},
+ "extra": {
+  "ds": {
+   "scale": 1.188754740663489,
+   "offset": [
+    -4318.925088943447,
+    -3464.204490574651
+   ]
+  }
+ },
+ "version": 0.4
+}

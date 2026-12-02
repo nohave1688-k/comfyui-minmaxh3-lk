@@ -16,8 +16,9 @@
 > T8 式两跑高清化：分段引导一采（T8 原语分解）→ 潜空间放大 → 二跑分段精修，
 > 全程打包 AV 潜空间（视频+音频联合生成、联合解码）。
 >
-> 📂 示范工作流：[examples/v14_standard.json](examples/v14_standard.json)——加载后
-> 即可跑通全链路（编排 → 分镜 → 一采 → 放大 → 精修 → 解码出片）。
+> 📂 示范工作流：[examples/v15_standard.json](examples/v15_standard.json)——全功能
+> 实战链（编排 + 矩阵分镜台 + 文档导入/单镜抽卡 + 一采 → 放大 → 精修 → 解码/一跑
+> 接力），加载后即可跑通全链路。
 
 ## 🙏 致谢 / Credits
 
@@ -77,8 +78,10 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   逐镜条件化 + 逐镜 LoRA + 潜空间续接（上一镜尾部 7 latent token / 22 帧）。
   SAMPLER/SIGMAS 由本节点从同一份 steps/shifts 配方生成（单一事实来源，无独立契约节点）。
   每镜采样器按该镜自己的音频长度重建（整片契约采样器会错切分段张量，见节点描述）。
-- **示范工作流**：[`examples/v14_standard.json`](examples/v14_standard.json)——加载后
-  即可跑通全链路（编排 → 分镜 → 一采 → 放大 → 精修 → 解码出片）。
+- **示范工作流**：[`examples/v15_standard.json`](examples/v15_standard.json)——
+  全功能实战链：编排 + **矩阵分镜台**收纳分镜 + **文档导入/单镜抽卡** +
+  一采（T8 原语分解，6 步蒸馏 σ 表）→ 放大 → 精修 → 解码 + **一跑接力**
+  （草稿→审片→接力二跑）。
 
 ## 高清化工作流（二跑）
 
@@ -244,7 +247,7 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
   外接放大节点（当时的 `LKH3AVUpscale` 插值——v2.0.1 起已移除，
   现统一走 `LKH3AVLearnedUpscale` 检查点 dense 前向）。
   **打开旧工作流若见 `续接头重加噪 = NaN` 或 `精修去噪强度 = 1.00`，
-  说明该画布是旧槽位时代的存档**：重新从放大节点连线、或对照 V14 模板核对精修控件值
+  说明该画布是旧槽位时代的存档**：重新从放大节点连线、或对照 V15 模板（v15_standard.json）核对精修控件值
   （`context_noise 0.15` / `refine_entry_sigma 0.30`）。包内已有 NaN 防御——错位值会回退
   默认并打警告（日志关键词"非有限数值输入"），不会静默出坏图
 - 控件纪律：**widget 只增不删不换序**；弃用的控件保留为 no-op 默认值
@@ -330,7 +333,7 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 **v2.0.0（大版本更新）**
 
 - **节点收敛为 8 个**：移除短暂回归的 `LKH3AVDiskDecode`（流式落盘解码）——
-  解码统一走 `LKH3AVDecode`（v14 标准工作流口径，全链路实测验证）
+  解码统一走 `LKH3AVDecode`（两跑标准工作流口径，全链路实测验证）
 - **RefMod 子系统彻底移除**（16 个未注册节点 + reference_tools，约 5000 行）：
   参考照片直接接入分镜的参考插座，包结构大幅瘦身
 - **新增 `LKH3ShotGroup` 分镜组**：≤3 镜一组，分镜 2/3 面板编辑 + 默认继承主分镜
@@ -378,7 +381,7 @@ gh/            引擎（编排/分镜、条件化、双时钟采样、预构建�
 web/js/        统一前端面板（分镜组 LoRA 行、参考媒体、提示词优化器、矩阵分镜台、文档导入）
 locales/       中英文翻译（nodeDefs.json 按节点/输入名组织）
 tests/         测试（落盘解码流式等价、学习型放大、条件化哨兵结构钉、端口命名、文档导入/范本/技能包）
-examples/      示范工作流（v14 标准全链路）+ 台本范本（script_template.md）+ 台本技能包源（doc_skill/）
+examples/      示范工作流（v15 全功能实战链）+ 台本范本（script_template.md）+ 台本技能包源（doc_skill/）
 docs/          图片素材
 ```
 
