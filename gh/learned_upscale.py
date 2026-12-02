@@ -48,7 +48,7 @@ from comfy_api.latest import io
 from .core import nested_av_parts
 from .latent_upscale import _upscale_video_chunk
 from . import bundle as bundle_mod
-from .core import CARRY_TOKENS
+from .core import CARRY_TOKENS, SEGMENT_TYPE
 
 # Per-channel latent normalization the checkpoints were trained against
 # (ported verbatim from the T8 reference implementation).
@@ -499,6 +499,9 @@ def learned_upscale_h3_av_latent(
             # 的段在接力队列里直接命中，免去最贵的 dense 前向。
             cache_up = (cache_on and effective_mode == "segments")
             cache_hits = 0
+            # 逐窗内容键（2026-11-27）：cache_up 时逐窗填充，供输出 layout 重盖
+            # 逐镜帧缓存章（放大产物=新内容，一跑键失效——见出口处盖章逻辑）
+            _span_keys: list = []
             # 模型文件内容标识（同名覆盖检查点时旧缓存必须过期——R1-C 发现7）
             _model_path = None
             try:
@@ -512,6 +515,7 @@ def learned_upscale_h3_av_latent(
             for order, (first, last) in enumerate(spans):
                 chunk = None
                 key12 = None
+                _span_keys.append(None)
                 if cache_up:
                     # 键哈希覆盖【实际前向输入】：段切片 + 窗首前的上下文帧
                     # （上下文由 first 唯一确定；只哈希段会让"上一镜内容变了、
@@ -522,6 +526,7 @@ def learned_upscale_h3_av_latent(
                         (f"{slice_hash}|{effective_scale:.6f}|{tgt_latent_h}x{tgt_latent_w}"
                          f"|{model_name}{_model_sig}|{precision}|{last - first}").encode("utf-8")
                     ).hexdigest()[:12]
+                    _span_keys[order] = key12
                     cached = bundle_mod.load_upscale_chunk(bundle_dir, order, key12)
                     if cached is not None:
                         if not torch.isfinite(cached).all():
@@ -601,6 +606,23 @@ def learned_upscale_h3_av_latent(
                 comfy.model_management.soft_empty_cache()
 
     layout["video_hw"] = [tgt_latent_h, tgt_latent_w]
+    # 逐镜帧缓存章（2026-11-27）：放大产物是【新内容】——输入 layout 的一跑键
+    # 不再描述本张量。segments 模式（窗≡段）用 us 块键重盖（键=实际前向输入
+    # 切片+几何哈希=放大块的内容身份）；其余模式/键不齐 → 剥键，下游帧缓存
+    # 臂安全回退整片解码（绝不拿旧键命中新内容的帧——缓存换模型后脏帧洞）。
+    # 逐对象钉死：输出段为全新 dict，不与输入 layout 共享可变体。
+    _segs_in = layout.get("segments") or []
+    if _segs_in:
+        _segs_out = [dict(e) for e in _segs_in]
+        if (effective_mode == "segments" and len(_span_keys) == len(_segs_out)
+                and all(k is not None for k in _span_keys)):
+            for _e, _k in zip(_segs_out, _span_keys):
+                _e["key"] = _k
+        else:
+            for _e in _segs_out:
+                _e.pop("key", None)
+        layout = dict(layout)
+        layout["segments"] = _segs_out
     out["lk_layout"] = layout
     report = {
         # v2：target_px 从 [W,H] 翻转为 [H,W]（axis_order 字段同时标明）。
@@ -661,7 +683,7 @@ class MiniMaxH3AVLearnedUpscaleGH(io.ComfyNode):
                     tooltip="一跑输出的整条嵌套 AV 潜空间（含 lk_layout）。非嵌套或畸形"
                             "（非 2-part）的 legacy noise_mask 会被丢弃（debug 日志），不做放大。",
                 ),
-                io.Custom("LANXI_H3_SEGMENTS").Input(
+                io.Custom(SEGMENT_TYPE).Input(
                     "segments", optional=True, display_name="分段计划",
                     tooltip="接 长视频编排 的 分段计划 输出——提供 lk_layout（分镜对齐窗口）"
                             "与项目束目录（逐镜放大缓存：重跑时命中则跳过 dense 前向）。"
@@ -686,7 +708,7 @@ class MiniMaxH3AVLearnedUpscaleGH(io.ComfyNode):
                 io.Int.Output("width", display_name="宽度"),
                 io.Int.Output("height", display_name="高度"),
                 io.String.Output("report_json", display_name="报告"),
-                io.Custom("LANXI_H3_SEGMENTS").Output(
+                io.Custom(SEGMENT_TYPE).Output(
                     display_name="分段计划",
                     tooltip="分段计划直通（原样回传输入；未接线时为空）——放大后的下游"
                             "（二跑精修）就近接线，不必从编排节点拉长线。",

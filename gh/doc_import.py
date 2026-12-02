@@ -18,7 +18,10 @@
 按用户裁决整体退役——学习成本高于收益，节点未发布、无兼容包袱。
 
 路由：POST /lk/minimax_h3/doc_import/parse（bytes→canonical，文件不落盘、
-无路径注入面）。批量导入设置（后续深度开发）= 换提取器 + 扩文档字段组。
+无路径注入面）+ GET /lk/minimax_h3/doc_import/template（台本范本下载，每
+请求现读 examples/script_template.md）+ GET /lk/minimax_h3/doc_import/
+skill（台本技能包 zip，每请求内存现建 examples/doc_skill/）。批量导入
+设置（后续深度开发）= 换提取器 + 扩文档字段组。
 """
 from __future__ import annotations
 
@@ -26,9 +29,11 @@ import base64
 import io as _io
 import json
 import logging
+import os
 import re
 import zipfile
 import xml.etree.ElementTree as ET
+from urllib.parse import quote as _urlquote
 
 # 单一事实源：全局时长界在 long_video（1..15，2026-11-22 收紧），本模块只
 # 引用不定义——面板/后端/对账三方同尺。
@@ -547,8 +552,88 @@ async def doc_parse_handler(request):
     return web.json_response({"ok": True, "canonical": canonical})
 
 
+# ── 台本范本（2026-12-02 定案：最小规范，不含总表/绝对区间——二者是输入
+# 侧自检网，管线只消费 prompt/时长/外壳）────────────────────────────────────
+#: 范本文件相对本模块的位置（包根 examples/ 下）。本身就是一份零 error 可
+#: 直接导入的文档：「范本说明」节被解析器静默忽略（_find 只按节名取节），
+#: round-trip 守卫 = tests/test_doc_template.py。
+TEMPLATE_REL_PATH = os.path.join("..", "examples", "script_template.md")
+#: 浏览器另存名（中文走 filename* RFC 5987）。
+TEMPLATE_DOWNLOAD_NAME = "LK3_台本范本.md"
+
+
+def _template_path() -> str:
+    return os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), TEMPLATE_REL_PATH))
+
+
+async def doc_template_handler(request):
+    """GET /lk/minimax_h3/doc_import/template — 范本原文（附件下载）。
+
+    每请求现读：改范本文件不需重启。文件缺失 → 404 文案（不猜不生成）。
+    """
+    from aiohttp import web
+    path = _template_path()
+    if not os.path.isfile(path):
+        return web.json_response(
+            {"ok": False, "error": "范本文件缺失（" + TEMPLATE_DOWNLOAD_NAME + "）"}, status=404)
+    with open(path, "rb") as fh:
+        data = fh.read()
+    return web.Response(
+        body=data,
+        content_type="text/markdown",
+        charset="utf-8",
+        headers={"Content-Disposition":
+                 "attachment; filename=\"script_template.md\"; filename*=UTF-8''"
+                 + _urlquote(TEMPLATE_DOWNLOAD_NAME)},
+    )
+
+
+# ── 台本 skill 包（2026-12-02 二期：examples/doc_skill/ → 面板「技能包」下载）─
+#: skill 源目录相对本模块位置。SKILL.md 是包体指令，范本.md 必须与
+#: script_template.md 逐字节同步（tests/test_doc_skill.py 守卫）。
+SKILL_REL_PATH = os.path.join("..", "examples", "doc_skill")
+SKILL_FILES = ("SKILL.md", "范本.md")
+#: zip 内顶层目录（skill 平台导入按目录识别）。
+SKILL_TOP_DIR = "lk3-script-doc"
+SKILL_DOWNLOAD_NAME = "lk3-script-doc.zip"
+
+
+def _skill_dir() -> str:
+    return os.path.normpath(
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), SKILL_REL_PATH))
+
+
+def build_skill_zip_bytes() -> bytes:
+    """doc_skill 源目录 → zip 字节。**内存现建**——下载路由与手工打包共用
+    这一实现，产物恒与源同步（不存在陈旧 zip 产物）。缺源抛 OSError。"""
+    buf = _io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in SKILL_FILES:
+            zf.write(os.path.join(_skill_dir(), name), SKILL_TOP_DIR + "/" + name)
+    return buf.getvalue()
+
+
+async def doc_skill_handler(request):
+    """GET /lk/minimax_h3/doc_import/skill — skill 包 zip（附件下载）。
+
+    每请求现建（见 build_skill_zip_bytes）；源缺失 → 404 文案。
+    """
+    from aiohttp import web
+    try:
+        data = build_skill_zip_bytes()
+    except OSError as exc:
+        return web.json_response(
+            {"ok": False, "error": "skill 包构建失败（源缺失？）：" + str(exc)}, status=404)
+    return web.Response(
+        body=data,
+        content_type="application/zip",
+        headers={"Content-Disposition": "attachment; filename=\"" + SKILL_DOWNLOAD_NAME + "\""},
+    )
+
+
 def register_doc_import_routes() -> None:
-    """向 ComfyUI 注册解析路由。失败静默——面板会拿到 404 并提示。"""
+    """向 ComfyUI 注册解析/范本/skill 路由。失败静默——面板会拿到 404 并提示。"""
     try:
         from server import PromptServer
 
@@ -557,6 +642,8 @@ def register_doc_import_routes() -> None:
             return
         routes = instance.routes
         routes.post("/lk/minimax_h3/doc_import/parse")(doc_parse_handler)
+        routes.get("/lk/minimax_h3/doc_import/template")(doc_template_handler)
+        routes.get("/lk/minimax_h3/doc_import/skill")(doc_skill_handler)
     except Exception:
         # API-only / CLI contexts：面板会拿到 404 并提示。
         pass

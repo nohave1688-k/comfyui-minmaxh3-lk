@@ -437,8 +437,8 @@ def _collect_connected_media(conn_media):
 class MiniMaxH3ComposerGH(io.ComfyNode):
     # The composer bakes the loaded CLIP/VAE objects and the shot plan into
     # its outputs; downstream conditioning embeds those objects.  Re-execute
-    # every queue (lanxi semantics) so the conditioning chain can never ride
-    # a stale cached bundle across runs.
+    # every queue so the conditioning chain can never ride a stale cached
+    # bundle across runs.
     NOT_IDEMPOTENT = True
     """One-stop film composer: whole-film prompt + model selection + shot
     collection + the empty-AV template, merged into a single node.
@@ -966,8 +966,8 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
 
     分镜1（主分镜）保留全套参考 socket；分镜2/3 在面板卡片内编辑（提示词/
     时长/音频模式/LoRA），参考默认「继承主分镜」，需要不同的参考时
-    用卡片里的 ＋图片/＋视频/＋音频/＋首帧/＋尾帧 按钮上传（lanxi 操作台
-    同款按钮驱动方式）。输出 = 上游链 + 本组活动分镜（prompt 非空或有媒体
+    用卡片里的 ＋图片/＋视频/＋音频/＋首帧/＋尾帧 按钮上传（卡片按钮
+    驱动，无参考连线）。输出 = 上游链 + 本组活动分镜（prompt 非空或有媒体
     才算活动；参考媒体全部加载失败的行同样按参与门消失），接到 Composer
     的「分镜序列」口；多节点首尾相接即完整片顺序。矩阵分镜台对同类行
     （加载失败）则保留原位为空镜以保束稳定——两节点口径差异见各自 docstring。
@@ -991,7 +991,7 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
             category=NODE_CATEGORY,
             description=(
                 "One shot group: up to 3 shots in one node, all reference media "
-                "uploaded via card buttons (lanxi 操作台 style — no reference "
+                "uploaded via card buttons (card-button driven — no reference "
                 "lines).  Each shot can 跟随上游链上下文 (default) or set its "
                 "own uploads.  Chain groups through group_in/group_out; connect "
                 "the last group to the composer's 分镜序列 input."
@@ -1011,7 +1011,7 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
             raise ValueError("分镜序列 输入必须是分镜链（请连接上一个 分镜/分镜组 的「分镜序列」输出）。")
 
         # 面板状态：三行（缺行用默认值容错，风格同 LKH3Shot 的解析）。弹出镜
-        # 的参考媒体是卡片按钮上传的文件名（lanxi 操作台同款按钮驱动）。
+        # 的参考媒体是卡片按钮上传的文件名（卡片按钮驱动）。
         rows = []
         try:
             parsed = json.loads(group_json) if isinstance(group_json, str) and group_json.strip() else {}
@@ -1059,7 +1059,7 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
                 "last_frame": _name_or_none(row.get("last_frame")),
             })
 
-        # 主镜参考 = 卡片按钮上传（lanxi 按钮驱动；组节点无参考连线）
+        # 主镜参考 = 卡片按钮上传（组节点无参考连线）
         main_images, main_videos, main_audios = [], [], []
         main_first = main_last = None
         if states[0]["images"] or states[0]["videos"] or states[0]["audios"] \
@@ -1503,9 +1503,10 @@ class MiniMaxH3DocImportGH(io.ComfyNode):
             ],
             outputs=[
                 io.String.Output(
-                    display_name="外壳提示词",
-                    tooltip="最近一次成功导入的外壳原文快照（film_prompt 转输入可接；"
-                            "不接线也不影响导入——面板直写 Composer）。未导入时为空。",
+                    display_name="全片提示词",
+                    tooltip="最近一次成功导入的外壳原文快照（= Composer 的全片提示词 "
+                            "film_prompt，转输入可接；不接线也不影响导入——面板直写 "
+                            "Composer）。未导入时为空。",
                 ),
                 io.Custom("LK_H3_DOC_BIND").Output(
                     "doc_bind",
@@ -1537,5 +1538,5 @@ class MiniMaxH3DocImportGH(io.ComfyNode):
                 "[LKH3] 文档导入分镜：队列透传外壳快照（%d 字符）",
                 len(shell_text),
             )
-        # 输出顺序镜像 outputs：外壳提示词、绑定矩阵台。
+        # 输出顺序镜像 outputs：全片提示词（外壳原文快照）、绑定矩阵台。
         return io.NodeOutput(shell_text, bind_marker)

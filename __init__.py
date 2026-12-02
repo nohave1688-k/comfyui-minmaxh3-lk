@@ -31,8 +31,8 @@ Node roster:
   stays in the workflow as the ownership ledger: manual edits always win over
   re-imports, updates only touch doc-owned fields and never user media.
 
-The plan socket type is LANXI_H3_SEGMENTS on purpose: plans stay
-interchangeable with the predecessor pack's long-video samplers.
+The plan socket type is LKH3_H3_SEGMENTS (v3.0.0; formerly
+LANXI_H3_SEGMENTS — old saved workflows need that wire reconnected once).
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ from .gh import doc_import as _gh_doc_import
 
 _gh_doc_import.register_doc_import_routes()
 
-__version__ = "2.1.0"
+__version__ = "3.0.0"
 
 NODE_CLASS_MAPPINGS = {
     "LKH3Shot": _gh_nodes.MiniMaxH3ShotGH,

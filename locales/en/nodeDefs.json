@@ -446,8 +446,8 @@
     },
     "outputs": {
       "0": {
-        "name": "外壳提示词",
-        "tooltip": "Snapshot of the shell text from the last successful import (film_prompt converted-to-input can link it; leaving it unwired does not affect the import - the panel writes the Composer directly).  Empty before the first import."
+        "name": "全片提示词",
+        "tooltip": "Snapshot of the shell text from the last successful import - this is the Composer's whole-film prompt (film_prompt) and can be linked via converted-to-input; leaving it unwired does not affect the import (the panel writes the Composer directly).  Empty before the first import."
       },
       "1": {
         "name": "绑定矩阵台",

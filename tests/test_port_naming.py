@@ -1,10 +1,11 @@
 """端口命名一致性守卫（2026-11-26 用户定案：同名功能全包统一名）。
 
-同一段计划 socket（LANXI_H3_SEGMENTS）曾有四种展示名（分段计划/分镜序列/
-segments/分镜计划）——节点各自为政的漂移。本测试遍历全包节点 schema，按
-socket 类型钉死唯一正名；新节点端口命名漂移会在测试期当场被抓。
-正名表：分段计划（LANXI_H3_SEGMENTS）/ 分镜序列（LK_H3_SHOT_GROUP，镜头链）/
-解码设置（LANXI_H3_RUNTIME）。
+同一段计划 socket（LKH3_H3_SEGMENTS，v3.0.0 前旧名 LANXI_H3_SEGMENTS）曾有
+四种展示名（分段计划/分镜序列/segments/分镜计划）——节点各自为政的漂移。
+本测试遍历全包节点 schema，按 socket 类型钉死唯一正名；新节点端口命名漂移
+会在测试期当场被抓。
+正名表：分段计划（LKH3_H3_SEGMENTS）/ 分镜序列（LK_H3_SHOT_GROUP，镜头链）/
+解码设置（LK_H3_RUNTIME）。
 """
 import os
 import sys
@@ -16,9 +17,9 @@ sys.path.insert(0, PKG)
 sys.path.insert(0, COMFY)
 
 CANONICAL = {
-    "LANXI_H3_SEGMENTS": "分段计划",
+    "LKH3_H3_SEGMENTS": "分段计划",
     "LK_H3_SHOT_GROUP": "分镜序列",
-    "LANXI_H3_RUNTIME": "解码设置",
+    "LK_H3_RUNTIME": "解码设置",
 }
 
 ok = True
@@ -55,14 +56,14 @@ for cls in classes:
             display = getattr(port, "display_name", None)
             if io_type in CANONICAL:
                 rec = (cls.__name__, direction, io_type, display)
-                seg_ports.append(rec) if io_type == "LANXI_H3_SEGMENTS" else (
+                seg_ports.append(rec) if io_type == "LKH3_H3_SEGMENTS" else (
                     chain_ports.append(rec) if io_type == "LK_H3_SHOT_GROUP"
                     else runtime_ports.append(rec))
 check("全部 schema 可构建（无异常）", not schema_failures)
 
-seg_bad = [r for r in seg_ports if r[3] != CANONICAL["LANXI_H3_SEGMENTS"]]
+seg_bad = [r for r in seg_ports if r[3] != CANONICAL["LKH3_H3_SEGMENTS"]]
 chain_bad = [r for r in chain_ports if r[3] != CANONICAL["LK_H3_SHOT_GROUP"]]
-rt_bad = [r for r in runtime_ports if r[3] != CANONICAL["LANXI_H3_RUNTIME"]]
+rt_bad = [r for r in runtime_ports if r[3] != CANONICAL["LK_H3_RUNTIME"]]
 check(f"分段计划端口（{len(seg_ports)} 个）全部正名「分段计划」",
       len(seg_ports) > 0 and not seg_bad)
 check(f"分镜序列端口（{len(chain_ports)} 个）全部正名「分镜序列」",

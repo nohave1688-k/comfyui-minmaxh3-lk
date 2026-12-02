@@ -822,6 +822,126 @@ def save_upscale_chunk(bundle_dir: str, order: int, key12: str, video) -> bool:
         return False
 
 
+# ------------------------------------------------------- frame cache
+# 逐镜解码帧缓存（2026-11-27 基石实验 v4/v5 认证，tools/exp_slice_decode_equiv.py）：
+# 视频 VAE 解码是出片链最大非采样开销（512s/3337 帧≈精修采样同级），resume/
+# 抽卡轮的大头是为未变镜重复解码。decode_temporal 逐块（5 token/块，窗口
+# 7=5+2 overlap）解码+跨块 blend → 独立解码须补齐「首块 blend 伙伴（前镜尾
+# 10t）+ 末块前瞻（后镜头 5t）」，上下文量 ≡0 mod 5，两端上下文帧裁掉后与
+# 整片嵌入 uint8 逐位相等；首跨度整窗（≡2+head_trim）与末跨度「缺哪侧省
+# 哪侧」边缘协议已认证。
+# 键 = sha256(DV|own|prev|next|HxW|ht)[:12]：own/prev/next 为相邻镜
+# second-pass 内容键（chained 语义下本镜变更→下镜 span 携带新 carry→下镜键
+# 变，自失效与生成语义天然对齐）；ht=head_trim 帧数。存储 = raw uint8
+# (n,H,W,3)（2026-11-27 用户拍板最快档：命中=顺序磁盘读贴 NVENC 地板，
+# PNG/无损视频等于把解码请回来）。DV 翻牌=解码数值变更整体失效；上下文
+# 常量（10t/5t）若调必须同步翻 DV。
+
+FRAME_CACHE_VERSION = "dv1"
+
+
+def frame_cache_key(own_key: str, prev_key: str, next_key: str,
+                    height: int, width: int, head_trim_frames: int = 0) -> str:
+    """逐镜帧缓存键：相邻三代内容键+画布+裁头量+解码版本（键位归一纪律：
+    own/prev/next 必须是 resolve 后的同一口径 second-pass 键，不得混入 0/1 基
+    镜号——顺序键在这里是位置无关的内容寻址）。"""
+    material = "|".join([
+        FRAME_CACHE_VERSION, str(own_key), str(prev_key), str(next_key),
+        f"{int(height)}x{int(width)}", str(int(head_trim_frames)),
+    ])
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:12]
+
+
+def frame_cache_path(bundle_dir: str, order: int, key12: str) -> str:
+    """镜头 order（0 基）的帧缓存文件：段序号便于人读，键内嵌防错位。"""
+    return os.path.join(bundle_dir, f"seg{order + 1:03d}_frames_{key12}.safetensors")
+
+
+def load_frame_cache(bundle_dir: str, order: int, key12: str):
+    """读镜头 order 的解码帧缓存（uint8 (n,H,W,3)）；不存在返回 None，
+    损坏自愈（删除坏文件，本镜重解码——同 load_upscale_chunk 的 R1-C 发现4）。"""
+    path = frame_cache_path(bundle_dir, order, key12)
+    if not os.path.isfile(path):
+        return None
+    try:
+        from safetensors.torch import load_file
+        data = load_file(path, device="cpu")
+        video = data.get("video")
+        if not isinstance(video, torch.Tensor) or video.dtype != torch.uint8:
+            raise ValueError("缺少 uint8 video 张量")
+        return video
+    except Exception as exc:
+        logging.warning("[LKH3] 帧缓存损坏（镜头%d %s）：%s——已删除，本镜重解码",
+                        order + 1, os.path.basename(path), exc)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return None
+
+
+def save_frame_cache(bundle_dir: str, order: int, key12: str, frames) -> bool:
+    """写镜头 order 的解码帧缓存。已存在直接跳过（内容寻址=同键同内容）。
+    tmp + os.replace 原子写（同 save_segment）：中断只留无人引用的 .tmp，
+    绝不会是半截缓存。"""
+    path = frame_cache_path(bundle_dir, order, key12)
+    if os.path.isfile(path):
+        return False
+    tmp = path + ".tmp"
+    try:
+        from safetensors.torch import save_file
+        save_file({"video": frames.detach().to("cpu").contiguous()}, tmp)
+        os.replace(tmp, path)
+        return True
+    except Exception as exc:
+        logging.info("[LKH3] 帧缓存写入失败（镜头%d %s）：%s",
+                     order + 1, os.path.basename(path), exc)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def gc_frame_cache(bundle_dir: str, keep_by_order) -> int:
+    """清当前内容链不再引用的 frames 缓存。keep_by_order: {order(0基):
+    {key12, …}}——只删能解析出镜序且键不在保留集的 frames 文件与残存
+    .tmp（中断写留下的整块垃圾）；其他形状/解析失败一律不动。返回删除数。"""
+    removed = 0
+    try:
+        names = os.listdir(bundle_dir)
+    except OSError:
+        return 0
+    for name in names:
+        if not name.endswith(".tmp") and "_frames_" not in name:
+            continue
+        path = os.path.join(bundle_dir, name)
+        if name.endswith(".tmp"):
+            # 残存 .tmp 只可能是中断写（原子写语义下无引用）——整块帧数据，必清
+            if "_frames_" in name:
+                try:
+                    os.remove(path)
+                    removed += 1
+                except OSError:
+                    pass
+            continue
+        stem = name[len("seg"):-len(".safetensors")]
+        try:
+            seg_part, _, key_part = stem.partition("_frames_")
+            order = int(seg_part) - 1
+        except ValueError:
+            continue  # 解析失败不动（保守 GC）
+        keys = keep_by_order.get(order) if order >= 0 else None
+        if keys is not None and key_part in keys:
+            continue
+        try:
+            os.remove(path)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def list_dirs_payload(path: str | None) -> dict:
     """服务端目录列举。项目目录弹窗已退役（束目录恒自动，2026-11-18 用户
     拍板），本函数保留仅为兼容可能的外部调用者；不再有包内消费者。"""

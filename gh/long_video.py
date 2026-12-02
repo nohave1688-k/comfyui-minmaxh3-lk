@@ -43,6 +43,7 @@ from .core import (
     CARRY_TOKENS,
     REHASH_SEED_STRIDE,
     RUNTIME_TYPE,
+    SEGMENT_TYPE,
     VramLedger,
     empty_av_latent,
     encode_audio_once,
@@ -228,12 +229,6 @@ def _restore_aimdo_degradation() -> None:
     except Exception as _exc:  # noqa: BLE001 — import 期最后防线：UnicodeDecode/
         # 非 dict JSON/未知异常一律保留标记+告警，绝不炸整包加载（复审 #4）
         logging.warning("[LKH3] aimdo 降级标记读取异常（保留标记，本轮不沿用降级）: %s", _exc)
-# Shared with the lanxi pack on purpose: the storyboard node's plan must stay
-# connectable to BOTH packs' long-video samplers (and the lanxi studio's plan
-# to ours), so the socket type keeps the original LANXI id.
-SEGMENT_TYPE = "LANXI_H3_SEGMENTS"
-
-
 def _clamp_int(value, default, low, high):
     try:
         number = int(value)
@@ -410,8 +405,8 @@ def build_segment_bundle(plan, index, first_frame_override=None, clip=None, conn
 
     ``extra_ref_images`` rides AFTER the resolved references (panel or
     connected sockets) as additional images — the sharpening anchor's
-    non-destructive channel: it can never displace a lanxi-style plan's
-    filename refs the way mutating ``connected["images"] would.
+    non-destructive channel: it can never displace the plan's filename refs
+    the way mutating ``connected["images"] would.
 
     ``extra_ref_audios`` is the same channel for standalone reference audios
     (声音锚): the previous shot's voice/ambience sample riding as an extra
@@ -676,12 +671,11 @@ def _video_source_path(video):
 
 def _persist_shot_media(shot, idx):
     """Materialize a shot's linked tensor media as temp-directory files and
-    return the filename-keyed segment entries the lanxi sampler consumes —
-    its loaders resolve media by name through
-    ``folder_paths.get_annotated_filepath`` and cannot read tensors.  Our own
-    sampler ignores these entries while the tensor channel in
-    ``connected_by_segment`` carries content, so both samplers stay fed by the
-    same sockets."""
+    return the filename-keyed segment entries consumed by media loaders that
+    resolve by name (``folder_paths.get_annotated_filepath``) and cannot read
+    tensors.  Our own sampler ignores these entries while the tensor channel
+    in ``connected_by_segment`` carries content, so both channels stay fed by
+    the same sockets."""
     media = {}
     first_frame = shot.get("first_frame")
     if first_frame is not None:
@@ -708,7 +702,7 @@ def _persist_shot_media(shot, idx):
         source = _video_source_path(video)
         if not source:
             logging.warning(
-                "[LKH3] 镜头%d 参考视频%d 无法落盘（内存型视频没有源文件），lanxi 采样器将看不到它",
+                "[LKH3] 镜头%d 参考视频%d 无法落盘（内存型视频没有源文件），按文件名读媒体的通道将看不到它",
                 idx, slot,
             )
             continue
@@ -982,7 +976,7 @@ def build_plan_from_shot_nodes(*, settings=None, shots, film_settings=None,
     nodes / 分镜组 chains.
 
     ``max_segments``: per-call shot-cap override.  None keeps the legacy
-    MAX_SEGMENTS=8 behaviour (lanxi-style callers); the composer passes
+    MAX_SEGMENTS=8 behaviour (legacy callers); the composer passes
     max(MAX_SEGMENTS, len(shots)) so 分镜组 chains lift the 8-shot ceiling.
 
     ``settings`` (模型设置) is optional legacy fallback: it only contributes the
@@ -990,13 +984,13 @@ def build_plan_from_shot_nodes(*, settings=None, shots, film_settings=None,
     ``film_settings`` (全片提示词设置) supplies the whole-film prompt block —
     prepended to every shot's prompt — and overrides the canvas/audio knobs.
     Linked clip/VAEs (from the 模型设置 node) are baked into the plan as
-    objects, which is the only channel the lanxi sampler can consume.
+    objects, which is the only channel a sampler without link inputs can consume.
     Each shot dict carries its own media as tensors (first_frame, last_frame,
     images/videos/audios lists) which are routed through the
     ``connected_by_segment`` tensor channel for this pack's samplers; the same
     media is also materialized as temp-directory files referenced by name in
-    the segment entries, which is the channel the lanxi pack's sampler reads
-    (its loaders go through ``folder_paths.get_annotated_filepath``).  CLIP
+    the segment entries, which is the channel filename-based media loaders
+    read (through ``folder_paths.get_annotated_filepath``).  CLIP
     stays None when no link and no name is available (this pack's samplers
     take it as a link or lazy-load it).
     """
@@ -1081,8 +1075,8 @@ def build_plan_from_shot_nodes(*, settings=None, shots, film_settings=None,
     source_width, source_height = _connected_source_size(first_conn)
     width, height = _media().calculate_canvas(aspect, megapixels, source_width, source_height)
 
-    # Linked clip/VAEs win; names are the legacy fallback.  The lanxi sampler
-    # can only consume objects baked into the plan (it has no link inputs).
+    # Linked clip/VAEs win; names are the legacy fallback.  Samplers without
+    # link inputs can only consume objects baked into the plan.
     video_vae = video_vae if video_vae is not None else (
         comfy_nodes.VAELoader().load_vae(video_vae_name)[0] if video_vae_name else None
     )
@@ -1092,12 +1086,12 @@ def build_plan_from_shot_nodes(*, settings=None, shots, film_settings=None,
     if clip is None and not clip_name:
         logging.warning(
             "[LKH3] 计划未携带 CLIP（未连模型设置、也没接 CLIP 连线）："
-            "喂给 lanxi 长视频分段采样会失败；本包采样器请把 CLIP 直接连到采样节点。"
+            "长视频分段采样会失败；请把 CLIP 直接连到采样节点。"
         )
     if video_vae is None or audio_vae is None:
         logging.warning(
-            "[LKH3] 计划未携带 视频/音频 VAE：lanxi 采样器解码需要它们；"
-            "本包采样器可直接把 VAE 连到采样节点。"
+            "[LKH3] 计划未携带 视频/音频 VAE：解码需要它们；"
+            "可直接把 VAE 连到采样节点。"
         )
 
     return {
@@ -1346,18 +1340,72 @@ def _collapse_av_mask(av_latent):
 # 的上游尾哈希记进台账 audio_heal_carry，级联跨轮幂等收敛（不重复付费）。
 
 
-def _audio_seam_broken(prev_samples, entry) -> bool:
-    """音频接缝不变量判定。prev_samples = 上一镜【当前存储内容】（主循环里两
-    条路径都已在内存：命中=缓存载入、重采=本轮输出；子集起跑=载入的存储尾部
-    ——零额外 IO）。carry_hash 为 none（冷启动存量）无从比对，视为不破。"""
+def _audio_seam_broken(prev_samples, entry, *, anchor_tail=None) -> bool:
+    """音频接缝不变量判定。
+
+    基准选择（2026-11-28 用户拍板「音频参考视频锚点」）：
+    - anchor_tail 在（紧邻上游的锚世代凭证：pending_anchors 本轮采样缓冲
+      优先，锚点库文件回退）→ **锚点世代基准**：比对凭证尾 vs 台账期望。
+      依赖宽度=1——上游重采推进锚 → 破（治愈紧邻镜）；上游未动或仅治愈
+      （治愈不进 pending，锚文件不推进）→ 持，**链在此截断**（断点=剪辑点
+      语义，与视频锚点同构）。收敛：紧邻镜治愈后键推进，第二轮键接合命中
+      （锚基准持），全片两轮稳定。
+    **双条件破（2026-11-28 循环根治）**：世代错位 ≠ 自动治愈——还需 prev 尾
+    ≠expected（实际缝存在）。单条件会把「治愈记账世代≠锚文件世代」的剪辑点
+    下游每轮重治愈（实机循环：改镜3→镜13 每轮治愈），双条件后：prev尾==
+    expected ⟹ 本镜头已对齐实际播放上游尾（无缝不变量）⟹ 豁免（剪辑点保留）。
+    - anchor_tail 缺（chained 模式/首跑未提交/LK_HEAL_BASIS=chain 逃生舱/
+      手动目录）→ **chain 基准**（旧行为）：比对 prev_samples（上一镜当前
+      存储内容）尾——治愈输出成为下一镜判定基准 → 链传播到静音门收敛
+      （对话片=滚到片尾）。语义自洽但无界，保留为逃生舱。
+
+    prev_samples 在两条触发路径都已在内存（命中=缓存载入、重采=本轮输出）。
+    carry_hash 为 none（冷启动存量）无从比对，两基准同判不破。"""
     if not getattr(prev_samples, "is_nested", False):
         return False
     carry_hash = (entry or {}).get("carry_hash")
     if carry_hash in (None, "", "none"):
         return False
-    pv, pa = prev_samples.unbind()
     expected = entry.get("audio_heal_carry") or carry_hash
+    if anchor_tail is not None:
+        # 双条件破（2026-11-28 循环根治）：世代错位（凭证≠expected）**且**实际
+        # 缝存在（prev 尾≠expected）。第二条是无缝不变量的直接应用——carry_hash
+        # 的定义=本镜采样时实际咬的上游尾哈希 → prev尾==expected ⟹ 本镜头已
+        # 对齐当前实际播放的上游尾 ⟹ 无缝。只查第一条会把「治愈记账世代 ≠
+        # 锚文件世代（治愈不提交锚，R1-A #2 修复后的既定语义）」的剪辑点下游
+        # 每轮重治愈（实机循环：改镜3 → 镜13 每轮治愈，05:46 日志实锤）。
+        anchor_broken = bundle_mod.pair_hash(*bundle_mod.carry_tail(*anchor_tail)) != expected
+        if not anchor_broken:
+            return False
+        pv, pa = prev_samples.unbind()
+        return bundle_mod.pair_hash(*bundle_mod.carry_tail(pv, pa)) != expected
+    pv, pa = prev_samples.unbind()
     return bundle_mod.pair_hash(*bundle_mod.carry_tail(pv, pa)) != expected
+
+
+def _anchor_generation_tail(pending_anchors, index, bundle_dir, film_key):
+    """镜 index 接缝判定的锚世代凭证（2026-11-28 锚点基准）。
+
+    取自上一镜（index-1）的锚世代：pending_anchors 本轮采样缓冲优先（本轮
+    重采镜的新尾，轮末才落盘），锚点库文件回退（历史世代）。治愈镜两处都
+    不在（治愈不采样、不提交锚）→ 凭证止于编辑镜 → 链截断。返回 (video,
+    audio) 尾窗对；None = 无凭证（调用方回落 chain 基准）。
+
+    已知边界（R1-C S1 / R1-A #3 2026-11-28）：①运行中断丢 pending 缓冲 →
+    锚文件停旧世代、台账 expected 已被更晚治愈推进 → 恒破一次（真实修缝）后
+    收敛；②反向（凭证超前：后轮推进锚、本镜存储未跟上）恒破 → 无谓治愈一次
+    （内容 churn，一轮收敛）；③子集起跑锚命中镜的判定与锚定接合条件自重复
+    → 恒持，真实缝漏修（chain 逃生舱可捕获）。三者均为一轮收敛的边界，凭证
+    无世代新鲜度校验是有意取舍：校验需引入第三对照源，复杂度不值。"""
+    pending = pending_anchors.get(str(index - 1)) if index > 0 else None
+    if pending is not None:
+        return pending[0], pending[1]
+    if index <= 0:
+        return None  # 首镜无上一镜（R1-A #5：回退与 pending 同守卫，防探测 seg000）
+    tail = bundle_mod.load_anchor_tail(bundle_dir, index - 1, film_key=film_key)
+    if tail is not None:
+        return tail[0], tail[1]
+    return None
 
 
 def _anchor_advance_route(entry, *, carry_source, spec_stable) -> bool:
@@ -1663,6 +1711,8 @@ def _assemble_whole_av_latent(collected, audio_mode, latent_continue, start, end
             "frames": _pixel_frames_from_latent_t(tokens),
             # 计划侧内容身份随行走（匹配机制的接力/精修校验依据）
             **({"plan_hash": item["plan_hash"]} if item.get("plan_hash") else {}),
+            # 逐镜帧缓存章：本跨度内容键（缓存关闭时不盖——下游帧缓存臂停用）
+            **({"key": item["key"]} if item.get("key") else {}),
         })
         video_offset += tokens
         audio_offset += audio_steps
@@ -1693,6 +1743,9 @@ def _assemble_whole_av_latent(collected, audio_mode, latent_continue, start, end
             # （R1 深审 A7）> 本轮实际采样/治愈（2026-11-24：空表不再空章——
             # range 单镜重跑+清空重跑表是日常动作）> take>0 全集（旧行为）。
             "rehashed": _rehashed_stamp(plan, entries, sampled=sampled),
+            # 逐镜帧缓存章：束目录随行（AV 解码的缓存文件地址）。缺省=下游
+            # 帧缓存臂停用，走原整片解码（升级零失效）。
+            **({"bundle_dir": plan["bundle_dir"]} if isinstance(plan, dict) and plan.get("bundle_dir") else {}),
             **({"head_trim": head_trim} if head_trim else {}),
         },
     }
@@ -1830,6 +1883,10 @@ class LKH3LoadFirstPassGH(io.ComfyNode):
                 "video": video.contiguous(),
                 "audio": audio.contiguous(),
                 "audio_mode": entry.get("audio_mode"),
+                # 逐镜帧缓存章（2026-11-28 实机补）：接力内容=缓存跨度逐位载入，
+                # 键=台账内容键（与一跑采样命中路径同口径）——缺此章下游帧缓存
+                # 臂认证门拒绝、恒走整片解码（首战实机日志坐实的漏盖路径）。
+                **({"key": entry.get("key")} if entry.get("key") else {}),
             })
             audio_mode = audio_mode or entry.get("audio_mode")
         video = torch.cat([item["video"] for item in collected], dim=2)
@@ -1848,6 +1905,8 @@ class LKH3LoadFirstPassGH(io.ComfyNode):
                 "frames": _pixel_frames_from_latent_t(tokens),
                 # 计划侧内容身份随行走（下游精修的匹配校验依据）
                 **({"plan_hash": _entry_ph} if _entry_ph else {}),
+                # 逐镜帧缓存章：本跨度内容键随行
+                **({"key": item["key"]} if item.get("key") else {}),
             })
             video_offset += tokens
             audio_offset += steps
@@ -1886,6 +1945,8 @@ class LKH3LoadFirstPassGH(io.ComfyNode):
                 "range": {"start": start + 1, "end": end + 1},
                 "video_hw": [int(video.shape[3]), int(video.shape[4])],
                 "segments": entries,
+                # 逐镜帧缓存章：束目录随行（接力输出直连 AVDecode 的草稿预览链）
+                **({"bundle_dir": bundle_dir} if bundle_dir else {}),
             },
         }
         logging.info(
@@ -1958,10 +2019,12 @@ def _sample_bundle(model, bundle, *, steps, shift_video, shift_audio,
         # the reference image".  Log every schedule actually used.
         try:
             _sig = [round(float(s), 4) for s in sigmas.detach().cpu().flatten().tolist()]
-            # σ 数组每个窗口复述一遍对外接调度用户是噪音——只报步数与首尾值
-            # （完整数组排障时看外接调度节点，或 LK_DEBUG 门）。
+            # σ 数组每个窗口复述一遍对外接调度用户是噪音——只报步数与首尾值；
+            # LK_DEBUG=1 时补完整数组（排障场景：外接调度未达 SCA 的静默替换）。
             logging.info("[LKH3] 采样调度%s: %d 步（σ %.3f→%.3f）",
                          schedule_tag, len(_sig) - 1, _sig[0], _sig[-1])
+            if os.environ.get("LK_DEBUG", "").strip():
+                logging.info("[LKH3] 采样调度%s 完整σ: %s", schedule_tag, _sig)
         except Exception:
             pass
     guider = _make_guider(patched_model, bundle["positive"], cfg)
@@ -2108,6 +2171,10 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
     # 2026-11-24）：用户清空重跑表 + range 单镜重跑是日常动作，空章会让审片
     # 被静默绕过回落全片重解码。
     sampled_shots = []
+    # 本轮治愈镜集合（2026-11-28 R1-A P2）：治愈不推进锚世代——pending
+    # 写入排除治愈镜，否则治愈输出经轮末提交覆写锚文件、且成为下一镜
+    # 判定凭证 → 锚基准在主循环退化为 chain（链不截断，实锤 R1-A）。
+    _healed_shots = set()
     audio_mode = None
     first_positive = None
 
@@ -2422,14 +2489,17 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                                             index + 1, _exc)
                     if logging.getLogger().isEnabledFor(logging.INFO):
                         logging.info("[LKH3] 缓存命中：镜头%d（键 %s…）", index + 1, cache_key[:8])
-        elif logging.getLogger().isEnabledFor(logging.INFO):
-            logging.info(
-                "[LKH3] 缓存未命中：镜头%d（%s）", index + 1,
-                bundle_mod.miss_reason(
-                    cache_manifest, bundle_mod.PASS_FIRST, index,
-                    cache_key, cache_spec, cache_carry,
-                ),
-            )
+            elif logging.getLogger().isEnabledFor(logging.INFO):
+                # miss 日志必须打（2026-11-28 定案：旧 elif 挂在 if cache_on 上，
+                # cache_on=True 且键失配时整行静默——用户「全片为何重采」零线索，
+                # 22 镜导入换代事故的取证盲区）。归因文案走 miss_reason。
+                logging.info(
+                    "[LKH3] 缓存未命中：镜头%d（%s）", index + 1,
+                    bundle_mod.miss_reason(
+                        cache_manifest, bundle_mod.PASS_FIRST, index,
+                        cache_key, cache_spec, cache_carry,
+                    ),
+                )
         # 锚代次推进承接（2026-11-23 用户拍板 A）：键失配但规格未变 = 上游锚点
         # 最新写入获胜推进的必然结果——整镜重采会连视频一起换掉（用户未批准的
         # 内容变更），降级为音频治愈承接：按台账旧键读内容、视频钉死，触发点1
@@ -2610,7 +2680,16 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
         # 记下的 heal_carry）切回 chained 后键失配先重采、note_segment 重建
         # 条目清账——自愈，孤儿文件面不存在。）
         if hit and audio_seam_heal and latent_continue and previous_samples is not None:
-            if _audio_seam_broken(previous_samples, entry):
+            # 锚点世代凭证（2026-11-28 锚点基准）：仅锚定模式启用；pending 本轮
+            # 缓冲优先（本轮重采镜的新尾——使紧邻镜在锚点轮末提交前即可判定），
+            # 锚点文件回退（历史世代——治愈镜不推进锚 → 链截断）。
+            # LK_HEAL_BASIS=chain 逃生舱 → 全局旧基准（链传播到静音收敛）。
+            _basis_tail = None
+            if (str(plan.get("carry_source") or "chained").startswith("anchor")
+                    and os.environ.get("LK_HEAL_BASIS", "").strip().lower() != "chain"):
+                _basis_tail = _anchor_generation_tail(
+                    pending_anchors, index, bundle_dir, plan.get("film_key"))
+            if _audio_seam_broken(previous_samples, entry, anchor_tail=_basis_tail):
                 # 治愈是可选修复：任何异常只跳过本镜（级联停），绝不掀翻整片
                 # run——与本函数其余门禁的「log-and-skip」姿态一致。clip 失败时
                 # 已被 _load_clip 停进 plan["clip"]，不泄漏。progress 传入 =
@@ -2642,6 +2721,7 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                 if healed is not None:
                     samples = healed
                     sampled_shots.append(index + 1)  # 治愈=本轮动过内容（音频），审片应覆盖
+                    _healed_shots.add(index)
                     sv, sa = samples["samples"].unbind()
                     # 落盘门（R1 审查发现）：治愈写失败时不记账——台账若先记
                     # audio_heal_carry，下轮不变量即「持」，坏缝被永久锁死。
@@ -2684,6 +2764,9 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
         if (hit and _routed and cache_on and latent_continue
                 and previous_samples is not None
                 and entry.get("key") != cache_key
+                # 收敛采纳刻意用 chain 基准（不传 anchor_tail）：它要证明的是
+                # 「服务内容的头窗已对齐本轮 carry（=prev 尾）」——prev 对齐语义
+                # 本身，与接缝治愈的世代判定是两个问题（2026-11-28 锚点基准分派）。
                 and not _audio_seam_broken(previous_samples, entry)):
             _rv, _ra = samples["samples"].unbind()
             if bundle_mod.save_segment(bundle_dir, bundle_mod.PASS_FIRST, index, _rv, _ra,
@@ -2707,7 +2790,12 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
             # 切片必须走 carry_tail：视频 latent 时间维是 dim2（[..., -7:] 会切
             # 到宽度维——2026-11-21 实锤的死锁根源），且与缓存键的 carry 哈希
             # 同口径（锚点哈希 = 键的 carry 分量，ledger 规则靠它成立）。
-            if cache_on and str(plan.get("carry_source") or "chained").startswith("anchor"):
+            if (cache_on and index not in _healed_shots
+                    and str(plan.get("carry_source") or "chained").startswith("anchor")):
+                # 治愈镜排除（R1-A P2）：治愈是修缝不是新内容——其输出若进
+                # pending 会 ①轮末覆写锚文件（锚世代被治愈推进）②成为下一镜
+                # 判定凭证（锚基准退化为 chain，链不截断）。治愈镜的锚世代
+                # 保持编辑链语义（文件不动）。
                 _av, _aa = samples["samples"].unbind()
                 _tv, _ta = bundle_mod.carry_tail(_av, _aa)
                 pending_anchors[str(index)] = (_tv, _ta)
@@ -2784,6 +2872,11 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
             "cropped": bool(carried) and not is_first_segment,
             "_head_kept": bool(carried) and is_first_segment and carry_t > 0,
             "plan_hash": _plan_hash,
+            # 逐镜帧缓存章（2026-11-27）：本窗内容键随行——AV 解码按
+            # (own|prev|next|画布|head_trim) 键命中帧缓存跳过 VAE 解码
+            # （tools/exp_slice_decode_equiv.py v4/v5 逐位认证的协议）。
+            # 缓存关闭（cache_key=None）时不盖章 → 下游帧缓存臂自然停用。
+            **({"key": cache_key} if cache_key else {}),
         })
         # No per-segment decode here: the packed AV latent is the node's output
         # and decoding happens in the downstream AV 解码 node.
@@ -2810,11 +2903,20 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
         # 尾窗（末镜暂存门已去掉）；治愈后更新为治愈输出的尾窗（治愈视频钉死
         # 并回写源字节 = 缓存视频逐位一致，两个来源等价）。
         _walk_anchor_latent = _anchor_tail_latent
+        # 锚点世代基准（2026-11-28）：与触发点1 同分派——锚定模式默认启用，
+        # chain 逃生舱回落。截断点取决于锚文件世代：walk=end+1 用 pending
+        # （≡chain），walk≥end+2 用锚文件——end+1 治愈未钉尾时 end+1/end+2
+        # 的缝按剪辑点语义截断到下次整片跑收敛（R1-A #4 如实记录）。
+        _walk_basis_on = (os.environ.get("LK_HEAL_BASIS", "").strip().lower() != "chain")
         while _walk < len(plan["segments"]):
             _entry_j = first_entries.get(str(_walk))
             if _entry_j is None:
                 break  # 从未跑过：无凭证，级联到此为止
-            if not _audio_seam_broken(previous_samples, _entry_j):
+            _walk_tail = None
+            if _walk_basis_on:
+                _walk_tail = _anchor_generation_tail(
+                    pending_anchors, _walk, bundle_dir, plan.get("film_key"))
+            if not _audio_seam_broken(previous_samples, _entry_j, anchor_tail=_walk_tail):
                 break  # 含 carry_hash none（冷启动存量，_audio_seam_broken 视为不破）
             if _entry_j.get("rehash") is None and _entry_j.get("carry_hash") not in (None, "none")                     and _entry_j.get("carry_hash") == bundle_mod.pair_hash(*previous_samples.unbind()):
                 # 旧码未迁移条目甄别（R1 深审 A4）：rehash 字段是本次新增
@@ -2846,10 +2948,19 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
             if _entry_j.get("spec_hash") != _wspec:
                 break
             _hkey = _entry_j.get("key")
+            # 本轮计算键（2026-11-28 R1-B P2 修复，与主循环锚代次承接同构）：
+            # 治愈桥接的上游尾=previous_samples 尾 → 治愈内容的正确键=spec+该
+            # 尾哈希。落盘写新键（旧键文件保留=版本档案可切回——旧行为写 _hkey
+            # 会覆写旧键文件，破坏「每个 take 一个内容寻址文件永不覆盖」语义），
+            # 台账键字段推进 → 下轮键接合直接命中（少一轮承接/采纳路径）。
+            _pwk, _pak = previous_samples.unbind()
+            _wcarry = bundle_mod.pair_hash(*bundle_mod.carry_tail(_pwk, _pak))
+            _wkey = bundle_mod.key_of(_wspec, _wcarry)
             # 治愈是可选修复：异常只停级联不掀翻 run（与触发点1同一姿态）。
             try:
                 healed, clip = _heal_audio_seam(
-                    plan, _walk, previous_samples, _entry_j, _hkey,
+                    plan, _walk, previous_samples, _entry_j, _wkey,
+                    load_key=_hkey,
                     model=model, bundle_dir=bundle_dir, seg_seed=_wseed,
                     steps=steps, shift_video=shift_video, shift_audio=shift_audio,
                     sampler_name=sampler_name, scheduler=scheduler, cfg=cfg,
@@ -2869,13 +2980,14 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
             # 落盘门（R1 审查发现）：写失败不记账、且【停止级联】——级联继续
             # 会基于未落盘的内存内容推进，内存/盘面分叉。
             if not bundle_mod.save_segment(bundle_dir, bundle_mod.PASS_FIRST, _walk,
-                                           _hv, _ha, key=_hkey):
+                                           _hv, _ha, key=_wkey):
                 logging.warning("[LKH3] 镜头%d 治愈落盘失败——级联停止，下轮重治愈",
                                 _walk + 1)
                 break
-            _pw, _pwa = previous_samples.unbind()
-            _entry_j["audio_heal_carry"] = bundle_mod.pair_hash(
-                *bundle_mod.carry_tail(_pw, _pwa))
+            _entry_j["audio_heal_carry"] = _wcarry
+            if _entry_j.get("key") != _wkey:
+                _entry_j["key"] = _wkey
+                _entry_j["carry_hash"] = _wcarry
             # 台账写失败不掀翻 run（R2 审查，与触发点1同款）：缺账 → 下轮不变量
             # 重破 → 重治愈收敛；级联的内存链已自洽，继续走。
             try:
@@ -2883,8 +2995,8 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
             except Exception as _exc:
                 logging.warning("[LKH3] 镜头%d 治愈台账写失败（下轮重治愈）: %s",
                                 _walk + 1, _exc)
-            logging.info("[LKH3] 越界级联：镜头%d 音频已治愈（键 %s… 不变）",
-                         _walk + 1, str(_hkey)[:8])
+            logging.info("[LKH3] 越界级联：镜头%d 音频已治愈（键 %s… 已推进）",
+                         _walk + 1, str(_wkey)[:8])
             previous_samples = healed["samples"]
             _walk_anchor_latent = _tail_latent_of(healed["samples"].unbind()[0])
             _walk += 1
@@ -3027,8 +3139,8 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
     # Never serve this node from the output cache: its cached payload embeds
     # the prebuilt shot-1 conditioning bundle (and the loaded clip object),
     # and reusing those across queues is the pipeline's cross-run state
-    # channel.  Lanxi's integrated sampler rebuilt conditioning on every
-    # queue; NOT_IDEMPOTENT restores that fresh-per-queue guarantee.
+    # channel.  Conditioning must rebuild on every queue; NOT_IDEMPOTENT
+    # keeps that fresh-per-queue guarantee.
     NOT_IDEMPOTENT = True
 
     @classmethod
@@ -3443,10 +3555,15 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
                 "audio_steps": int(e["audio_steps"]),
                 "frames": _pixel_frames_from_latent_t(int(e["video_tokens"])),
                 **({"plan_hash": e["plan_hash"]} if e.get("plan_hash") else {}),
+                # 逐镜帧缓存章：内容与输入张量同物 → 键原样透传（恒等捷径
+                # 返回的就是放大潜空间本身）
+                **({"key": e["key"]} if e.get("key") else {}),
             }
             for i, e in enumerate(entries[start:end + 1])
         ]
         _id_head_trim = _refine_head_trim_out(layout, start)
+        _id_bundle_dir = ((layout.get("bundle_dir") if isinstance(layout, dict) else None)
+                          or (plan.get("bundle_dir") if isinstance(plan, dict) else None))
         out = {
             "samples": refined_latent["samples"],
             "gh_h3_audio_mode": refined_latent.get("gh_h3_audio_mode")
@@ -3461,6 +3578,8 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
                 # 恒等捷径同样盖章（R2 深审：与常规二跑出口一致——resolve 早已
                 # 完成，空表回落语义与常规路径相同）
                 "rehashed": _rehashed_stamp(plan, _id_segs),
+                # 逐镜帧缓存章：束目录透传（同常规出口口径）
+                **({"bundle_dir": _id_bundle_dir} if _id_bundle_dir else {}),
                 # head_trim 透传（2026-11-24 时间审查 #2）：与常规出口同口径。
                 **({"head_trim": _id_head_trim} if _id_head_trim else {}),
             },
@@ -4137,6 +4256,9 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
             "segment": index + 1,
             "video": out_video.detach().to("cpu"),
             "audio": out_audio.detach().to("cpu"),
+            # 逐镜帧缓存章：本窗二跑内容键（命中/新鲜/锚路由三路都在此收敛，
+            # cache 关闭时为 None → 不盖章 → 下游帧缓存臂停用）
+            **({"key": cache_key} if cache_key else {}),
         })
         if cache_on:
             if bundle_mod.save_segment(bundle_dir, bundle_mod.PASS_SECOND, index, out_video,
@@ -4207,10 +4329,15 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
             # 随再生更新），普通窗透传输入 layout 的。
             **({"plan_hash": _out_ph_by_shot[item["segment"]]}
                if item["segment"] in _out_ph_by_shot else {}),
+            # 逐镜帧缓存章：本窗二跑内容键随行（AV 解码缓存键的 own 分量）
+            **({"key": item["key"]} if item.get("key") else {}),
         })
         video_offset += tokens
         audio_offset += int(item["audio"].shape[-1])
     _out_head_trim = _refine_head_trim_out(layout, start)
+    # 逐镜帧缓存章的束目录：优先输入 layout（放大 hop 已透传），回落 plan 同口径
+    _frame_bundle_dir = ((layout.get("bundle_dir") if isinstance(layout, dict) else None)
+                         or (plan.get("bundle_dir") if isinstance(plan, dict) else None))
     out = {
         "samples": comfy.nested_tensor.NestedTensor((out_video, out_audio)),
         # 音频模式：采样窗逐镜采集（首窗定调）；全命中轮无人采集 → 回落输入
@@ -4228,6 +4355,10 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
             # 本轮重跑镜清单——与一跑装配同款三级优先（R1 深审 A7 录入表 >
             # 本轮实际采样窗（2026-11-24：空表不再空章）> take>0 全集）。
             "rehashed": _rehashed_stamp(plan, out_entries, sampled=sampled_windows),
+            # 逐镜帧缓存章：束目录随行（优先输入 layout 的——放大 hop 已透传；
+            # 回落 plan 的同口径）。缺省=下游帧缓存臂停用，走原整片解码。
+            **({"bundle_dir": _frame_bundle_dir}
+               if _frame_bundle_dir else {}),
             # run 首段续接头标记透传（2026-11-24 时间审查 #2，正确性）：精修
             # 不裁一跑的续接头（它留在首段跨度里），解码端裁剪依据必须随行，
             # 否则放大→精修→解码臂的成片头部多 22 帧 ghost 内容。

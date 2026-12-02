@@ -40,6 +40,7 @@ from .core import (
     validate_audio,
 )
 from .sampling import _pixel_frames_from_latent_t
+from . import bundle as bundle_mod
 
 # ── 音频解码：分块与去重 ────────────────────────────────────────────────────
 # 分块以 40 latent 步/秒 计：1200 步 = 30s 音频/块；块间带前后各 16 步
@@ -242,17 +243,23 @@ def repair_mute_holes(audio, shot_spans):
     # 时长不变、谷内零改动、时间线不变 → 相邻谷互不影响。
     cleaned = wf.clone()
     touched = 0
+    _prev_s1 = -total  # 上一谷右沿（R2 反查：A#8 残余根治——左沿长度再钳到
+    # 与上一谷的间隔，相邻谷 <100ms 时谷间突发不再被上坡×下坡双重乘法衰减）
     for s0, s1 in valleys:
-        f0 = min(fade, s0)
-        if f0 >= 2 and float(np.max(np.abs(cleaned[:, s0 - f0:s0].numpy()))) > edge_gate:
+        # edge_gate 读原始 wf（R1-A #8：读 cleaned 会吃到前谷已衰减的电平，
+        # 顺序处理污染门判定）；fade 端点钳到 margin（R1-A #9：fade 50ms >
+        # margin 40ms，不钳会越出镜跨度 ≤10ms，违背作用域声明）。
+        f0 = min(fade, s0, margin, s0 - _prev_s1)
+        if f0 >= 2 and float(np.max(np.abs(wf[:, s0 - f0:s0].numpy()))) > edge_gate:
             ramp = np.linspace(1.0, 0.0, f0, dtype=np.float32)[None, :]
             cleaned[:, s0 - f0:s0] *= torch.from_numpy(ramp)
             touched += 1
-        f1 = min(fade, total - s1)
-        if f1 >= 2 and float(np.max(np.abs(cleaned[:, s1:s1 + f1].numpy()))) > edge_gate:
+        f1 = min(fade, total - s1, margin)
+        if f1 >= 2 and float(np.max(np.abs(wf[:, s1:s1 + f1].numpy()))) > edge_gate:
             ramp = np.linspace(0.0, 1.0, f1, dtype=np.float32)[None, :]
             cleaned[:, s1:s1 + f1] *= torch.from_numpy(ramp)
             touched += 1
+        _prev_s1 = s1
     # v5 谷内填充（2026-11-27 根治）：数字零在连续音频中 = 剪辑痕迹（真录音
     # 永远有底噪）。以 -50dBFS 房间底噪（1ms 低通白噪声，去嘶嘶感→闷远音色）
     # 填充谷内，听感从「音频故障」变为「短暂安静」。确定性（位置种子）。
@@ -787,12 +794,110 @@ def _decode_streaming(video, video_vae, on_frames, health=None):
     return total
 
 
+# ---------------------------------------------------------------- 逐镜帧缓存臂
+# 出片导出按镜命中解码帧缓存（2026-11-27 基石实验 v4/v5 逐位认证，
+# tools/exp_slice_decode_equiv.py）：decode_temporal 逐块（5 token/块，窗口
+# 7=5+2 overlap）解码+跨块 blend → 独立解码须「首块 blend 伙伴（前镜尾
+# 10t）+ 末块前瞻（后镜头 5t）」且上下文量 ≡0 mod 5，两端上下文帧裁掉后
+# 与整片嵌入 uint8 逐位相等；首跨度整窗（head_trim 裁 22 帧）与末跨度
+# 「缺哪侧省哪侧」边缘协议已认证。
+# 停用面（整片回退，升级零失效）：layout 无章（旧工作流/审片切片/一跑缓存
+# 关闭）、LK_FRAME_CACHE=0、任一跨度几何不可认证（相位/键缺失/无上下文
+# 可前置）——绝不与整片解码混跑（逐位一致是唯一交付承诺）。
+
+_FRAME_CTX_HEAD = 10   # 前镜尾上下文 token 数（≡0 mod 5；调此值必须翻 bundle.FRAME_CACHE_VERSION）
+_FRAME_CTX_TAIL = 5    # 后镜头上下文 token 数（≥ token_overlap=2；≡0 mod 5）
+
+
+def _aligned_ctx(want: int, have: int) -> int:
+    """上下文 token 量：want 与 have 取小后向下取到 5 的倍数（保持块相位）。"""
+    return (max(0, min(int(want), int(have))) // 5) * 5
+
+
+def _frame_cache_plan(av_latent, video, head_trim_frames):
+    """构建逐镜帧缓存计划；不可认证返回 None（调用方走原整片解码）。
+    每个 span：{order, key12, vo, vt, prev_t, next_t, head_cut, span_frames}——
+    协议解码输入=video[..., vo-prev_t : vo+vt+next_t]，交付帧=解码产物
+    [head_cut : head_cut+span_frames]。"""
+    if os.environ.get("LK_FRAME_CACHE", "").strip().lower() in ("0", "off", "false"):
+        return None
+    layout = (av_latent.get("lk_layout") if isinstance(av_latent, dict) else None) or {}
+    bundle_dir = layout.get("bundle_dir")
+    entries = layout.get("segments") or []
+    if not isinstance(bundle_dir, str) or not bundle_dir or not entries:
+        return None
+    if any(not isinstance(e, dict) or not e.get("key") for e in entries):
+        return None
+    # layout 与张量同口径（offset 单调拼满整张量）——否则外来/畸形，回退
+    _off = 0
+    for e in entries:
+        try:
+            if int(e["video_offset"]) != _off:
+                return None
+            _off += int(e["video_tokens"])
+        except (KeyError, TypeError, ValueError):
+            return None  # 外来/畸形条目（R1-A #7：兑现注释承诺的回退，防 KeyError 崩节点）
+    if _off != int(video.shape[2]):
+        return None
+    spans = []
+    n = len(entries)
+    for i, e in enumerate(entries):
+        vo, vt = int(e["video_offset"]), int(e["video_tokens"])
+        if vt < 1:
+            return None
+        first, last = i == 0, i == n - 1
+        if vt % 5 == 2 and first:
+            # 首跨度整窗（带 carry 头）：交付帧从 head_trim 裁头处起
+            hc = int(head_trim_frames or 0)
+        elif vt % 5 == 0:
+            if first and int(head_trim_frames or 0) > 0:
+                return None  # 裁剪跨度带裁头标记：认证协议未覆盖的矛盾形态
+            hc = 0
+        else:
+            return None  # 网格不变量之外的相位形态，不认证
+        # 全局相位门（2026-11-28 R1-A P1 止血）：协议认证语料的跨度起点全局
+        # 相位恒 0；真实成片首镜 ≡2（carry 头）→ 内点镜 vo%5=2 → 切片起点
+        # 与整片 decode_temporal 块网格错相（帧数公式 _pixel_frames_from_
+        # latent_t 也无相位参数）→ 交付帧错位，违反逐位承诺。非零相位一律
+        # 回退整片解码（慢但正确）——完整修复=prev_t 动态补相把切片起点拉
+        # 回全局 ≡0 + 帧数相位感知差分 + 翻 FRAME_CACHE_VERSION，待协议
+        # owner 落地前本门保证不出错帧。
+        if not first and vo % 5 != 0:
+            return None
+        prev_t = 0 if first else _aligned_ctx(_FRAME_CTX_HEAD, int(entries[i - 1]["video_tokens"]))
+        next_t = 0 if last else _aligned_ctx(_FRAME_CTX_TAIL, int(entries[i + 1]["video_tokens"]))
+        if not first and prev_t == 0:
+            return None  # 前镜过短无 blend 伙伴可前置——首块帧不可认证
+        if not last and next_t == 0:
+            return None  # 后镜过短无前瞻可后置——末块窗口截断，不可认证
+        key12 = bundle_mod.frame_cache_key(
+            str(e["key"]),
+            str(entries[i - 1]["key"]) if i > 0 else "",
+            str(entries[i + 1]["key"]) if i < n - 1 else "",
+            int(video.shape[3]), int(video.shape[4]),
+            head_trim_frames=(hc if first else 0),
+        )
+        spans.append({
+            "order": i, "key12": key12, "vo": vo, "vt": vt,
+            "prev_t": prev_t, "next_t": next_t,
+            # 解码产物中本镜首帧位置：内点=前置上下文的帧数；首跨度=裁头量
+            # （整窗 carry 头在其自身帧内）；末/首≡0 无前置=0
+            "head_cut": hc if first else _pixel_frames_from_latent_t(prev_t),
+            "span_frames": _pixel_frames_from_latent_t(vt) - (hc if first else 0),
+        })
+    return {"bundle_dir": bundle_dir, "spans": spans}
+
+
 def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
-                     frame_health=None):
+                     frame_health=None, video_span_decoder=None):
     """整片 AV 解码。frame_consumer=None 时走官方整片缓冲路径（返回 fp32 帧）；
     传入 frame_consumer(frames_u8, start_frame) 时走写入替身：整片单次
     decode_temporal（解码环境与官方逐位相同），帧 finalize 后立即流式交出，
-    返回 images=None（超长片 RAM=一个写块）。"""
+    返回 images=None（超长片 RAM=一个写块）。
+    video_span_decoder(video, frame_consumer, frame_health)→交付帧数：逐镜
+    帧缓存臂（2026-11-27，认证协议见 _frame_cache_plan）——由调用方构建，
+    接管视频解码（命中帧缓存/协议解码+落缓存），音频侧与本函数其余逻辑
+    （分块解码/内容缓存/起始清理/消音谷修复）完全共用。"""
     ledger = VramLedger("AV解码")
     _t_node = time.perf_counter()
     try:
@@ -812,6 +917,17 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
             if images.ndim == 5:
                 images = images.reshape(-1, *images.shape[-3:])
             _n_frames = int(images.shape[0])
+        elif video_span_decoder is not None:
+            # 逐镜帧缓存臂：视频解码由调用方的协议解码器接管（命中读缓存/
+            # miss 协议解码+落缓存），交付帧经同一 frame_consumer 流给单遍编码。
+            ledger.begin(
+                "视频解码(逐镜缓存)",
+                tokens=int(video.shape[2]) * int(video.shape[3]) * int(video.shape[4]),
+            )
+            try:
+                _n_frames = int(video_span_decoder(video, frame_consumer, frame_health))
+            finally:
+                ledger.end()
         else:
             ledger.begin(
                 "视频解码(整片流式)",
@@ -1372,12 +1488,71 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                 if frames_u8.shape[0] > offset:
                     first_frame_u8 = frames_u8[offset].copy()
 
+        # 逐镜帧缓存臂（2026-11-27）：layout 带章且全部跨度几何可认证 →
+        # 按镜命中读缓存 / miss 走认证协议解码后写缓存；否则 _span_plan=None
+        # 走原整片解码（升级零失效，老工作流行为逐位不变）。
+        _span_plan = _frame_cache_plan(av_latent, video, ht_f)
+        if _span_plan is not None:
+            _sp_bundle = _span_plan["bundle_dir"]
+            _sp_total = sum(sp["span_frames"] for sp in _span_plan["spans"])
+            progress = comfy.utils.ProgressBar(_sp_total)
+            logging.info("[LKH3] 帧缓存臂：%d 镜计划（交付 %d 帧，束 %s）",
+                         len(_span_plan["spans"]), _sp_total, os.path.basename(_sp_bundle))
+
+            def _span_consumer(frames_u8, _start):
+                # 逐镜臂的帧已按镜裁好（head_trim/上下文帧剔除）——直接交付
+                kept = int(frames_u8.shape[0])
+                if kept > 0:
+                    for k in range(kept):
+                        handle.put(frames_u8[k].tobytes())
+                    progress.update(kept)
+
+            def _span_first_grab(frames_u8, _start):
+                nonlocal first_frame_u8
+                if first_frame_u8 is None and frames_u8.shape[0] > 0:
+                    first_frame_u8 = frames_u8[0].copy()
+
+            def _span_decoder(video_tensor, on_frames, health):
+                delivered = 0
+                for sp in _span_plan["spans"]:
+                    frames = bundle_mod.load_frame_cache(_sp_bundle, sp["order"], sp["key12"])
+                    if frames is None:
+                        logging.info("[LKH3] 帧缓存未命中 → 协议解码镜头%d（键 %s…）",
+                                     sp["order"] + 1, sp["key12"])
+                        parts = []
+                        _decode_streaming(
+                            video_tensor[..., sp["vo"] - sp["prev_t"]:
+                                         sp["vo"] + sp["vt"] + sp["next_t"], :, :],
+                            video_vae,
+                            lambda u8, s, _p=parts: _p.append((int(s), u8)),
+                            health=health,
+                        )
+                        parts.sort(key=lambda x: x[0])
+                        full = torch.from_numpy(
+                            np.concatenate([p[1] for p in parts], axis=0).copy())
+                        frames = full[sp["head_cut"]:sp["head_cut"] + sp["span_frames"]]
+                        bundle_mod.save_frame_cache(_sp_bundle, sp["order"], sp["key12"], frames)
+                    else:
+                        logging.info("[LKH3] 帧缓存命中：镜头%d（键 %s…，%d 帧）",
+                                     sp["order"] + 1, sp["key12"], int(frames.shape[0]))
+                    on_frames(frames.numpy(), delivered)
+                    delivered += int(frames.shape[0])
+                return delivered
+
         try:
-            _frames, audio, _vl, _al = decode_av_latent(
-                av_latent, video_vae, audio_vae,
-                frame_consumer=lambda f, s: (_first_frame_grab(f, s), _consumer(f, s)),
-                frame_health=handle.check_alive,
-            )
+            if _span_plan is not None:
+                _frames, audio, _vl, _al = decode_av_latent(
+                    av_latent, video_vae, audio_vae,
+                    frame_consumer=lambda f, s: (_span_first_grab(f, s), _span_consumer(f, s)),
+                    frame_health=handle.check_alive,
+                    video_span_decoder=_span_decoder,
+                )
+            else:
+                _frames, audio, _vl, _al = decode_av_latent(
+                    av_latent, video_vae, audio_vae,
+                    frame_consumer=lambda f, s: (_first_frame_grab(f, s), _consumer(f, s)),
+                    frame_health=handle.check_alive,
+                )
             _t_decoded = time.perf_counter()
             # finish（而非 close）：等待 feeder 排空 + ffmpeg 退出 + 校验退出码
             # ——mp4 的 moov atom 在收尾时才写，不等完成就 mux 必报
@@ -1408,6 +1583,13 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             logging.info("[LKH3] 解码计时：音视频封装 %.1fs", time.perf_counter() - _t_mux)
             logging.info("[LKH3] 解码计时：本节点总耗时 %.1fs（%d 帧，编码器 %s）",
                          time.perf_counter() - _t_node, total, _enc_used)
+            if _span_plan is not None:
+                # 保守 GC：只清当前内容链不再引用的 frames 文件与残存 .tmp
+                # （成功出口才清——失败路径留下的已写镜缓存内容有效，下轮照常命中）
+                _removed = bundle_mod.gc_frame_cache(
+                    _sp_bundle, {sp["order"]: {sp["key12"]} for sp in _span_plan["spans"]})
+                if _removed:
+                    logging.info("[LKH3] 帧缓存 GC：清理 %d 个失效镜缓存", _removed)
             with contextlib.suppress(OSError):
                 os.remove(encode_path)
             # 伴生工作流图（首帧 + 嵌 prompt/workflow）：拖入 ComfyUI 即恢复

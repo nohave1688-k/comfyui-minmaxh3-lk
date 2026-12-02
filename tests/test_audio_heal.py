@@ -293,5 +293,82 @@ _r8 = repair_mute_holes({"waveform": _planted.clone(), "sample_rate": _SR}, [(0,
 check("消音谷缓坡默认开启（无需环境变量）", _boundary_step(_r8["waveform"], _hole_a, _hole_b) < _pre * 0.5)
 
 
+
+# ── 锚点世代基准（2026-11-28 音频参考视频锚点拍板）─────────────────────────
+# 判定基准从「上游当前存储尾」（chain，依赖宽度∞→治愈链滚到片尾）换成
+# 「紧邻上游的锚世代凭证」（pending 缓冲/锚点文件，依赖宽度=1）——治愈链
+# 截断在编辑镜紧邻下一镜，断点=剪辑点语义（与视频锚点同构）。
+# LK_HEAL_BASIS=chain 逃生舱保留旧全链语义。
+from gh.long_video import _audio_seam_broken, _anchor_generation_tail
+
+# fixture：旧世代上游尾（=台账 carry）、新世代凭证、prev_samples=新世代内容
+_v_old = torch.randn(1, 24, 57, 8, 8)
+_a_old = torch.randn(1, 32, 2, 160)
+_carry_hash = bundle_mod.pair_hash(*bundle_mod.carry_tail(_v_old, _a_old))
+_entry_c = {"carry_hash": _carry_hash}
+_prev_new = make_nested(torch.randn(1, 24, 57, 8, 8), torch.randn(1, 32, 2, 160))
+_anchor_new = (torch.randn(1, 24, 7, 8, 8), torch.randn(1, 32, 2, 36))
+
+# 1) 锚基准：凭证=新世代（上游重采推进锚）→ 破（即使 prev 也是新世代）
+check("锚基准：凭证推进 → 破",
+      _audio_seam_broken(_prev_new, _entry_c, anchor_tail=_anchor_new) is True)
+# 2) 锚基准：凭证=旧世代（上游未动）→ 持——链截断的核心断言：
+#    prev（实际存储内容）哪怕已漂移，凭证世代未变就不治
+_anchor_old = (_v_old[..., -7:, :, :].contiguous(), _a_old[..., -36:].contiguous())
+check("锚基准：凭证未推进 → 持（链截断，prev 漂移被无视）",
+      _audio_seam_broken(_prev_new, _entry_c, anchor_tail=_anchor_old) is False)
+# 3) chain 基准（anchor_tail=None）：prev 漂移 → 破（旧行为）
+check("chain 基准：prev 漂移 → 破（旧行为，逃生舱语义）",
+      _audio_seam_broken(_prev_new, _entry_c) is True)
+# 4) chain 基准：prev=旧世代 → 持
+_prev_old = make_nested(_v_old, _a_old)
+check("chain 基准：prev 对齐 → 持",
+      _audio_seam_broken(_prev_old, _entry_c) is False)
+# 5) carry none：两基准同判不破
+check("carry none 两基准同判不破",
+      _audio_seam_broken(_prev_new, {"carry_hash": "none"}, anchor_tail=_anchor_new) is False
+      and _audio_seam_broken(_prev_new, {"carry_hash": "none"}) is False)
+# 6) audio_heal_carry 优先于 carry_hash（两基准同语义）
+_hc = dict(_entry_c)
+_hc["audio_heal_carry"] = _carry_hash
+check("锚基准：audio_heal_carry 优先（已治愈记账世代）→ 持",
+      _audio_seam_broken(_prev_new, _hc, anchor_tail=_anchor_old) is False)
+
+# 7) 凭证解析辅助：pending 优先、文件回退、双缺 → None
+import tempfile as _tf
+_bd = _tf.mkdtemp(prefix="lkh3_anchor_basis_")
+_pa = {"9": (torch.randn(1, 24, 7, 8, 8), torch.randn(1, 32, 2, 36))}
+check("凭证解析：pending 命中", _anchor_generation_tail(_pa, 10, _bd, "k") is not None)
+check("凭证解析：pending 缺 → 锚文件回退（无文件 → None）",
+      _anchor_generation_tail(_pa, 11, _bd, "k") is None)
+from gh import bundle as _bm
+_vf = torch.randn(1, 24, 7, 8, 8)
+_af = torch.randn(1, 32, 2, 36)
+_bm.save_anchor_tail(_bd, 10, _vf, _af, film_key="k")
+_r = _anchor_generation_tail(_pa, 11, _bd, "k")
+check("凭证解析：锚文件回退成功", _r is not None and tuple(_r[0].shape) == tuple(_vf.shape))
+
+# 8) 逃生舱接线源码断言：LK_HEAL_BASIS=chain 分派在触发点1/2 在案
+_lv_src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "gh", "long_video.py"), encoding="utf-8").read()
+check("逃生舱分派在案（触发点1）", "LK_HEAL_BASIS" in _lv_src and "_basis_tail" in _lv_src)
+check("触发点2 同分派", "_walk_basis_on" in _lv_src)
+check("收敛采纳保持 chain 基准（不传 anchor_tail）",
+      "not _audio_seam_broken(previous_samples, entry)" in _lv_src)
+
+
+
+# ── 双条件破（2026-11-28 循环根治）─────────────────────────────────────────
+# 单条件（凭证≠expected→破）会把剪辑点下游每轮重治愈（实机循环：改镜3→
+# 镜13 每轮治愈）。双条件=世代错位 AND 实际缝（prev尾≠expected）。
+check("循环场景：凭证世代错位但 prev==expected（无缝）→ 豁免持",
+      _audio_seam_broken(_prev_new, _entry_c, anchor_tail=_anchor_old) is False)
+check("真缝：凭证错位且 prev 也漂移 → 破",
+      _audio_seam_broken(_prev_new, _entry_c, anchor_tail=_anchor_new) is True)
+# 镜 12 已收敛形态：凭证==expected → 持（短路，不进第二条件）
+check("凭证对齐 → 持（短路）",
+      _audio_seam_broken(_prev_old, _entry_c, anchor_tail=_anchor_old) is False)
+
+
 print("ALL TESTS PASSED" if ok else "TESTS FAILED")
 sys.exit(0 if ok else 1)

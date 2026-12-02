@@ -1,10 +1,16 @@
 # ComfyUI MiniMax H3 LK (Long Video)
 
-> 🎉 **v2.0.0 大版本更新 → v2.0.1 增强** —— 长视频全链路（编排 → 分镜 → 一跑 →
-> 放大 → 二跑 → 解码）在标准工作流下全链路验证通过；放大路径唯一化为学习型
-> 放大，流式落盘解码（无限长成片）回归。详见[更新日志](#更新日志--changelog)。
+<div align="center">
+  <img src="docs/wechat_qr.jpg" width="220" alt="作者微信二维码"/>
+  <p><b>微信添加作者，请说明来意，反馈与交流不答疑</b></p>
+</div>
 
-> MiniMax H3 分段多镜头音视频生成插件 —— 基于 T8 与 lanxi 两位大佬的开源成果重建、
+> 🎉 **v3.0.0 大版本更新** —— 文档导入分镜成型：面板直下「台本范本」与「技能包」
+> （豆包/千问等 AI 助手按规范写台本）、导入即结果；音频接缝治理收敛；解码帧
+> 缓存提速。**分段计划插座更名 `LKH3_H3_SEGMENTS`，旧存档工作流该连线需重连
+> 一次**。详见[更新日志](#更新日志--changelog)。
+
+> MiniMax H3 分段多镜头音视频生成插件 —— 基于 T8 的开源成果重建、
 > 优化并整合的长视频一体化包。
 >
 > T8 式两跑高清化：分段引导一采（T8 原语分解）→ 潜空间放大 → 二跑分段精修，
@@ -15,22 +21,18 @@
 
 ## 🙏 致谢 / Credits
 
-本包站在两位大佬的肩膀上，没有他们的开源就没有这个 LK 包：
+本包站在巨人的肩膀上，没有开源就没有这个 LK 包：
 
 - **T8 大佬** — [comfyui-minimax-h3-audio-T8](https://github.com/T8mars/comfyui-minimax-h3-audio-T8)
   ：本包的**两跑高清化配方、原语分解式一跑（GUIDER + SamplerCustomAdvanced）、
   精修入口去噪参数**均对齐 T8 的开源实现与发布参数。
-- **lanxi 大佬** — [ComfyUI-MiniMaxH3-lanxi](https://github.com/Yuishi1/ComfyUI-MiniMaxH3-lanxi)
-  ：本包的前身。**分段计划契约（`LANXI_H3_SEGMENTS`）、长视频分段采样器形态、
-  打包 AV 潜空间思想**承自 lanxi 包，计划结构与其长视频采样器互通。
 
 **English intro:** Segmented multi-shot **audio+video** generation for the MiniMax H3
 hybrid Ref2VA model. One-stop film composer (whole-film prompt + per-shot LoRA
 panels) → segmented first pass → packed AV-latent upscale → per-shot second-pass
 refine → joint audio-video decode. 11 nodes (incl. streaming disk decode for unlimited-length films). Built on the foundations of
-[T8's comfyui-minimax-h3-audio-T8](https://github.com/T8mars/comfyui-minimax-h3-audio-T8)
-and [lanxi's ComfyUI-MiniMaxH3-lanxi](https://github.com/Yuishi1/ComfyUI-MiniMaxH3-lanxi) —
-huge thanks to both. Full docs below are in Chinese.
+[T8's comfyui-minimax-h3-audio-T8](https://github.com/T8mars/comfyui-minimax-h3-audio-T8) —
+huge thanks. Full docs below are in Chinese.
 
 ## 节点总览（11 个）
 
@@ -41,15 +43,15 @@ huge thanks to both. Full docs below are in Chinese.
 | `LKH3ShotGroup` | MiniMaxH3 分镜组（LK） | 一组 ≤3 镜：分镜1（主）全套参考 socket，分镜2/3 面板编辑 + 默认继承主分镜参考；组链首尾相接解除 8 镜上限 |
 | `LKH3ShotMatrix` | MiniMaxH3 矩阵分镜台（LK） | 整片分镜收纳一个节点：网格分镜表 + 弹窗编辑（‹›翻镜带上下文），无镜数上限。**静音 = 软删除**：分镜保持原位、队列时以 1 秒空镜占位（本轮其余镜缓存全不动、其下游下轮按新 stub 世代收敛重采一次，可恢复）；硬删除会改变片身份（镜数变化 → 换缓存束）导致整片重采 |
 | `LKH3ShotRehash` | MiniMaxH3 单镜抽卡（LK） | 单镜重掷：镜号表（`7,12,14-20` 混合、静默容错）+ 三模式——抽卡（每轮自动新 take，台账跨轮记忆）/定格当前（默认安全档）/初稿。只动表内镜，其余镜缓存全命中；草稿审片自动解码重跑镜 |
-| `LKH3DocImport` | MiniMaxH3 文档导入分镜（LK） | 格式性台本文档（md/txt/docx）→ 矩阵分镜台 + Composer 外壳。**导入即结果**：文档为唯一权威，行数 = 文档块数，提示词/时长/外壳以文档覆盖，台面现有行的参考媒体/LoRA/静音随导入清除（写入前有确认摘要）；「清空分镜参考=否」时同序号行保留参考资产——修订同一部片的文档免重传参考 |
+| `LKH3DocImport` | MiniMaxH3 文档导入分镜（LK） | 格式性台本文档（md/txt/docx）→ 矩阵分镜台 + Composer 全片提示词。**导入即结果**：文档为唯一权威，行数 = 文档块数，提示词/时长/外壳以文档覆盖，台面现有行的参考媒体/LoRA/静音随导入清除（写入前有确认摘要）；「清空分镜参考=否」时同序号行保留参考资产——修订同一部片的文档免重传参考。面板附**「范本」下载**（自带说明节、可直接导入的最小台本）与**「技能包」下载**（装进豆包/千问等 AI 助手按规范写台本） |
 | `LKH3SegmentGuider` | MiniMax-H3 分段引导（LK） | 一跑 GUIDER：持有分段循环（逐镜条件化 + LoRA + latent 续接），自带 SAMPLER/SIGMAS |
 | `LKH3RefineSegments` | MiniMax-H3 二跑分段精修（LK） | 二跑：放大后的整条潜空间逐镜精修（HD 条件化重编码、精修调度、一跑音频原样保留） |
 | `LKH3AVLearnedUpscale` | MiniMax-H3 AV学习型放大（LK） | 用 H3 放大检查点做 T8 dense 前向（相位校正栅格，连续倍率可用）；前向默认按分镜边界分批，显存峰值 O(单镜)，长片不随分镜数上涨（`前向分批=整片一次` 可回旧行为） |
 | `LKH3AVDecode` | MiniMax-H3 AV解码出片（LK） | 打包 AV 潜空间 → 帧 + 音频 + 成片 mp4。auto 模式：小片张量出帧，超长片（整片输出缓冲 >2GiB，`LKH3_AV_TENSOR_LIMIT` 可调）自动切替身流式落盘——同一次 decode_temporal 调用、数值逐位一致、RAM=一个写块，十分钟片不 OOM。视频编码器默认 `h264_nvenc`（NVIDIA 硬编，速度优先；探测失败自动回退 libx264），可选 libx264 求同 CRF 最佳画质。**每条片自动伴生 `{成片名}_workflow.png`**（首帧画面 + 嵌完整工作流）——拖入 ComfyUI 即恢复该视频的生成工作流 |
 | `LKH3LoadFirstPass` | MiniMaxH3 一跑接力（LK） | 从项目束载入草稿（一跑）分段缓存重建打包 AV latent——「草稿→审片→接力二跑」：静音成片解码出草稿，满意后静音草稿解码点队列，接力全程走逐镜缓存 |
 
-分类统一在 `LK/MiniMax H3 Integration`；分段计划插座类型为 `LANXI_H3_SEGMENTS`
-（刻意沿用旧名：计划结构与 lanxi 前身包的长视频采样器互通）。
+分类统一在 `LK/MiniMax H3 Integration`；分段计划插座类型为 `LKH3_H3_SEGMENTS`
+（v3.0.0 起启用；旧名 `LANXI_H3_SEGMENTS` 已弃用——旧存档工作流这根线需重连）。
 
 ## 标准工作流（一跑，T8 原语分解）
 
@@ -98,6 +100,21 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   精修步数 = base − coarse。噪声来自**全片共享的全局噪声场**按位置切片，邻镜重建相互关联。
   `carry_source`：anchor（固定质量锚点，推荐）/ chained（链式接缝）/ hybrid（锚点+精修尾混合）/ none（诊断）。
   `audio_policy="keep"` 时一跑音频逐位保留（音频与分辨率无关，二跑不重写）。
+
+## 台本工作流（文档导入分镜）
+
+写台本不必从零手搓：面板「范本」一键下载**自带说明节的最小台本范本**
+（说明节导入时被解析器忽略，整份文件可直接导入通过校验），改掉示例内容即成
+自己的台本；或把「技能包」装进豆包/千问等 AI 助手，让 AI 按规范生成/修订台本
+（导入报错时把红色诊断原文贴回给 AI 修——导入端诊断是唯一权威，零漂移回修）。
+
+- 台本只需四部分：一级标题 / 节目简介（≤20 字）/ 外壳（英文七段，字段名逐字
+  固定）/ 分镜块（`**分镜块 N · 秒数 s**` + `[Shot N]` 行）。硬规则全为块内
+  局部规则：整数秒 1–15（建议 ≤8）、块号连续、每块 ≤2 镜、切点整秒且在块内。
+- 导入 = 文档为准整台覆盖（写前有人话确认摘要）；「清空分镜参考=否」可保留
+  同序号行参考资产，修订同一部片免重传参考。
+- 不需要切块总表与绝对区间：导入只读取每块提示词、整数时长与外壳，时间轴由
+  管线自己累计（缺总表只有一条可忽略的黄色警告）。
 
 ## 逐镜缓存（项目束，全自动）
 
@@ -170,18 +187,6 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
 - **打包 AV 潜空间**：视频 [1,24,T,H/16,W/16] + 音频 [1,32,2,T_a] 的 NestedTensor
   （`lk_layout` 记录逐镜布局），是所有采样/放大/解码节点的通用交换格式
 
-## 与旧 lanxi 包的关系
-
-| | lanxi（旧） | 本包 |
-|---|---|---|
-| 节点 | 7 个已注册 + 16 个未注册 RefMod | **11 个**（编排/分镜/分镜组/矩阵分镜台/单镜抽卡/文档导入/引导/精修/学习型放大/解码/一跑接力；RefMod 子系统已移除） |
-| 一跑形态 | 适配器 + 一体化采样器 | T8 原语分解（GUIDER + SamplerCustomAdvanced） |
-| 二跑形态 | 二采分块采样器 + Latent 上采样器 | `LKH3AVLearnedUpscale` + `LKH3RefineSegments` |
-| 注册方式 | V1 双轨 + comfy_entrypoint | 纯 `NODE_CLASS_MAPPINGS`（V3 类原生执行） |
-| 节点 ID | `LanxiH3Studio` 等 | `LKH3*`（可共存） |
-| 计划插座 | `LANXI_H3_SEGMENTS` | 同名同构，**计划可互换** |
-| API 路由 | `/lanxi/...` | `/lk/...` |
-
 ## 安装
 
 ### 方式一：ComfyUI Manager（推荐）
@@ -221,6 +226,11 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 
 - 节点定义只来自安装的代码：**git 更新 → 重启 ComfyUI → 浏览器 Ctrl+F5**，三步完成升级，
   所有工作流的节点定义随之刷新；工作流文件只保存连线与控件数值
+- **v3.0.0 分段计划插座类型更名** `LANXI_H3_SEGMENTS` → `LKH3_H3_SEGMENTS`：
+  打开旧存档工作流时「分段计划」连线会断开——把 编排→引导/放大/精修 方向的
+  分段计划线**重新连一次**即可（节点、控件与其他连线不受影响；每个画布几根线）
+- **v3.0.0 文档导入输出口更名「全片提示词」**（原「外壳提示词」）：显示名改名
+  不影响已有连线（按槽位序号连接）
 - **v2.0.1 移除了 `LKH3AVUpscale`**（插值放大）：放大路径唯一化为
   `LKH3AVLearnedUpscale`（学习型，需 `models/latent_upscale_models/` 下的 H3 放大
   检查点）。打开含插值节点的旧工作流会提示节点缺失——把放大节点的连线原样
@@ -240,6 +250,35 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 - 控件纪律：**widget 只增不删不换序**；弃用的控件保留为 no-op 默认值
 
 ## 更新日志 / Changelog
+
+**v3.0.0（大版本更新）**
+
+- **文档导入分镜按「导入即结果」重置**：解析期诊断（error 挡导入 / warning
+  高亮）；导入 = 文档为准整台覆盖，写前一句人话确认（行数变化/删除范围/
+  资产清除/外壳换代/换束提示），写后逐字核对、不一致自动回滚。**台本最小
+  规范** = 一级标题 + 节目简介（≤20 字）+ 外壳英文七段 + 整数秒分镜块——
+  无需切块总表与绝对区间（管线只读取提示词/时长/外壳，时间轴自己累计），
+  剩余硬规则全为块内局部规则（整数秒 1–15、块号连续、每块 ≤2 镜、切点整秒
+  在块内），AI 生成不再有跨块累计算术负担
+- **面板新增「范本」下载**：自带说明节的自解析范本（说明节导入时被解析器
+  忽略，整份文件可直接导入通过校验）；round-trip 守卫测试锁范本↔解析器同步
+- **面板新增「技能包」下载**：Agent Skills 兼容格式（`lk3-script-doc.zip`），
+  装进豆包/千问等 AI 助手即可按规范生成/修订台本；导入报错把诊断原文贴回
+  AI 修 = 零漂移回修闭环；不支持装包的平台把 SKILL.md 正文贴为前置指令即可
+- **文档导入输出口更名「全片提示词」**（原「外壳提示词」）：连线语义一目
+  了然；按槽位序号连接，已有连线不受影响
+- **破坏性：分段计划插座类型更名** `LANXI_H3_SEGMENTS` → `LKH3_H3_SEGMENTS`：
+  旧存档工作流该连线断开需重连一次（见「升级与工作流兼容性」）
+- **音频接缝治理收敛**：消音谷沿软化 v2（时长不变、不拼接、洞长下限 + 恢复
+  沿硬恢复）；治愈循环 bug 根治（双条件无缝不变量——剪辑点下游不再每轮重
+  治愈）；锚点承接降级（代次推进键失配时按台账旧键读 + 视频钉死走治愈，
+  一代次一轮收敛、旧键文件保留可切回）；抽卡轮治愈顺延（defer 轮零成本）
+- **解码帧缓存（提速）**：双侧上下文协议逐位全等的逐块流式解码帧缓存——命中
+  读缓存零解码、miss 协议解码、认证门兜底整片回退（升级零失效）；放大 hop
+  键重盖/剥键（堵「换模型命中脏帧」洞）
+- **多轮深审修复批**：rehash 键位归一（0 基台账×1 基镜号曾致抽卡第二轮卡死）、
+  治愈 pin_foot 方向反转、cache_off NameError、章遮蔽、路由不收敛、二采再生
+  死代码、匹配闸门旁路、帧缓存臂相位错位等 P0/P1 项全部处置（测试 30 文件全绿）
 
 **v2.1.0**
 
@@ -335,17 +374,21 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
 ## 结构
 
 ```
-gh/            引擎（编排/分镜、条件化、双时钟采样、预构建循环、精修、AV解码/落盘解码、提示词优化、项目束、学习型放大）
-web/js/        统一前端面板（分镜组 LoRA 行、参考媒体、提示词优化器）
+gh/            引擎（编排/分镜、条件化、双时钟采样、预构建循环、精修、AV解码/落盘解码、提示词优化、项目束、学习型放大、文档导入）
+web/js/        统一前端面板（分镜组 LoRA 行、参考媒体、提示词优化器、矩阵分镜台、文档导入）
 locales/       中英文翻译（nodeDefs.json 按节点/输入名组织）
-tests/         测试（落盘解码流式等价、学习型放大、条件化哨兵结构钉）
-examples/      示范工作流（v14 标准全链路）
+tests/         测试（落盘解码流式等价、学习型放大、条件化哨兵结构钉、端口命名、文档导入/范本/技能包）
+examples/      示范工作流（v14 标准全链路）+ 台本范本（script_template.md）+ 台本技能包源（doc_skill/）
+docs/          图片素材
 ```
 
 ## API 路由
 
 `/lk/minimax_h3/loras`（LoRA 列表）、
-`/lk/minimax-h3/prompt-optimizer/*`（提示词优化器配置/模型/状态）。
+`/lk/minimax-h3/prompt-optimizer/*`（提示词优化器配置/模型/状态）、
+`/lk/minimax_h3/doc_import/parse`（台本解析）、
+`/lk/minimax_h3/doc_import/template`（台本范本下载）、
+`/lk/minimax_h3/doc_import/skill`（台本技能包下载）。
 
 ## 增量开发
 
@@ -363,11 +406,8 @@ examples/      示范工作流（v14 标准全链路）
 
 - **[T8mars / comfyui-minimax-h3-audio-T8](https://github.com/T8mars/comfyui-minimax-h3-audio-T8)**：
   两跑高清化配方、原语分解式一跑形态、精修入口去噪参数的出处
-- **[Yuishi1 / ComfyUI-MiniMaxH3-lanxi](https://github.com/Yuishi1/ComfyUI-MiniMaxH3-lanxi)**：
-  本包的前身——分段计划契约（`LANXI_H3_SEGMENTS`）、长视频分段采样器形态、
-  打包 AV 潜空间思想的出处
 
-再次向两位开源大佬致谢：**LK 包是在你们的工作基础上促成的。**
+向开源致谢：**LK 包是在 T8 的工作基础上促成的。**
 
 ## 许可证 / License
 

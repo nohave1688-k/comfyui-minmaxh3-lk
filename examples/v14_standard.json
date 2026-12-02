@@ -551,7 +551,7 @@
         {
           "localized_name": "分段计划",
           "name": "segments",
-          "type": "LANXI_H3_SEGMENTS",
+          "type": "LKH3_H3_SEGMENTS",
           "link": 393
         },
         {
@@ -847,7 +847,7 @@
         {
           "localized_name": "分段计划",
           "name": "segments",
-          "type": "LANXI_H3_SEGMENTS",
+          "type": "LKH3_H3_SEGMENTS",
           "link": 394
         },
         {
@@ -1070,7 +1070,7 @@
           "localized_name": "分镜计划",
           "name": "segments",
           "shape": 7,
-          "type": "LANXI_H3_SEGMENTS",
+          "type": "LKH3_H3_SEGMENTS",
           "link": 465
         },
         {
@@ -1528,7 +1528,7 @@
         {
           "localized_name": "segments",
           "name": "segments",
-          "type": "LANXI_H3_SEGMENTS",
+          "type": "LKH3_H3_SEGMENTS",
           "links": [
             393,
             394,
@@ -2991,7 +2991,7 @@
       0,
       118,
       1,
-      "LANXI_H3_SEGMENTS"
+      "LKH3_H3_SEGMENTS"
     ],
     [
       394,
@@ -2999,7 +2999,7 @@
       0,
       138,
       1,
-      "LANXI_H3_SEGMENTS"
+      "LKH3_H3_SEGMENTS"
     ],
     [
       395,
@@ -3167,7 +3167,7 @@
       0,
       139,
       1,
-      "LANXI_H3_SEGMENTS"
+      "LKH3_H3_SEGMENTS"
     ]
   ],
   "groups": [

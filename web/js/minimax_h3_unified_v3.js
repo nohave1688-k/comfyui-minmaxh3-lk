@@ -4209,6 +4209,10 @@ function createMatrixPanel(node) {
 const DOC_STATE_KEY = "gh_h3_doc_import_state";
 const DOC_PANEL_WIDTH = 460;
 const DOC_PARSE_ROUTE = "/lk/minimax_h3/doc_import/parse";
+const DOC_TEMPLATE_ROUTE = "/lk/minimax_h3/doc_import/template";
+const DOC_TEMPLATE_FILENAME = "LK3_台本范本.md";
+const DOC_SKILL_ROUTE = "/lk/minimax_h3/doc_import/skill";
+const DOC_SKILL_FILENAME = "lk3-script-doc.zip";
 const DOC_MAX_BYTES = 8 * 1024 * 1024;
 let lkdocStyleInstalled = false;
 
@@ -4568,8 +4572,22 @@ function createDocImportPanel(node, nodeData) {
             || (Array.isArray(r.loras) && r.loras.length) || r.muted || r.audio_mode);
         const hasAssets = curRows.some(hasAsset);
         const carryCount = clearRefs ? 0 : curRows.slice(0, common).filter(hasAsset).length;
-        const lines = [`将导入：当前 ${curRows.length} 镜 → 文档 ${incomingRows.length} 镜（文档为准）`];
-        if (changed) lines.push(`其中 ${changed} 镜内容将更新`);
+        // 外壳世代判定（2026-11-28 全 miss 定案）：外壳拼接进【每个镜头】的
+        // 提示词并进缓存键——外壳一变 = 全片换代重采，与镜头级橙框高亮无关。
+        // 导入确认必须把这个后果说到明处（用户曾被「个别镜橙框」误导）。
+        const curShell = composerWidget != null ? String(composerWidget.value ?? "") : null;
+        const shellChanged = curShell != null && curShell !== shellText; // 空壳也算变更（R1-C D1：空壳是最大的外壳变更——覆写为空串同样全片换代，必须给 ⚠⚠）
+        const shellClip = (s) => (s.length > 60 ? s.slice(0, 60) + "…" : s);
+        // 总时长补位（2026-12-02 定案：范本不再教总表，人看总长改由确认框给）。
+        const totalDur = incomingRows.reduce((a, r) => a + (Math.round(Number(r.duration)) || 0), 0);
+        const lines = [`将导入：当前 ${curRows.length} 镜 → 文档 ${incomingRows.length} 镜 · 总时长 ${totalDur}s（文档为准）`];
+        if (shellChanged) {
+            lines.push("⚠⚠ 外壳已变更——导入后【全片】所有镜头将重采（外壳拼接进每镜提示词并进缓存键，"
+                + `矩阵里没亮橙框的镜也会重采）。只想改个别镜头 = 把文档外壳段落改回与当前一致。`);
+            lines.push(`　当前外壳（${curShell.length} 字符）：${shellClip(curShell)}`);
+            lines.push(`　文档外壳（${shellText.length} 字符）：${shellClip(shellText)}`);
+        }
+        if (changed) lines.push(`其中 ${changed} 镜内容将更新（橙框高亮）`);
         if (curRows.length > incomingRows.length) lines.push(`镜 ${incomingRows.length + 1}-${curRows.length} 将删除`
             + (clearRefs ? "" : "（其参考随行删除）"));
         if (clearRefs) {
@@ -4578,7 +4596,10 @@ function createDocImportPanel(node, nodeData) {
             lines.push(`参考媒体 / LoRA / 静音按同序号保留（${carryCount} 行带资产）`);
         }
         if (composerWidget != null && String(composerWidget.value ?? "") !== shellText) {
-            lines.push("Composer 全片提示词将替换为文档外壳");
+            lines.push("Composer 全片提示词将替换为文档外壳" + (shellChanged ? "（见顶部警告）" : ""));
+        }
+        if (!shellChanged && composerWidget != null && shellText) {
+            lines.push("外壳与当前一致——缓存世代不受外壳影响");
         }
         if (composerGone) lines.push("⚠ 绑定的编排节点已不存在——外壳写入跳过");
         // 多导入节点同目标：后导入者直接覆盖前者的结果——显式提醒一句。
@@ -4798,6 +4819,44 @@ function createDocImportPanel(node, nodeData) {
         pickBtn.addEventListener("click", () => fileInput.click());
         fileRow.appendChild(pickBtn);
         fileRow.appendChild(fileInput);
+        // 附件下载助手（范本/技能包共用）：后端每请求现读/现建，产物恒与源
+        // 同步；blob 中转保证中文另存名不依赖 Content-Disposition 实现。
+        const downloadAttachment = async (btn, route, filename, okMsg) => {
+            btn.disabled = true;
+            try {
+                const resp = await api.fetchApi(route);
+                if (!resp.ok) throw new Error("HTTP " + resp.status);
+                const blob = await resp.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 5000);
+                setStatus(okMsg, "ok");
+            } catch (err) {
+                setStatus("下载失败（重启 ComfyUI 后端就绪后再试）：" + err, "err");
+            } finally {
+                btn.disabled = false;
+                render();
+            }
+        };
+        // 范本：本身就是一份零 error 可直接导入的文档，头部说明节教改法。
+        const tplBtn = el("button", "lkdoc-btn", "范本");
+        tplBtn.title = "下载台本范本：本身就是一份零错误可直接导入的文档，头部说明节教你怎么改（说明节导入时忽略）";
+        tplBtn.addEventListener("click", () => downloadAttachment(tplBtn,
+            DOC_TEMPLATE_ROUTE, DOC_TEMPLATE_FILENAME,
+            "范本已下载：替换简介/外壳/分镜块内容后即可导入"));
+        fileRow.appendChild(tplBtn);
+        // 技能包：装进豆包/千问等 AI 助手，让它按范本规范写台本。
+        const skillBtn = el("button", "lkdoc-btn", "技能包");
+        skillBtn.title = "下载台本技能包（zip）：装进豆包/千问等 AI 助手，让它按规范写台本；不支持装技能的平台，把包内 SKILL.md 正文贴为前置指令即可";
+        skillBtn.addEventListener("click", () => downloadAttachment(skillBtn,
+            DOC_SKILL_ROUTE, DOC_SKILL_FILENAME,
+            "技能包已下载：装进豆包/千问等 AI 助手即可按规范写台本"));
+        fileRow.appendChild(skillBtn);
         if (parsedSource) {
             const src = el("span", "lkdoc-file", `${parsedSource.name}（${parsedSource.sha.slice(0, 8)}）`);
             src.title = parsedSource.name;

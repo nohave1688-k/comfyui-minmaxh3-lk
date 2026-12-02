@@ -276,6 +276,11 @@ def replace_audio_latent(av_latent: dict, encoded_audio: torch.Tensor, denoise_s
 # three.  A plain dict is enough — sockets only need a stable type string.
 RUNTIME_TYPE = "LK_H3_RUNTIME"
 
+# 分镜计划 socket（前端正名「分段计划」）。v3.0.0 起用 LKH3 前缀（旧名
+# LANXI_H3_SEGMENTS 已弃用——旧存档工作流里这根线需重连一次）。socket 类型
+# 只是稳定的线路标识字符串，收拢在本模块与 RUNTIME_TYPE 同居。
+SEGMENT_TYPE = "LKH3_H3_SEGMENTS"
+
 
 def runtime_parts(runtime):
     """Unpack a 解码设置 bundle into ``(clip, video_vae, audio_vae)``.
