@@ -579,7 +579,7 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
                 aspect, megapixels, ref_image_size, audio_mode,
                 latent_continue=True, range_start=1, range_end=1,
                 shot_group_chain=None,
-                carry_source="anchor（锚点库：只重采被改的镜）", sharpness_anchor=True,
+                carry_source="anchor (anchor store: only edited shots resample)", sharpness_anchor=True,
                 voice_anchor=True, audio_seam_heal=True):
         # Loaders cache by name — the same objects the samplers would load.
         clip = nodes.CLIPLoader().load_clip(clip_name, "minimax")[0] if clip_name else None
@@ -640,8 +640,10 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
                 width=plan["width"], height=plan["height"],
                 segment_count=len(plan["segments"]),
             )
-            bundle_root = os.environ.get("LK_BUNDLE_ROOT") or os.path.join(
-                folder_paths.get_output_directory(), "LK_H3_projects")
+            # 束根走单一事实源（bundle._default_bundle_root：LK_BUNDLE_ROOT
+            # 逃生舱 or output 默认根）——resolve_bundle 的包含检查盯同一根，
+            # 环境变量重定位才不会自断缓存（2026-12-04 深审修复）。
+            bundle_root = gh_bundle._default_bundle_root()
             resolved = gh_bundle.resolve_bundle(
                 os.path.join(bundle_root, gh_bundle.canonical_hash(identity)[:8]),
                 identity,
@@ -683,12 +685,16 @@ class MiniMaxH3ShotRehashGH(io.ComfyNode):
     """单镜抽卡：对分镜序列中的一批镜（镜号表，单个与区间混合）做 take 级
     重掷，其余镜缓存不动。
 
-    三模式（用户不管理任何数字）：
-    * 抽卡 —— 每跑一轮自动出一个新 take（内部计数走项目束台账跨轮记忆）；
-    * 定格当前 take —— 锁住最近一次抽中的 take（缓存命中，跑多少遍端多少遍）；
-    * 初稿 —— 回到最初的版本。
-    默认 = 定格（2026-11-22 防呆定案）：残留镜号表在默认档零成本零惊变，
-    抽卡须显式选用（前端有激活徽标常驻提示）。
+    Three modes (the user never manages numbers):
+    * Reroll -- every run produces a fresh take (take counter lives in the
+      project bundle ledger across runs);
+    * Freeze current take -- pin the latest rerolled take (cache hits; the
+      film replays identically for as many runs as you like);
+    * Original take -- revert to the initial version.
+    Default = freeze (2026-11-22 foolproofing decision): a leftover rerun
+    shot list costs nothing and changes nothing in the default mode; reroll
+    must be chosen explicitly (the frontend keeps an activation badge on
+    screen).
     与镜头提示词/时长的修改正交（可同时生效）；可链式叠加多个本节点对多个
     镜各自抽卡。全局种子请保持 fixed——本节点与全局种子是两套互不干扰的机制。"""
 

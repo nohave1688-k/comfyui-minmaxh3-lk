@@ -276,21 +276,6 @@ def repair_hybrid_keyframe_layout(out: dict, kwargs: dict) -> dict:
     return out
 
 
-def _patch_hybrid_keyframe_layout(model):
-    original_extra_conds = model.get_model_object("extra_conds")
-    if getattr(original_extra_conds, "_gh_hybrid_layout_patch_version", None) is not None:
-        return
-
-    def _patched_extra_conds(_self, **kwargs):
-        out = original_extra_conds(**kwargs)
-        return repair_hybrid_keyframe_layout(out, kwargs)
-
-    _patched_extra_conds._gh_hybrid_layout_patch_version = HYBRID_LAYOUT_PATCH_VERSION
-    model.add_object_patch(
-        "extra_conds", types.MethodType(_patched_extra_conds, model.model)
-    )
-
-
 def _resize_keyframe_latent(latent, target_h: int, target_w: int):
     """Resize a T8 keyframe latent to the target video's latent grid.
 
@@ -579,69 +564,3 @@ def setup_dual_clock_sampling_gh(
     sigmas = _scheduler_sigmas(model_sampling, scheduler, steps, shift_video)
     return patched_model, sampler, sigmas
 
-
-class MiniMaxH3DualClockSamplerGH(io.ComfyNode):
-    """T8-style sampler contract: emits the standard MODEL / SAMPLER / SIGMAS
-    triple so downstream chains can use comfy-core BasicGuider +
-    SamplerCustomAdvanced (the RandomNoise/GUIDER/SAMPLER/SIGMAS composition)
-    on the packed AV latent.
-
-    ``dual_clock_euler`` keeps the built-in dual-clock euler; any standard
-    sampler name switches the model patch to the native FLOW_AV audio-clock
-    mode so that sampler advances audio tokens correctly.
-    """
-
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="LKH3DualClockSampler",
-            display_name="MiniMax-H3 Dual-Clock Sampling (LK)",
-            category="LK/MiniMax H3 Integration",
-            description=(
-                "Patches the model with the MiniMax H3 AV dual-clock model sampling "
-                "and emits MODEL / SAMPLER / SIGMAS for BasicGuider + "
-                "SamplerCustomAdvanced chains (HD second pass)."
-            ),
-            inputs=[
-                io.Model.Input("model"),
-                io.Latent.Input(
-                    "av_latent",
-                    tooltip="Nested AV latent (determines the layout/keyframe patches and the "
-                            "audio-clock validation). Connect the av_latent output of the "
-                            "long-video sampler, or the upscaled second-pass latent.",
-                ),
-                io.Int.Input("steps", default=4, min=1, max=1000),
-                io.Float.Input("shift_video", default=12.0, min=0.01, max=100.0, step=0.01),
-                io.Float.Input("shift_audio", default=3.0, min=0.01, max=100.0, step=0.01),
-                io.Combo.Input("sampler_name", options=SAMPLER_OPTIONS, default=DEFAULT_SAMPLER_NAME),
-                io.Combo.Input("scheduler", options=SCHEDULER_OPTIONS, default=DEFAULT_SCHEDULER_NAME),
-            ],
-            outputs=[
-                io.Model.Output(
-                    "model", display_name="model",
-                    tooltip="Model patched with AV dual-clock/FLOW_AV sampling — connect to the "
-                            "comfy-core BasicGuider model input.",
-                ),
-                io.Sampler.Output(
-                    "sampler", display_name="sampler",
-                    tooltip="Standard SAMPLER primitive — connect to the SamplerCustomAdvanced "
-                            "sampler input.",
-                ),
-                io.Sigmas.Output(
-                    "sigmas", display_name="sigmas",
-                    tooltip="Full sigma schedule (sigma[0]=max -> sigma[-1]=0) — connect to the "
-                            "SamplerCustomAdvanced sigmas input.",
-                ),
-            ],
-        )
-
-    @classmethod
-    def execute(cls, model, av_latent, steps, shift_video, shift_audio,
-                sampler_name, scheduler):
-        patched_model, sampler, sigmas = setup_dual_clock_sampling_gh(
-            model, av_latent,
-            int(steps), float(shift_video), float(shift_audio),
-            sampler_name or DEFAULT_SAMPLER_NAME,
-            scheduler or DEFAULT_SCHEDULER_NAME,
-        )
-        return io.NodeOutput(patched_model, sampler, sigmas)

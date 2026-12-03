@@ -229,6 +229,85 @@ def _restore_aimdo_degradation() -> None:
     except Exception as _exc:  # noqa: BLE001 — import 期最后防线：UnicodeDecode/
         # 非 dict JSON/未知异常一律保留标记+告警，绝不炸整包加载（复审 #4）
         logging.warning("[LKH3] aimdo 降级标记读取异常（保留标记，本轮不沿用降级）: %s", _exc)
+# ── aimdo×torch2.13 流式装载包内自愈（2026-12-04 定案）───────────────────────
+# 病灶：ComfyUI 动态显存流式（aimdo）的流式分配器在显存吃紧时按 OOM 失败而
+# 不逐出（torch 分配器仅占数百 MB 也复现 16MB HtoD 失败），失败位置漂移
+# （illegal address / OOM 双形态）。2026-11-28 实机认证：切经典 estimate-based
+# 装载（--disable-dynamic-vram 同一路径）全片 58 分钟零崩。本助手 = 该旗标的
+# per-model 官方等价物（ModelPatcher/CLIP.clone(disable_dynamic=True)，comfy
+# 内部同款回退通道），只作用于 LK 管线装载的模型：不碰全局 args、不碰用户
+# 其他工作流。接口缺失/非高危组合 → 原样返回（升级零失效：回退路径打日志指
+# 路旗标）。VAE 包装（sd.py VAE.clone 无该参数）不在此守卫：解码期若见同症
+# 状，请加全局旗标 --disable-dynamic-vram。LK_DYNAMIC_VRAM=1 强制保留流式
+# （诊断用 / 上游修复后用）。
+_DYNAMIC_VRAM_ESCAPE_ENV = "LK_DYNAMIC_VRAM"
+
+
+def _aimdo_streaming_enabled():
+    """aimdo 内存机器是否在本进程激活（测试探针可替换）。"""
+    try:
+        import comfy.memory_management as _mm
+        return bool(getattr(_mm, "aimdo_enabled", False))
+    except Exception:
+        return False
+
+
+def _torch_version_tuple():
+    """torch 主.次版本二元组（测试探针可替换）。"""
+    try:
+        parts = str(torch.__version__).split("+")[0].split(".")
+        return (int(parts[0]), int(parts[1]))
+    except Exception:
+        return (0, 0)
+
+
+def _aimdo_streaming_risk():
+    if os.environ.get(_DYNAMIC_VRAM_ESCAPE_ENV) == "1":
+        return False
+    return _aimdo_streaming_enabled() and _torch_version_tuple() >= (2, 13)
+
+
+def _model_estimate_loading(obj, label):
+    """高危组合下把 obj 切到经典 estimate-based 装载；返回原对象或降级对象。
+
+    obj = ModelPatcher（DiT）或带官方 clone(disable_dynamic=) 的包装（CLIP）。
+    判动用 probe：对象自身或其 .patcher 的 is_dynamic()。永不抛出、绝不挡队列。
+    """
+    if obj is None:
+        return obj
+    try:
+        risk = _aimdo_streaming_risk()
+    except Exception:  # 探针异常也不外泄：契约=永不抛出
+        return obj
+    if not risk:
+        return obj
+    probe = obj if hasattr(obj, "is_dynamic") else getattr(obj, "patcher", None)
+    try:
+        if probe is None or not bool(probe.is_dynamic()):
+            return obj
+    except Exception:
+        return obj
+    try:
+        degraded = obj.clone(disable_dynamic=True)
+    except TypeError:
+        ver = _torch_version_tuple()
+        logging.warning(
+            "[LKH3] %s：检测到 aimdo×torch%d.%d 流式装载已知不兼容，但本版 comfy "
+            "无 clone(disable_dynamic=) 接口——请手动加启动参数 --disable-dynamic-vram"
+            "（见 README「关键机制」）", label, ver[0], ver[1])
+        return obj
+    except Exception as exc:  # 降级失败绝不挡队列
+        logging.warning("[LKH3] %s：流式装载降级失败（%r），维持原装载继续", label, exc)
+        return obj
+    ver = _torch_version_tuple()
+    logging.info(
+        "[LKH3] %s：aimdo 流式装载×torch%d.%d 已知不兼容（显存吃紧时 OOM/崩溃，"
+        "位置漂移），已切换经典 estimate-based 装载（= --disable-dynamic-vram 的 "
+        "per-model 等价物）；设 %s=1 可强制保留流式", label, ver[0], ver[1],
+        _DYNAMIC_VRAM_ESCAPE_ENV)
+    return degraded
+
+
 def _clamp_int(value, default, low, high):
     try:
         number = int(value)
@@ -338,57 +417,6 @@ def _normalize_segment(raw, index):
         "loras": loras,
         "audio_mode": per_shot_audio,
     }
-
-
-def parse_segments(segments_json) -> dict:
-    """Validate the panel's segment config into a plain plan dictionary."""
-    data = segments_json
-    if isinstance(data, str):
-        try:
-            data = json.loads(data) if data.strip() else {}
-        except (TypeError, ValueError):
-            data = {}
-    if not isinstance(data, dict):
-        data = {}
-    raw_segments = data.get("segments")
-    if not isinstance(raw_segments, list) or not raw_segments:
-        raw_segments = [{}]
-    segments = [
-        _normalize_segment(raw, index)
-        for index, raw in enumerate(raw_segments[:MAX_SEGMENTS])
-    ]
-    count = len(segments)
-    raw_range = data.get("range") if isinstance(data.get("range"), dict) else {}
-    start = _clamp_int(raw_range.get("start", 1), 1, 1, count)
-    end = _clamp_int(raw_range.get("end", count), count, 1, count)
-    if start > end:
-        start, end = end, start
-    overlap = _clamp_int(data.get("overlap_frames", DEFAULT_OVERLAP), DEFAULT_OVERLAP, MIN_OVERLAP, MAX_OVERLAP)
-    return {
-        "version": 1,
-        "segments": segments,
-        "count": count,
-        "range": {"start": start, "end": end},
-        "overlap_frames": overlap,
-        "latent_continue": bool(data.get("latent_continue", True)),
-        "carry_source": str(data.get("carry_source", "chained")),
-    }
-
-
-
-
-def _segment_source_size(segment):
-    """Best-effort aspect source for the adaptive canvas."""
-    loader = _media()._load_image_file
-    if segment.get("first_frame"):
-        image = loader(segment["first_frame"])
-        if image is not None:
-            return int(image.shape[2]), int(image.shape[1])
-    for name in segment.get("images") or []:
-        image = loader(name)
-        if image is not None:
-            return int(image.shape[2]), int(image.shape[1])
-    return None, None
 
 
 def _video_soundtrack(frames, soundtrack, muted, duration_seconds):
@@ -1127,6 +1155,7 @@ def _load_clip(plan):
             "CLIP 未就绪：请把模型设置节点的 CLIP 连线到采样节点，或在模型设置里选择 CLIP 名称。"
         )
     clip = comfy_nodes.CLIPLoader().load_clip(plan["clip_name"], "minimax")[0]
+    clip = _model_estimate_loading(clip, "TE 文本编码器")
     plan["clip"] = clip
     return clip
 
@@ -3223,6 +3252,7 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
         plan = segments
         if not isinstance(plan, dict) or not plan.get("segments"):
             raise ValueError("Connect the storyboard node's 'segments' output to the segment guider.")
+        model = _model_estimate_loading(model, "一跑引导(DiT)")
         clip, video_vae, audio_vae = runtime_parts(runtime)
         if clip is not None:
             plan["clip"] = clip
@@ -4491,6 +4521,7 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
                 carry_blend=0.5,
                 runtime=None, noise=None, model_tag=""):
         clip, video_vae, audio_vae = runtime_parts(runtime)
+        model = _model_estimate_loading(model, "二跑精修(DiT)")
         return io.NodeOutput(*run_refine_segments(
             model, segments, av_latent,
             base_steps=base_steps, coarse_steps=coarse_steps,

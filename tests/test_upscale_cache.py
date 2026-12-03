@@ -141,6 +141,46 @@ with tempfile.TemporaryDirectory() as d:
         )
         check(f"固定窗二跑同样重算（{len(calls)} 次）", len(calls) == 1)
 
+    # ── us 键出口语义（2026-12-04 深审 A-P3-3 钉守：帧缓存脏帧洞的承重墙）──
+    # 放大产物是【新内容】——segments 模式出口段键必须重盖为 us 键（前向输
+    # 入切片哈希）；fixed/whole 模式与键不齐情形出口剥键（下游帧缓存臂回退
+    # 整片）；输出 layout 逐对象钉死，绝不与输入共享可变体。
+    with tempfile.TemporaryDirectory() as d5:
+        lat5 = build_latent()
+        in_segs = lat5["lk_layout"]["segments"]
+        in_segs[0]["key"] = "one_run_in0"
+        in_segs[1]["key"] = "one_run_in1"
+        plan5 = {"segments": [{"segment": i} for i in range(2)],
+                 "bundle_dir": d5, "cache_enabled": True}
+        out5, _w5, _h5, _r5 = lu.learned_upscale_h3_av_latent(
+            av_latent=lat5, model_name="fake.safetensors", scale_by=1.5,
+            precision="fp32", release_policy="keep_loaded",
+            chunk_mode="segments", chunk_window=96, segments_plan=plan5)
+        out_segs = out5["lk_layout"]["segments"]
+        check("segments 模式：出口段键=us 键重盖（存在、非空、≠输入键）",
+              len(out_segs) == 2
+              and all(isinstance(e.get("key"), str) and e["key"] for e in out_segs)
+              and out_segs[0]["key"] != "one_run_in0"
+              and out_segs[1]["key"] != "one_run_in1")
+        check("逐对象钉死：输入 layout 段（dict 身份与键值）不被污染",
+              in_segs[0]["key"] == "one_run_in0" and in_segs[1]["key"] == "one_run_in1"
+              and out5["lk_layout"] is not lat5["lk_layout"]
+              and out_segs[0] is not in_segs[0])
+    with tempfile.TemporaryDirectory() as d6:
+        lat6 = build_latent()
+        lat6["lk_layout"]["segments"][0]["key"] = "whole_in0"
+        lat6["lk_layout"]["segments"][1]["key"] = "whole_in1"
+        plan6 = {"segments": [{"segment": i} for i in range(2)],
+                 "bundle_dir": d6, "cache_enabled": True}
+        out6, _w6, _h6, _r6 = lu.learned_upscale_h3_av_latent(
+            av_latent=lat6, model_name="fake.safetensors", scale_by=1.5,
+            precision="fp32", release_policy="keep_loaded",
+            chunk_mode="whole", chunk_window=96, segments_plan=plan6)
+        check("whole 模式：出口段键已剥（下游帧缓存臂安全回退整片）",
+              all("key" not in e for e in out6["lk_layout"]["segments"]))
+        check("whole 模式：输入 layout 段键不被顺手剥掉",
+              lat6["lk_layout"]["segments"][0]["key"] == "whole_in0")
+
 lu._dense_network_forward = _orig_forward  # 恢复（套件若被聚合收集不串味）
 print("ALL TESTS PASSED" if ok else "TESTS FAILED")
 sys.exit(0 if ok else 1)

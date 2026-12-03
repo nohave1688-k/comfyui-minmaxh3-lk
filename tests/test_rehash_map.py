@@ -323,7 +323,7 @@ check('旧默认串（中英）都不再出现在 schema default',
       and 'default="Reroll (new take every run)"' not in _src)
 check('消费者识别旧中文模式值（LEGACY 回退在位）',
       '_REHASH_MODES_LEGACY.get(mode)' in _src)
-check('docstring 已记默认档定案', '默认 = 定格' in _src)
+check('docstring 已记默认档定案', 'Default = freeze' in _src)
 
 
 # ── 抽卡轮治愈顺延（2026-11-23 用户拍板候选1）───────────────────────────────

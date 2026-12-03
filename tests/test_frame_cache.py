@@ -2,8 +2,8 @@
 
 钉死：① 键对各敏感分量（own/prev/next/HxW/head_trim/版本）全部变化即变键；
 ② save/load 往返逐位一致 + 已存在跳过 + 原子写不留 .tmp；③ 损坏自愈
-（删除坏文件→本镜重解码可再写）；④ GC 只删当前链不引用的 frames 文件与
-残存 .tmp，绝不动 seg/anchor/us 等其他形状。
+（删除坏文件→本镜重解码可再写）；④ GC 容量上限 LRU（LK_FRAME_CACHE_GB，默认 32GB）：超限按 mtime
+最旧先删；残存 .tmp 必清，绝不动 seg/anchor/us 等其他形状。
 
 协议依据：tools/exp_slice_decode_equiv.py v4/v5（2026-11-27 实机认证）——
 独立解码 cat(前镜尾10t, 本镜, 后镜头5t)→流式解码→裁头34帧/尾17帧 ≡ 整片
@@ -69,39 +69,71 @@ with tempfile.TemporaryDirectory() as d:
     check("删除后可重新写入", bd.save_frame_cache(d, 9, base, frames))
     check("重写后读回一致", bool(torch.equal(bd.load_frame_cache(d, 9, base), frames)))
 
-    # ── ④ GC 保守性（独立临时目录，避免前面段落残留文件/句柄串扰）──────
-    # 造场景：order0 保留 base；order1 只有旧键 stale；残存 frames .tmp；
-    # 以及 second/first/us/anchor 各一枚（绝不能动）
+    # ── ④ GC 容量上限 LRU（2026-12-04 深审改版，独立临时目录）────────
+    # 造场景：4 枚 frames（mtime 手工钉出明确新旧序）；残存 frames .tmp；
+    # 以及 second/first/us/anchor 各一枚（绝不能动）。
     with tempfile.TemporaryDirectory() as g:
-        bd.save_frame_cache(g, 0, base, frames)                      # order0 保留
-        stale = bd.frame_cache_key("old", "", "", 80, 44, 0)
-        bd.save_frame_cache(g, 0, stale, frames)                     # order0 旧键
-        bd.save_frame_cache(g, 1, stale, frames)                     # order1 只有旧键
+        k2 = bd.frame_cache_key("k2", "", "", 80, 44, 0)
+        k3 = bd.frame_cache_key("k3", "", "", 80, 44, 0)
+        k4 = bd.frame_cache_key("k4", "", "", 80, 44, 0)
+        bd.save_frame_cache(g, 0, base, frames)   # newest
+        bd.save_frame_cache(g, 1, k2, frames)
+        bd.save_frame_cache(g, 2, k3, frames)     # oldest
+        bd.save_frame_cache(g, 3, k4, frames)
+        _now = 1700000000
+        for order, key, off in ((0, base, 400), (1, k2, 300), (2, k3, 100), (3, k4, 200)):
+            os.utime(bd.frame_cache_path(g, order, key), (_now + off, _now + off))
         open(os.path.join(g, "seg003_frames_deadbeef0000.safetensors.tmp"), "wb").close()
         for name in ("seg002_x_first.safetensors", "seg002_x_second.safetensors",
                      "seg003_anchor_film.safetensors", "seg004_us_abc.safetensors"):
             open(os.path.join(g, name), "wb").close()
         open(os.path.join(g, "weird_frames_file.bin"), "wb").close()  # 非缓存命名
+        _size = os.path.getsize(bd.frame_cache_path(g, 0, base))
 
-        keep = {0: {base}}
-        removed = bd.gc_frame_cache(g, keep)
-        check(f"GC 删 3 个（旧键×2 + tmp，实删 {removed}）", removed == 3)
-        check("保留键文件仍在", os.path.isfile(bd.frame_cache_path(g, 0, base)))
-        check("旧键 order0 已删", not os.path.isfile(bd.frame_cache_path(g, 0, stale)))
-        check("旧键 order1 已删（键同序不同也删）", not os.path.isfile(bd.frame_cache_path(g, 1, stale)))
-        check("残存 frames .tmp 已清", not os.path.isfile(os.path.join(g, "seg003_frames_deadbeef0000.safetensors.tmp")))
-        survivors = [f for f in os.listdir(g) if not f.endswith(".tmp")]
-        check(f"second/first/us/anchor 全保留（{survivors}）",
-              all(n in survivors for n in ("seg002_x_first.safetensors",
-                                           "seg002_x_second.safetensors",
-                                           "seg003_anchor_film.safetensors",
-                                           "seg004_us_abc.safetensors",
-                                           "weird_frames_file.bin")))
+        # 预算解析：默认 32GB / 显式值 / 非法回落 / 0=不设上限
+        _env = os.environ.get("LK_FRAME_CACHE_GB")
+        try:
+            os.environ.pop("LK_FRAME_CACHE_GB", None)
+            check("预算：默认 32GB", bd.frame_cache_budget_bytes() == 32 * 10 ** 9)
+            os.environ["LK_FRAME_CACHE_GB"] = "7"
+            check("预算：显式 7GB", bd.frame_cache_budget_bytes() == 7 * 10 ** 9)
+            os.environ["LK_FRAME_CACHE_GB"] = "abc"
+            check("预算：非法回落 32GB", bd.frame_cache_budget_bytes() == 32 * 10 ** 9)
+            os.environ["LK_FRAME_CACHE_GB"] = "0"
+            check("预算：0=不设上限", bd.frame_cache_budget_bytes() == 0)
+        finally:
+            if _env is None:
+                os.environ.pop("LK_FRAME_CACHE_GB", None)
+            else:
+                os.environ["LK_FRAME_CACHE_GB"] = _env
 
-        # 空 keep（整链失效）→ frames 全清、其他形状不动
-        removed2 = bd.gc_frame_cache(g, {})
-        check(f"空 keep 清光 frames（{removed2}）", removed2 == 1 and not os.path.isfile(bd.frame_cache_path(g, 0, base)))
-        check("其他形状仍不动", os.path.isfile(os.path.join(g, "seg003_anchor_film.safetensors")))
+        # 上限 0（显式传参）→ 只清 .tmp，frames 全留
+        removed = bd.gc_frame_cache(g, max_bytes=0)
+        check(f"上限 0：只清 .tmp（实删 {removed}）", removed == 1)
+        check("上限 0：4 枚 frames 全在",
+              all(os.path.isfile(bd.frame_cache_path(g, o, k))
+                  for o, k in ((0, base), (1, k2), (2, k3), (3, k4))))
+
+        # 上限 = 总量-最小单文件 → 只删最旧一枚（k3, mtime 最早）
+        removed = bd.gc_frame_cache(g, max_bytes=4 * _size - 1)
+        check(f"超限：只删最旧一枚（实删 {removed}）", removed == 1)
+        check("最旧（k3）已删", not os.path.isfile(bd.frame_cache_path(g, 2, k3)))
+        check("较新三枚仍在",
+              all(os.path.isfile(bd.frame_cache_path(g, o, k))
+                  for o, k in ((0, base), (1, k2), (3, k4))))
+
+        # 上限 1 字节 → 逐枚清光（按 mtime 旧→新：先 k4 后 k2 后 base）
+        removed = bd.gc_frame_cache(g, max_bytes=1)
+        check(f"贴地上限清光 frames（实删 {removed}）", removed == 3)
+        # 非缓存命名与 .tmp 清理照旧工作
+        open(os.path.join(g, "seg005_frames_aabbcc.safetensors.tmp"), "wb").close()
+        removed = bd.gc_frame_cache(g, max_bytes=1)
+        check("非缓存命名永不动（second/first/us/anchor/weird 全在）",
+              removed == 1 and os.path.isfile(os.path.join(g, "seg003_anchor_film.safetensors"))
+              and os.path.isfile(os.path.join(g, "seg004_us_abc.safetensors"))
+              and os.path.isfile(os.path.join(g, "weird_frames_file.bin")))
+        check("残存 frames .tmp 已清",
+              not os.path.isfile(os.path.join(g, "seg005_frames_aabbcc.safetensors.tmp")))
 
 print("ALL TESTS PASSED" if ok else "TESTS FAILED")
 sys.exit(0 if ok else 1)

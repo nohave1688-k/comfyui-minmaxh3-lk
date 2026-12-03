@@ -244,7 +244,10 @@ def repair_mute_holes(audio, shot_spans):
     cleaned = wf.clone()
     touched = 0
     _prev_s1 = -total  # 上一谷右沿（R2 反查：A#8 残余根治——左沿长度再钳到
-    # 与上一谷的间隔，相邻谷 <100ms 时谷间突发不再被上坡×下坡双重乘法衰减）
+    # 与上一谷的间隔：左沿绝不越入上一谷自身跨度（谷体会被清零重填，越入
+    # 本无害；可听的重叠只在两谷之间的间隙里）。间隙 ≲80ms（双 40ms 渐变
+    # 上限）时两沿仍可在间隙内部分重叠——谷间突发的上坡×下坡双重乘法衰减
+    # 在 gap≳80ms 时才完全消除）
     for s0, s1 in valleys:
         # edge_gate 读原始 wf（R1-A #8：读 cleaned 会吃到前谷已衰减的电平，
         # 顺序处理污染门判定）；fade 端点钳到 margin（R1-A #9：fade 50ms >
@@ -281,17 +284,6 @@ def repair_mute_holes(audio, shot_spans):
     logging.info("[LKH3] 消音谷沿软化：%d 个数字静音谷（%d 边）边缘缓坡+底噪填充（时长不变）",
                  len(valleys), touched)
     return {**audio, "waveform": cleaned.unsqueeze(0)}
-
-
-def inject_audio_latent(av_latent: dict, source_audio: dict, audio_vae, mode: str, strength: float):
-    mode = mode.lower()
-    if mode not in {"lock", "remix"}:
-        raise ValueError("Audio latent control mode must be lock or remix")
-    if not 0.0 <= strength <= 1.0:
-        raise ValueError("strength must be between 0 and 1")
-    encoded = encode_audio_once(audio_vae, source_audio)
-    denoise = 0.0 if mode == "lock" else strength
-    return replace_audio_latent(av_latent, encoded, denoise), source_audio
 
 
 def _decode_audio_in_chunks(audio_vae, audio, chunk_steps, ov_steps):
@@ -769,7 +761,7 @@ def _decode_streaming(video, video_vae, on_frames, health=None):
         # 且整 clip 一次前向的语义本就不该切——受控报错引导走张量路径。
         raise ValueError(
             "当前视频 VAE 是非因果（Sol 系）解码器，不支持替身流式落盘——"
-            "请把 decode_mode 切到 张量（强制出帧），或换用因果版 H3 视频 VAE。"
+            "Set decode_mode to Tensor (force frames), or switch to the causal H3 video VAE."
         )
     _c, _t, _h, _w = (int(video.shape[1]), int(video.shape[2]),
                       int(video.shape[3]), int(video.shape[4]))
@@ -878,7 +870,12 @@ def _frame_cache_plan(av_latent, video, head_trim_frames):
                 return None  # 前镜放不下 12t 补相上下文（≡2 前置不可缩到 10t）
             prev_t = _FRAME_CTX_HEAD + 2
         else:
-            prev_t = _aligned_ctx(_FRAME_CTX_HEAD, int(entries[i - 1]["video_tokens"]))
+            # p=0 补相上下文恒 10t（=v4/v5/v6 认证语料的唯一形态）；前镜
+            # 5-9t 时 _aligned_ctx 会缩到 5t——机制上应逐位成立但从未进认证
+            # 语料，宁回退整片不赌未认证解码（2026-12-04 深审收紧）。
+            if int(entries[i - 1]["video_tokens"]) < _FRAME_CTX_HEAD:
+                return None
+            prev_t = _FRAME_CTX_HEAD
         next_t = 0 if last else _aligned_ctx(_FRAME_CTX_TAIL, int(entries[i + 1]["video_tokens"]))
         if not first and prev_t == 0:
             return None  # 前镜过短无 blend 伙伴可前置——首块帧不可认证
@@ -891,13 +888,16 @@ def _frame_cache_plan(av_latent, video, head_trim_frames):
             int(video.shape[3]), int(video.shape[4]),
             head_trim_frames=(hc if first else 0),
         )
+        _span_frames = _pixel_frames_from_latent_t(vt) - (hc if first else 0)
+        if _span_frames <= 0:
+            return None  # 裁头量吃光整跨度=畸形/手改 layout，不认证（防短 mp4）
         spans.append({
             "order": i, "key12": key12, "vo": vo, "vt": vt,
             "prev_t": prev_t, "next_t": next_t,
             # 解码产物中本镜首帧位置：内点=前置上下文的帧数；首跨度=裁头量
             # （整窗 carry 头在其自身帧内）；末/首≡0 无前置=0
             "head_cut": hc if first else _pixel_frames_from_latent_t(prev_t),
-            "span_frames": _pixel_frames_from_latent_t(vt) - (hc if first else 0),
+            "span_frames": _span_frames,
         })
     return {"bundle_dir": bundle_dir, "spans": spans}
 
@@ -1052,90 +1052,6 @@ def _match_channels(waveform: torch.Tensor, target_channels: int) -> torch.Tenso
     return mono.expand(-1, target_channels, -1)
 
 
-def mix_audio(
-    source_audio: dict,
-    generated_audio: dict,
-    source_gain_db: float = 0.0,
-    generated_gain_db: float = -6.0,
-    duck_generated: float = 0.5,
-    output_sample_rate: str = "source",
-    peak_limit_dbfs: float = -1.0,
-):
-    source, source_rate = validate_audio(source_audio, "source_audio")
-    generated, generated_rate = validate_audio(generated_audio, "generated_audio")
-    if output_sample_rate == "source":
-        target_rate = source_rate
-    elif output_sample_rate == "generated":
-        target_rate = generated_rate
-    else:
-        target_rate = int(output_sample_rate)
-
-    source = _resample(source, source_rate, target_rate)
-    generated = _resample(generated, generated_rate, target_rate)
-    target_channels = max(source.shape[1], generated.shape[1])
-    source = _match_channels(source, target_channels)
-    generated = _match_channels(generated, target_channels)
-    target_samples = max(source.shape[-1], generated.shape[-1])
-    source = torch_functional.pad(source, (0, target_samples - source.shape[-1]))
-    generated = torch_functional.pad(generated, (0, target_samples - generated.shape[-1]))
-
-    source = source * (10.0 ** (source_gain_db / 20.0))
-    generated = generated * (10.0 ** (generated_gain_db / 20.0))
-    if duck_generated > 0:
-        envelope = source.abs().mean(dim=1, keepdim=True)
-        window = max(1, round(target_rate * 0.02))
-        envelope = torch_functional.avg_pool1d(envelope, window, stride=1, padding=window // 2)
-        envelope = envelope[..., :target_samples]
-        activity = (envelope / 0.05).clamp(0.0, 1.0)
-        generated = generated * (1.0 - float(duck_generated) * activity)
-
-    mixed = source + generated
-    limit = 10.0 ** (peak_limit_dbfs / 20.0)
-    peak = mixed.abs().amax(dim=(1, 2), keepdim=True).clamp_min(1e-8)
-    scale = torch.minimum(torch.ones_like(peak), torch.full_like(peak, limit) / peak)
-    mixed = mixed * scale
-    return {"waveform": mixed, "sample_rate": target_rate}
-
-
-def trim_av_output(frames: torch.Tensor, start_seconds: float, duration_seconds: float, audio=None, fps: float = 24.0):
-    if frames.ndim != 4:
-        raise ValueError(f"frames must be IMAGE [N,H,W,C], got {tuple(frames.shape)}")
-    if start_seconds < 0 or duration_seconds <= 0 or fps <= 0:
-        raise ValueError("trim start must be nonnegative; duration and fps must be positive")
-    start_frame = round(start_seconds * fps)
-    frame_count = max(1, round(duration_seconds * fps))
-    end_frame = start_frame + frame_count
-    if end_frame > frames.shape[0]:
-        raise ValueError(
-            f"Requested output frames [{start_frame}:{end_frame}] exceed decoded frame count {frames.shape[0]}"
-        )
-    trimmed_frames = frames[start_frame:end_frame]
-
-    trimmed_audio = None
-    if audio is not None:
-        waveform, sample_rate = validate_audio(audio)
-        start_sample = round(start_seconds * sample_rate)
-        sample_count = round(duration_seconds * sample_rate)
-        sliced = waveform[..., start_sample : start_sample + sample_count]
-        if sliced.shape[-1] < sample_count:
-            sliced = torch_functional.pad(sliced, (0, sample_count - sliced.shape[-1]))
-        trimmed_audio = {"waveform": sliced, "sample_rate": sample_rate}
-
-    report = json.dumps(
-        {
-            "start_seconds": start_seconds,
-            "requested_duration_seconds": duration_seconds,
-            "fps": fps,
-            "start_frame": start_frame,
-            "frame_count": frame_count,
-            "actual_video_duration_seconds": frame_count / fps,
-        },
-        ensure_ascii=False,
-        indent=2,
-    )
-    return trimmed_frames, trimmed_audio, report
-
-
 def _slice_review_latent(av_latent, rehashed):
     """按 lk_layout 切出所选镜的 video/audio 跨度并按自然顺序拼接 → 审片 latent。
 
@@ -1251,14 +1167,22 @@ def _apply_runtime_layout(av_latent, runtime):
     重跑章/裁头跨度）到不了本节点；模板章（无键、未裁 carry 的满跨度）让帧
     缓存臂按「缺键」拒绝（恒整片解码）、审片章恒空（审片静默回落全片）。
     guider 已把真实章随 runtime dict 随行（_SegmentedAVGuider.sample，SCA 每
-    队列必重跑=章与张量恒同代次）。有章且 pass=first 才浅拷贝换章——几何不
-    符时下游认证门自然回退整片（绝不混跑）。"""
+    队列必重跑=章与张量恒同代次）。
+
+    换章只对【空白模板】章（pass="template"，composer 现建=全仓唯一产地）
+    生效（2026-12-04 深审收敛）：诚实章一律让位——二跑精修章（pass=second）
+    被一跑章覆盖会让帧缓存键退化为一代内容身份（只改二跑参数→静默命中旧
+    帧=脏帧洞）；接力臂诚实章被跨队列陈旧 runtime 章覆盖会让审片按陈旧跨
+    度切片（镜号错内容）。runtime 章只补模板的缺，不覆盖任何人的真章。"""
     if not isinstance(av_latent, dict) or not isinstance(runtime, dict):
         return av_latent
     _rt = runtime.get("lk_layout")
     if (not isinstance(_rt, dict) or _rt.get("pass") != "first"
             or not _rt.get("segments")):
         return av_latent
+    _in = av_latent.get("lk_layout")
+    if not (isinstance(_in, dict) and _in.get("pass") == "template"):
+        return av_latent  # 诚实章（精修/接力/放大剥键产物）让位，绝不覆盖
     out = dict(av_latent)
     out["lk_layout"] = _rt
     if runtime.get("gh_h3_audio_mode"):
@@ -1347,9 +1271,9 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
 
     @classmethod
     def execute(cls, av_latent, runtime, filename_prefix="LK_H3/MiniMaxH3",
-                crf=18, decode_mode="auto（默认：小片出帧，超长片自动落盘）",
-                video_encoder="h264_nvenc（NVIDIA 硬编，速度优先）",
-                decode_scope="全片解码（默认）"):
+                crf=18, decode_mode="Auto (short → frames, long → stream to mp4)",
+                video_encoder="h264_nvenc (NVIDIA GPU, speed-first)",
+                decode_scope="Full film (default)"):
         # V3 hidden（输出节点自动注入）：工作流元数据经类属性读取
         prompt, extra_pnginfo = _node_hidden(cls)
         _clip, video_vae, audio_vae = runtime_parts(runtime)
@@ -1621,12 +1545,13 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             logging.info("[LKH3] 解码计时：本节点总耗时 %.1fs（%d 帧，编码器 %s）",
                          time.perf_counter() - _t_node, total, _enc_used)
             if _span_plan is not None:
-                # 保守 GC：只清当前内容链不再引用的 frames 文件与残存 .tmp
-                # （成功出口才清——失败路径留下的已写镜缓存内容有效，下轮照常命中）
-                _removed = bundle_mod.gc_frame_cache(
-                    _sp_bundle, {sp["order"]: {sp["key12"]} for sp in _span_plan["spans"]})
+                # 容量上限 LRU（2026-12-04 深审改版）：多解码链共存下按当前
+                # plan 键集引用计数会互删邻链刚写的缓存——改总量超限才按最旧
+                # 先删。成功出口才清——失败路径留下的已写镜缓存内容有效，
+                # 下轮照常命中。
+                _removed = bundle_mod.gc_frame_cache(_sp_bundle)
                 if _removed:
-                    logging.info("[LKH3] 帧缓存 GC：清理 %d 个失效镜缓存", _removed)
+                    logging.info("[LKH3] 帧缓存 GC：超上限清理 %d 个最旧帧缓存文件", _removed)
             with contextlib.suppress(OSError):
                 os.remove(encode_path)
             # 伴生工作流图（首帧 + 嵌 prompt/workflow）：拖入 ComfyUI 即恢复

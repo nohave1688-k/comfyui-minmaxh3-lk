@@ -71,7 +71,7 @@ check(f"分段计划端口（{len(seg_ports)} 个）全部正名 Segment Plan",
 check(f"分镜序列端口（{len(chain_ports)} 个）全部正名 Shot Sequence",
       len(chain_ports) > 0 and not chain_bad)
 check(f"解码设置端口（{len(runtime_ports)} 个）全部正名 Decode Settings",
-      not rt_bad)
+      len(runtime_ports) > 0 and not rt_bad)
 for r in seg_bad:
     print(f"  -> 漂移: {r[0]}.{r[1]} {r[2]} display={r[3]!r}")
 for r in chain_bad:

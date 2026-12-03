@@ -35,8 +35,6 @@ from .core import CARRY_AUDIO_STEPS, CARRY_TOKENS
 MANIFEST_NAME = "manifest.json"
 PASS_FIRST = "first"
 PASS_SECOND = "second"
-PASS_UPSCALE = "upscale"
-
 
 def _now() -> str:
     return datetime.datetime.now().isoformat(timespec="seconds")
@@ -152,8 +150,13 @@ def film_identity(*, clip_name, video_vae_name, audio_vae_name, width, height, s
 
 
 def _default_bundle_root() -> str:
-    """束根（单一事实源）：output/LK_H3_projects/——缓存清扫的围墙边界。"""
-    return os.path.join(folder_paths.get_output_directory(), "LK_H3_projects")
+    """束根（单一事实源）：LK_BUNDLE_ROOT 逃生舱（换盘/共享缓存，README
+    文档化用法）或 output/LK_H3_projects/。resolve_bundle 的包含检查与
+    composer 的目录生成都从这里取根——两处必须同一事实源（曾各写一份，
+    环境变量重定位后包含检查仍盯默认根 → 跨盘 ValueError → 缓存静默全关，
+    2026-12-04 深审抓获）。"""
+    return (os.environ.get("LK_BUNDLE_ROOT")
+            or os.path.join(folder_paths.get_output_directory(), "LK_H3_projects"))
 
 
 def resolve_bundle(project_dir: str, identity: dict) -> dict | None:
@@ -170,15 +173,15 @@ def resolve_bundle(project_dir: str, identity: dict) -> dict | None:
     # realpath+commonpath 钉死在束根内，盘符外/任意绝对目录一概拒绝。
     # makedirs 与后续缓存清扫（rmtree）因此绝不指向用户可指意的任意目录。
     if project_dir.startswith(("\\\\", "//")) or ".." in Path(project_dir.replace("\\", "/")).parts:
-        logging.warning("[LKH3] project_dir 非法（网络路径/上跳）——缓存停用: %r", project_dir)
+        logging.warning("[LKH3] project_dir invalid (network path / parent traversal) - cache disabled: %r", project_dir)
         return None
     bundle_dir = os.path.abspath(project_dir)
     try:
         _bundle_root = os.path.realpath(_default_bundle_root())
-        if os.path.commonpath((os.path.realpath(bundle_dir + os.sep), _bundle_root)) != _bundle_root:
+        if os.path.commonpath((os.path.realpath(bundle_dir), _bundle_root)) != _bundle_root:
             raise ValueError("outside bundle root")
     except ValueError:
-        logging.warning("[LKH3] project_dir 越出束根 %s——缓存停用: %r",
+        logging.warning("[LKH3] project_dir outside bundle root %s - cache disabled: %r",
                         _default_bundle_root(), project_dir)
         return None
     os.makedirs(bundle_dir, exist_ok=True)
@@ -885,7 +888,10 @@ def frame_cache_path(bundle_dir: str, order: int, key12: str) -> str:
 
 def load_frame_cache(bundle_dir: str, order: int, key12: str):
     """读镜头 order 的解码帧缓存（uint8 (n,H,W,3)）；不存在返回 None，
-    损坏自愈（删除坏文件，本镜重解码——同 load_upscale_chunk 的 R1-C 发现4）。"""
+    损坏自愈（删除坏文件，本镜重解码——同 load_upscale_chunk 的 R1-C 发现4）。
+    成功读出后 touch mtime：全命中轮没有任何写入（save 同键跳过），热链文件
+    的 mtime 若停在首写轮，容量 LRU（gc_frame_cache）会把「最旧」误判到热链
+    头上——标准 LRU touch 一行堵掉（R2 深审 P3-1；毫秒级元数据写）。"""
     path = frame_cache_path(bundle_dir, order, key12)
     if not os.path.isfile(path):
         return None
@@ -895,6 +901,7 @@ def load_frame_cache(bundle_dir: str, order: int, key12: str):
         video = data.get("video")
         if not isinstance(video, torch.Tensor) or video.dtype != torch.uint8:
             raise ValueError("缺少 uint8 video 张量")
+        os.utime(path, None)  # LRU touch：命中=活跃，容量清扫先出清真陈旧代次
         return video
     except Exception as exc:
         logging.warning("[LKH3] 帧缓存损坏（镜头%d %s）：%s——已删除，本镜重解码",
@@ -929,18 +936,37 @@ def save_frame_cache(bundle_dir: str, order: int, key12: str, frames) -> bool:
         return False
 
 
-def gc_frame_cache(bundle_dir: str, keep_by_order) -> int:
-    """清当前内容链不再引用的 frames 缓存。keep_by_order: {order(0基):
-    {key12, …}}——只删能解析出镜序且键不在保留集的 frames 文件与残存
-    .tmp（中断写留下的整块垃圾）；其他形状/解析失败一律不动。返回删除数。"""
+def frame_cache_budget_bytes() -> int:
+    """帧缓存容量上限（字节）：LK_FRAME_CACHE_GB（整数 GB，默认 32；0=不设
+    上限）。一个片冷轮 ~8.6GB（22 镜 raw uint8），草稿/精修两条画布链共存
+    ~17GB——32GB 给两代余量；大长片用户可调大。"""
+    raw = os.environ.get("LK_FRAME_CACHE_GB", "").strip()
+    try:
+        gb = int(raw) if raw else 32
+    except ValueError:
+        gb = 32
+    return max(0, gb) * (1000 ** 3)
+
+
+def gc_frame_cache(bundle_dir: str, max_bytes: int | None = None) -> int:
+    """帧缓存容量上限清扫（LRU，2026-12-04 深审改版）。旧版按「当前 plan
+    键集」引用计数删——同一束目录常有多条解码链共存（草稿/精修画布、HD
+    片段 run、放大 hop），键集互斥导致每轮互删邻链刚写的缓存、片段 run
+    清光全片其余镜；改为容量语义：frames 总字节超上限才按 mtime 从旧到新
+    删到回落上限（mtime 新鲜度=活跃度：命中读盘有 LRU touch 兜底——见
+    load_frame_cache；陈旧代次最先出清）。
+    残存 .tmp 必清（中断写留下的整块垃圾，原子写语义下无引用）。非 frames
+    命名（seg/anchor/us/未知）一律不动。max_bytes=None → 读
+    LK_FRAME_CACHE_GB；0=不设上限。返回删除数。"""
+    if max_bytes is None:
+        max_bytes = frame_cache_budget_bytes()
     removed = 0
     try:
         names = os.listdir(bundle_dir)
     except OSError:
         return 0
+    frames = []  # (mtime, size, path)——仅 frames 命名（*_frames_*.safetensors）
     for name in names:
-        if not name.endswith(".tmp") and "_frames_" not in name:
-            continue
         path = os.path.join(bundle_dir, name)
         if name.endswith(".tmp"):
             # 残存 .tmp 只可能是中断写（原子写语义下无引用）——整块帧数据，必清
@@ -951,28 +977,27 @@ def gc_frame_cache(bundle_dir: str, keep_by_order) -> int:
                 except OSError:
                     pass
             continue
-        stem = name[len("seg"):-len(".safetensors")]
-        try:
-            seg_part, _, key_part = stem.partition("_frames_")
-            order = int(seg_part) - 1
-        except ValueError:
-            continue  # 解析失败不动（保守 GC）
-        keys = keep_by_order.get(order) if order >= 0 else None
-        if keys is not None and key_part in keys:
+        if "_frames_" not in name or not name.endswith(".safetensors"):
             continue
         try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        frames.append((st.st_mtime, st.st_size, path))
+    if max_bytes <= 0:
+        return removed
+    total = sum(size for _, size, _ in frames)
+    frames.sort()  # mtime 旧 → 新
+    for _mtime, size, path in frames:
+        if total <= max_bytes:
+            break
+        try:
             os.remove(path)
+            total -= size
             removed += 1
         except OSError:
             pass
     return removed
-
-
-def list_dirs_payload(path: str | None) -> dict:
-    """服务端目录列举。项目目录弹窗已退役（束目录恒自动，2026-11-18 用户
-    拍板），本函数保留仅为兼容可能的外部调用者；不再有包内消费者。"""
-    logging.info("[LKH3] list_dirs 已退役（束目录全自动）——如见此日志请告知调用来源")
-    return {"ok": False, "error": "list_dirs 已退役：束目录全自动（output/LK_H3_projects/）", "dirs": []}
 
 
 def miss_reason(manifest, pass_name: str, index: int, key: str, spec_hash: str, carry_hash: str) -> str:

@@ -71,10 +71,15 @@ av, video = make_latent([10, 7, 15])  # 中段 ≡2 相位（网格不变量之�
 check("中段非 ≡0 相位 → None", ao._frame_cache_plan(av, video, 0) is None)
 av, video = make_latent([10, 15], head_trim=22)  # ≡0 首跨度 + 裁头标记=矛盾形态
 check("首跨度 ≡0 带 head_trim → None", ao._frame_cache_plan(av, video, 22) is None)
-av, video = make_latent([3, 15])  # 前镜 3t → 前置上下文取整后 0 → 不可认证
-check("前镜过短无 blend 伙伴 → None", ao._frame_cache_plan(av, video, 0) is None)
-av, video = make_latent([10, 15, 2])  # 后镜 2t → 前瞻取整后 0 → 不可认证
-check("后镜过短无前瞻 → None", ao._frame_cache_plan(av, video, 0) is None)
+av, video = make_latent([3, 15])  # 首跨 3t≡3 相位（网格不变量之外）→ 相位门拒
+check("首跨非 {0,2} 相位 → None", ao._frame_cache_plan(av, video, 0) is None)
+av, video = make_latent([5, 10, 15])  # p=0 内点前镜 5t<10t 补相上下文 → 不可认证
+check("p=0 内点前镜过短（<10t 补相上下文）→ None",
+      ao._frame_cache_plan(av, video, 0) is None)
+av, video = make_latent([10, 15, 2])  # 末跨 2t≡2 非首跨（网格不变量之外）
+check("末跨相位 2 → None", ao._frame_cache_plan(av, video, 0) is None)
+av, video = make_latent([40, 15, 3, 15])  # 内点的后镜 3t → 前瞻取整后 0 → 不可认证
+check("内点后镜过短无前瞻 → None", ao._frame_cache_plan(av, video, 0) is None)
 
 # ── ② 认证通过：切片数学对齐 v4/v5 实测值 ────────────────────────
 # 中段镜10 场景复刻（v4 D7）：前 10t + 本 30t + 后 5t，head_cut=34，交付 102
@@ -194,6 +199,31 @@ check("补章：runtime 非 dict → 原样",
 check("补章：换章后计划可认证（模板章下必拒）",
       ao._frame_cache_plan(_tmpl_latent, torch.zeros(1, 24, 77, 8, 8), 0) is None
       and ao._frame_cache_plan(merged, torch.zeros(1, 24, 77, 8, 8), 0) is not None)
+
+# ── ④b 诚实章让位（2026-12-04 深审收敛）：换章只补模板的缺，绝不覆盖真章
+# ——二跑真章被一跑章覆盖=帧缓存键退化一代身份（脏帧洞）；接力真章被跨队列
+# 陈旧 runtime 章覆盖=审片按陈旧跨度切片（镜号错内容）。
+_second = {"version": 1, "pass": "second", "bundle_dir": "bd", "segments": [
+    {"segment": 1, "video_offset": 0, "video_tokens": 47, "audio_offset": 0, "audio_steps": 47 * 7, "key": "r0"},
+    {"segment": 2, "video_offset": 47, "video_tokens": 30, "audio_offset": 47 * 7, "audio_steps": 30 * 7, "key": "r1"},
+]}
+_second_latent = {"samples": None, "gh_h3_audio_mode": "native", "lk_layout": _second}
+check("诚实章让位：二跑真章不被 runtime 一跑章覆盖",
+      ao._apply_runtime_layout(_second_latent, _rt)["lk_layout"] is _second)
+_relay = {"version": 1, "pass": "first", "bundle_dir": "bd", "segments": [
+    {"segment": 1, "video_offset": 0, "video_tokens": 47, "audio_offset": 0, "audio_steps": 47 * 7, "key": "f0"},
+    {"segment": 2, "video_offset": 47, "video_tokens": 30, "audio_offset": 47 * 7, "audio_steps": 30 * 7, "key": "f1"},
+]}
+_relay_latent = {"samples": None, "gh_h3_audio_mode": "native", "lk_layout": _relay}
+check("诚实章让位：接力真章不被（跨队列陈旧）runtime 章覆盖",
+      ao._apply_runtime_layout(_relay_latent, _rt)["lk_layout"] is _relay)
+_stripped = {"version": 1, "pass": "first", "bundle_dir": "bd", "segments": [
+    {"segment": 1, "video_offset": 0, "video_tokens": 47, "audio_offset": 0, "audio_steps": 47 * 7},
+    {"segment": 2, "video_offset": 47, "video_tokens": 30, "audio_offset": 47 * 7, "audio_steps": 30 * 7},
+]}
+_stripped_latent = {"samples": None, "gh_h3_audio_mode": "native", "lk_layout": _stripped}
+check("诚实章让位：放大剥键产物不被重新盖章（缺键→整片回退）",
+      ao._apply_runtime_layout(_stripped_latent, _rt)["lk_layout"] is _stripped)
 
 # 源码级钉死（接线防漂移）：guider 回填 + 解码侧换章必须双双在场
 _lv_src = open(os.path.join(_REPO, "gh", "long_video.py"), encoding="utf-8").read()
