@@ -21,7 +21,8 @@
 >
 > 📂 示范工作流：[examples/v15_standard.json](examples/v15_standard.json)——全功能
 > 实战链（编排 + 矩阵分镜台 + 文档导入/单镜抽卡 + 一采 → 放大 → 精修 → 解码/一跑
-> 接力），加载后即可跑通全链路。
+> 接力），加载后即可跑通全链路。链上 4 枚 LoRA 加载器随包旁路（引用维护者本机
+> 文件），按需解旁路并换成你自己的画风 LoRA。
 
 ## 🙏 致谢 / Credits
 
@@ -157,6 +158,10 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   （默认 16GB，设 0 关闭）按最旧优先**整束删除**；`LK_BUNDLE_CACHE_DAYS`
   可按最后活动时间清理（默认 0 = 关）。
 - 开关：`LK_SEGMENT_CACHE=0` 完全关闭缓存（不建目录）。
+- 帧层缓存（成片解码提速）：逐镜 uint8 帧缓存随束落盘；容量上限
+  `LK_FRAME_CACHE_GB`（默认 32GB，设 0 不设上限），超限按最旧优先删帧缓存
+  文件（草稿/精修两条画布链与陈旧代次共存约 17GB/代，32GB 留两代余量）；
+  `LK_FRAME_CACHE=0` 整体关闭该臂（回原整片解码）。
 
 ## 关键机制
 
@@ -192,6 +197,22 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   由 denoise_mask 锁定；输出侧裁掉重复帧，全片逐帧连续
 - **打包 AV 潜空间**：视频 [1,24,T,H/16,W/16] + 音频 [1,32,2,T_a] 的 NestedTensor
   （`lk_layout` 记录逐镜布局），是所有采样/放大/解码节点的通用交换格式
+- **aimdo 流式装载自愈（torch 2.13 系已知不兼容）**：ComfyUI 动态显存流式的
+  流式分配器（aimdo）在显存吃紧时按 OOM 失败而不逐出——症状特征：**torch 显存
+  占用极低却报 CUDA OOM**、日志见 `hostbuf_file_reader` 字样、失败位置漂移。
+  LKH3 管线装载自己的模型（DiT/文本编码器）时自动切换经典 estimate-based 装载
+  （`clone(disable_dynamic=True)` = `--disable-dynamic-vram` 的 per-model 等价物，
+  不影响你安装里的任何其他模型）。设环境变量 `LK_DYNAMIC_VRAM=1` 可强制保留流式
+  （诊断用 / 上游出修复版后用）。comfy 版本过旧无该接口时，守卫退化为日志指路
+  （手动加 `--disable-dynamic-vram`）。**解码期**若见同症状（VAE 包装类无该 API），
+  请手动加全局旗标。
+- **提示词优化器 SSRF 门与自建端点**：优化器只向内置服务商主机发请求
+  （https、443 端口）——指向其他主机的 `api_url` 会被回落到该服务商预设并
+  告警。要用自建端点（llama.cpp server / one-api 网关 / LM Studio），把主机名
+  写进环境变量 `LK_PROMPT_API_HOSTS`（逗号/分号/空白分隔；只写主机名或 IP——
+  不带 scheme/端口/路径/userinfo 的写法一律不认）。名单内主机可用明文 http 与
+  任意端口（本地推理服务多为明文 http）；scheme 仍限 http/https。这是机器主人
+  的知情逃生口——风险自负，改完重启 ComfyUI 生效。
 
 ## 安装
 

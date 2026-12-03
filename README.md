@@ -9,7 +9,7 @@
 
 > 🎉 **v3.0.0** — document-based storyboard import is complete: download the
 > "script template" / "skill pack" right from the panel (AI assistants like
-> Douban/Qwen write conforming scripts for you), import-is-result semantics;
+> Doubao/Qwen write conforming scripts for you), import-is-result semantics;
 > audio seam healing converged; per-shot decode frame caching for speed.
 > **Breaking: the segment-plan socket type was renamed to `LKH3_H3_SEGMENTS` —
 > one re-connect of that wire is needed in saved workflows.**
@@ -26,7 +26,9 @@
 > 📂 Example workflow: [examples/v15_standard.json](examples/v15_standard.json) —
 > the full-fidelity chain (composer + shot matrix + doc import / per-shot reroll
 > + first pass → upscale → refine → decode / first-pass relay). Load it and the
-> whole pipeline runs.
+> whole pipeline runs. The four in-chain LoRA loaders ship bypassed (they
+> reference the maintainer's local files) - enable and pick your own look
+> LoRAs as needed.
 
 ## 🙏 Credits
 
@@ -46,7 +48,7 @@ This pack stands on the shoulders of open source — without T8 there is no LK p
 | `LKH3ShotGroup` | MiniMaxH3 Shot Group (LK) | Up to 3 shots per node: shot 1 (main) carries the full reference sockets; shots 2/3 are panel-edited and inherit the main shot's references by default. Chaining group nodes head-to-tail lifts the 8-shot limit |
 | `LKH3ShotMatrix` | MiniMaxH3 Shot Matrix (LK) | The whole film's storyboard in one node: grid table + popup editing (‹› flip shots with context), no shot-count limit. **Muting = soft delete**: the shot stays in place and renders as a 1-second empty placeholder on queue (other shots' caches untouched; downstream converges with one resample next round, fully reversible). Hard deletion changes the film identity (shot count → new bundle) and resamples the whole film |
 | `LKH3ShotRehash` | MiniMaxH3 Per-Shot Reroll (LK) | Single-shot re-roll: a rerun-shot list (`7,12,14-20` mixed, silently fault-tolerant) × three modes — Reroll (new take every run, ledger memory across runs) / Freeze current (default safe mode) / Original take. Only listed shots resample; every other shot is a cache hit; draft review auto-decodes the rerun shots |
-| `LKH3DocImport` | MiniMaxH3 Doc Import (LK) | A formatted script document (md/txt/docx) → Shot Matrix + Composer whole-film prompt. **Import-is-result**: the document is the single authority — line count = block count, prompts/durations/shell are overridden by the document, and the existing rows' reference media/LoRAs/mutes are cleared on import (a plain-language confirmation is shown before writing). "Clear shot references = No" keeps same-row reference assets — revising the same film's document doesn't require re-uploading references. The panel offers a **template download** (a self-documenting minimal script that imports as-is) and a **skill pack download** (install into Douban/Qwen-style AI assistants to write conforming scripts) |
+| `LKH3DocImport` | MiniMaxH3 Doc Import (LK) | A formatted script document (md/txt/docx) → Shot Matrix + Composer whole-film prompt. **Import-is-result**: the document is the single authority — line count = block count, prompts/durations/shell are overridden by the document, and the existing rows' reference media/LoRAs/mutes are cleared on import (a plain-language confirmation is shown before writing). "Clear shot references = No" keeps same-row reference assets — revising the same film's document doesn't require re-uploading references. The panel offers a **template download** (a self-documenting minimal script that imports as-is) and a **skill pack download** (install into Doubao/Qwen-style AI assistants to write conforming scripts) |
 | `LKH3SegmentGuider` | MiniMax-H3 Segment Guider (LK) | First-pass GUIDER: owns the segmented loop (per-shot conditioning + LoRA + latent continuation), and emits its own SAMPLER/SIGMAS |
 | `LKH3RefineSegments` | MiniMax-H3 Segmented Refine (LK) | Second pass: per-shot refine of the upscaled whole-film latent (HD conditioning re-encoded at the upscaled canvas, refine schedule, first-pass audio kept verbatim) |
 | `LKH3AVLearnedUpscale` | MiniMax-H3 AV Learned Upscale (LK) | T8-style dense forward through the H3 upscale checkpoint (phase-corrected grid, continuous scale factors); the forward runs per-shot by default — peak VRAM is O(single shot) and does not grow with shot count (`forward batching = whole film at once` restores the old behavior) |
@@ -131,7 +133,7 @@ Writing a script doesn't start from scratch: the panel's "template" button
 downloads a **minimal script template with a built-in instructions section**
 (the section is ignored by the parser on import — the whole file passes
 validation as-is); edit the examples and it becomes your script. Or install the
-"skill pack" into a Douban/Qwen-style AI assistant and let it generate/revise
+"skill pack" into a Doubao/Qwen-style AI assistant and let it generate/revise
 scripts to spec (when an import fails, paste the red diagnostics back to the AI
 — the import-side diagnostics are the single authority, zero-drift repair).
 
@@ -190,6 +192,12 @@ under `output/LK_H3_projects/` (fully automatic — no UI control; set
   deleted whole; `LK_BUNDLE_CACHE_DAYS` cleans by last activity (default 0 =
   off).
 - Switch: `LK_SEGMENT_CACHE=0` disables caching entirely (no directory).
+- Frame cache (decode speedup): per-shot uint8 frame caches live inside the
+  bundle; `LK_FRAME_CACHE_GB` caps them (default 32 GB, 0 = unlimited) with
+  oldest-first eviction (draft + refined canvas chains and stale generations
+  coexist at roughly 17 GB per generation; 32 GB leaves headroom).
+  `LK_FRAME_CACHE=0` disables the frame-cache arm entirely (falls back to
+  whole-piece streaming decode).
 
 ## Key mechanisms
 
@@ -242,6 +250,29 @@ under `output/LK_H3_projects/` (fully automatic — no UI control; set
 - **Packed AV latent**: video [1,24,T,H/16,W/16] + audio [1,32,2,T_a] as a
   NestedTensor (`lk_layout` records the per-shot layout) — the common exchange
   format across all sampling/upscale/decode nodes.
+- **aimdo streaming self-heal (torch 2.13-family incompatibility)**: ComfyUI's
+  dynamic-VRAM streaming allocator (aimdo) fails with OOM instead of evicting
+  under memory pressure — the telltale signature is CUDA OOM while torch itself
+  holds only a few hundred MB, `hostbuf_file_reader` lines in the log, and
+  non-deterministic failure positions. The LK pipeline switches its own models
+  (DiT / text encoder) to classic estimate-based loading automatically
+  (`clone(disable_dynamic=True)` — the per-model equivalent of
+  `--disable-dynamic-vram`; nothing else in your installation is affected).
+  Set `LK_DYNAMIC_VRAM=1` to force streaming back on (for diagnostics, or once
+  upstream ships a fixed build). On ComfyUI versions without the API the guard
+  degrades to a log message pointing at the manual `--disable-dynamic-vram`
+  flag. If you ever see the same symptoms during *decode* (the VAE wrapper
+  lacks the API), add the global flag manually.
+- **Prompt optimizer SSRF gate + self-hosted endpoints**: the optimizer only
+  sends requests to the built-in provider hosts (https, port 443) — an
+  `api_url` pointing anywhere else falls back to the provider preset with a
+  warning. To use a self-hosted endpoint (llama.cpp server, one-api gateway,
+  LM Studio), list its hostname in the `LK_PROMPT_API_HOSTS` environment
+  variable (comma/semicolon/space separated, hostnames or IPs only — no
+  scheme/port/path/userinfo entries). Hosts on that list may use plain http
+  and any port (local inference servers are usually plain http); schemes stay
+  limited to http/https. This is an operator-controlled escape hatch — set at
+  your own risk, and restart ComfyUI after changing it.
 
 ## Install
 
@@ -336,7 +367,7 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
   instructions section (ignored on import); a round-trip guard test pins the
   template↔parser sync.
 - **Panel "skill pack" download**: Agent-Skills-compatible (`lk3-script-doc.zip`)
-  — install into Douban/Qwen-style assistants to generate/revise scripts; paste
+  — install into Doubao/Qwen-style assistants to generate/revise scripts; paste
   import diagnostics back to the AI for zero-drift repair; platforms without
   pack support can paste SKILL.md as a prepended instruction.
 - **Doc-import output renamed "Whole-film prompt"** (was "Shell prompt");
@@ -359,7 +390,7 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
   (0-based ledger × 1-based shot list once froze round 2), heal pin_foot
   direction inversion, cache_off NameError, stamp shadowing, route
   non-convergence, second-pass regen dead code, match-gate bypass, frame-cache
-  phase misalignment — all P0/P1 items closed (30 test files green).
+  phase misalignment — all P0/P1 items closed (full test suite green).
 
 Earlier releases (v2.1.0 and before — Shot Matrix, per-shot reroll, doc import
 v1, shot groups, learned upscale, sharpness anchor, bundle caching, mute-hole
