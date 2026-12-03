@@ -274,7 +274,7 @@ function createPanel(node) {
 
     const state = { mode: "multi_segment" };
 
-    // ── segment data model (backend contract: gh/long_video.py parse_segments) ──
+    // ── segment data model (mirrors the LKH3 shot segment dicts in gh/long_video.py) ──
     const segmentClone = value => JSON.parse(JSON.stringify(value));
     const defaultSegment = (duration = 5) => ({
         // 全局时长界 1..15（long_video MIN/MAX_DURATION 同源；R1 深审：分组
@@ -1877,7 +1877,7 @@ app.registerExtension({
                 { name: "video_mp4", type: "VIDEO" },
             ],
             LKH3RefineSegments: [
-                { name: "AV 潜空间", type: "LATENT" },
+                { name: "AV Latent", type: "LATENT" },
             ],
         };
         if (RUNTIME_OUTPUTS[nodeData.name]) {
@@ -2055,7 +2055,7 @@ app.registerExtension({
 });
 
 // ── 分镜组面板 v2（LKH3ShotGroup）─────────────────────────────────────────
-// 视觉对齐 lanxi「长视频操作台」：青色描边卡片 + 头部徽章行 + 提示词框 +
+// 视觉对齐旧「长视频操作台」布局：青色描边卡片 + 头部徽章行 + 提示词框 +
 // LoRA 快速行 + 虚线「＋添加分镜」。整块面板是单个 DOM widget，
 // 状态仍双镜像（properties + group_json），后端语义不变。
 
@@ -2316,7 +2316,7 @@ function createGroupPanel(node) {
             const numeric = Math.round(Number(value));
             return Number.isFinite(numeric) ? Math.max(low, Math.min(high, numeric)) : fallback;
         };
-        // normalizeRow（结构照搬 lanxi normalizeSegment）：逐字段类型收敛 +
+        // normalizeRow（沿用旧操作台 normalizeSegment 的结构）：逐字段类型收敛 +
         // 钳制 + 过滤，手改 group_json 也不会让面板出现坏值。
         const normalizeRow = (raw, index) => {
             const row = raw && typeof raw === "object" ? raw : {};
@@ -2517,7 +2517,7 @@ function createGroupPanel(node) {
         });
         head.appendChild(duration);
         duration.style.display = "none";
-        // 步进器（结构照搬 lanxi number 控件）：◀ 值 ▶
+        // 步进器（沿用旧操作台 number 控件的结构）：◀ 值 ▶
         const durWrap = el("div", "lkgrp-number");
         durWrap.title = "时长（秒）";
         const durInput = el("input");
@@ -2620,7 +2620,7 @@ function createGroupPanel(node) {
             body.appendChild(loraBox);
 
             {
-                // 媒体上传区（lanxi 操作台按钮驱动方式）：所有镜都可按钮上传
+                // 媒体上传区（沿用旧操作台的按钮驱动方式）：所有镜都可按钮上传
                 const mediaBox = el("div", "lkgrp-chips");
                 const mediaChips = el("div", "lkgrp-chips");
                 const chipRemove = (chip, list, idx) => {
@@ -2817,13 +2817,13 @@ function createGroupPanel(node) {
         }
         rootEl = document.createElement("div");
         rootEl.className = "lkgrp-root";
-        // 显式像素宽度：DOM-widget 容器在恢复期会瞬时报窄/归零（lanxi 同款
+        // 显式像素宽度：DOM-widget 容器在恢复期会瞬时报窄/归零（旧操作台同款
         // 坑），显式 px 宽度保证面板不被压塌。
         rootEl.style.width = "448px";
         rootEl.style.minWidth = "448px";
         panelWidget = node.addDOMWidget(PANEL_WIDGET_NAME, "lkgrp_panel", rootEl,
             { serialize: false, hideOnZoom: false });
-        // lanxi 操作台结构：容器高度交给管理器（getHeight 100%），节点高度
+        // 操作台结构：容器高度交给管理器（getHeight 100%），节点高度
         // 由面板自行 setSize 管理；computeSize 只固定宽度。
         panelWidget.options = panelWidget.options || {};
         panelWidget.options.serialize = false;
@@ -5109,21 +5109,25 @@ app.registerExtension({
         const previous = nodeType.prototype.onNodeCreated;
         nodeType.prototype.onNodeCreated = function(...args) {
             const result = previous?.apply(this, args);
-            this.title = LK_TITLES[nodeData.name];
+            // 中文标题仅中文环境施加（英文基线：英文环境走 schema 展示名）
+            if (isChineseLocale()) this.title = LK_TITLES[nodeData.name];
             this.setDirtyCanvas?.(true, true);
             return result;
         };
-        // Serialized canvases keep node titles saved under the old lanxi
+        // Serialized canvases keep node titles saved under the stale legacy
         // branding; onConfigure restores that stored title AFTER onNodeCreated
         // applied the LK one, so re-apply here - but only when the stored
         // title still carries the stale branding, leaving genuine user
-        // renames untouched.
+        // renames untouched. Chinese title for zh locales, schema display
+        // name (English) otherwise - never reintroduce stale branding.
         const previousConfigure = nodeType.prototype.onConfigure;
         nodeType.prototype.onConfigure = function(...args) {
             const result = previousConfigure?.apply(this, args);
             const retitle = () => {
                 if (/lanxi/i.test(this.title || "")) {
-                    this.title = LK_TITLES[nodeData.name];
+                    this.title = isChineseLocale()
+                        ? LK_TITLES[nodeData.name]
+                        : (nodeData.display_name || nodeData.name);
                     this.setDirtyCanvas?.(true, true);
                 }
             };
@@ -5190,8 +5194,12 @@ app.registerExtension({
         nodeType.prototype.onConfigure = function(...args) {
             const result = previousConfigure?.apply(this, args);
             const wv = this.widgets_values;
+            // 判据兼容中英文括号：英文基线（662c453）后的 carry_source 是
+            // 半角括号——只认全角会让新画布的 index 11 被 project_dir 迁移
+            // 误摘（该迁移服务于 12-14 槽的旧布局，15 槽现画布本就够不到，
+            // 这里只是把判据钉死到两种书写都认）。
             const isCarrySource = typeof wv?.[11] === "string"
-                && /^(chained|anchor)（/.test(wv[11]);
+                && /^(chained|anchor)[（(]/.test(wv[11]);
             if (Array.isArray(wv) && wv.length >= 12 && wv.length <= 14
                 && typeof wv[11] === "string" && !isCarrySource) {
                 wv.splice(11, 1);
@@ -5200,6 +5208,54 @@ app.registerExtension({
                     + "（束目录已全自动：output/LK_H3_projects/按片子目录）。"
                 );
                 scheduleSchemaResync(this, "project_dir 迁移");
+            }
+            return result;
+        };
+    },
+});
+
+// ── 旧画布迁移（combo 值英文化：662c453 英文基线）─────────────────────────
+// 编排 续接来源 / 单镜抽卡 模式 / AV解码 三控件的 options 已全量英文化——
+// 旧画布 widgets_values 里的中文值会被 ComfyUI 核心 value_not_in_list 整单
+// 拒收（py 端的执行期归一在拒单之后，永远到不了；662c453 深审 R1 抓获）。
+// 载入时按值精确映射为英文正名（一次性；保存后画布即干净），与 py 端的
+// LEGACY 表 / startswith 双识别互为纵深：API 直提旧值仍由后端兜底。
+const LK_LEGACY_COMBO_VALUES = {
+    "anchor（锚点库：只重采被改的镜）": "anchor (anchor store: only edited shots resample)",
+    "chained（级联：改镜后续全部重采）": "chained (cascade: edited shot resamples all later shots)",
+    "抽卡（每轮自动新 take）": "Reroll (new take every run)",
+    "定格当前 take": "Freeze current take",
+    "初稿（回到原版）": "Original take (revert)",
+    "auto（默认：小片出帧，超长片自动落盘）": "Auto (short → frames, long → stream to mp4)",
+    "张量（强制出帧）": "Tensor (force frames)",
+    "落盘（强制 mp4 流式）": "Disk (force mp4 streaming)",
+    "h264_nvenc（NVIDIA 硬编，速度优先）": "h264_nvenc (NVIDIA GPU, speed-first)",
+    "libx264（CPU，画质优先）": "libx264 (CPU, quality-first)",
+    "全片解码（默认）": "Full film (default)",
+    "审片解码（仅本轮重跑镜）": "Review (rerolled shots only)",
+};
+const LK_LEGACY_COMBO_NODES = new Set(["LKH3Composer", "LKH3ShotRehash", "LKH3AVDecode"]);
+app.registerExtension({
+    name: "longvideo.minimax_h3_legacy_combo_migrate",
+    beforeRegisterNodeDef(nodeType, nodeData) {
+        if (!LK_LEGACY_COMBO_NODES.has(nodeData?.name)) return;
+        const previousConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function(...args) {
+            const result = previousConfigure?.apply(this, args);
+            const wv = this.widgets_values;
+            if (!Array.isArray(wv)) return result;
+            let hit = 0;
+            for (let i = 0; i < wv.length; i++) {
+                const mapped = LK_LEGACY_COMBO_VALUES[wv[i]];
+                if (typeof wv[i] === "string" && mapped) {
+                    wv[i] = mapped;
+                    hit++;
+                }
+            }
+            if (hit) {
+                console.info("[LKH3] 旧画布迁移：" + hit
+                    + " 个中文 combo 值已映射为英文正名（保存后画布即干净）。");
+                scheduleSchemaResync(this, "combo 英文迁移");
             }
             return result;
         };
