@@ -796,16 +796,21 @@ def _decode_streaming(video, video_vae, on_frames, health=None):
 
 # ---------------------------------------------------------------- 逐镜帧缓存臂
 # 出片导出按镜命中解码帧缓存（2026-11-27 基石实验 v4/v5 逐位认证，
-# tools/exp_slice_decode_equiv.py）：decode_temporal 逐块（5 token/块，窗口
-# 7=5+2 overlap）解码+跨块 blend → 独立解码须「首块 blend 伙伴（前镜尾
-# 10t）+ 末块前瞻（后镜头 5t）」且上下文量 ≡0 mod 5，两端上下文帧裁掉后
-# 与整片嵌入 uint8 逐位相等；首跨度整窗（head_trim 裁 22 帧）与末跨度
-# 「缺哪侧省哪侧」边缘协议已认证。
+# tools/exp_slice_decode_equiv.py；2026-12-03 全局相位补差 v6 认证，
+# tools/exp_frame_cache_phase2.py）：decode_temporal 逐块（5 token/块，窗口
+# 7=5+2 overlap）解码+跨块 blend → 独立解码须补齐「首块 blend 伙伴（前镜尾
+# 上下文）+ 末块前瞻（后镜头 5t）」且切片起点落在全局 ≡0 块网格相位上，
+# 两端上下文帧裁掉后与整片嵌入 uint8 逐位相等；首跨度整窗（head_trim 裁
+# 22 帧）与末跨度「缺哪侧省哪侧」边缘协议已认证。真实成片首镜 ≡2（carry
+# 头）→ 全部内点镜起点 vo≡2——prev 上下文补 2t 把切片起点拉回全局 ≡0
+# （dv2，见 _frame_cache_plan 内注释）。
 # 停用面（整片回退，升级零失效）：layout 无章（旧工作流/审片切片/一跑缓存
-# 关闭）、LK_FRAME_CACHE=0、任一跨度几何不可认证（相位/键缺失/无上下文
-# 可前置）——绝不与整片解码混跑（逐位一致是唯一交付承诺）。
+# 关闭）、LK_FRAME_CACHE=0、任一跨度几何不可认证（相位 ∈{1,3,4} 防御/键缺
+# 失/补相上下文放不下/无上下文可前置）——绝不与整片解码混跑（逐位一致是
+# 唯一交付承诺）。
 
-_FRAME_CTX_HEAD = 10   # 前镜尾上下文 token 数（≡0 mod 5；调此值必须翻 bundle.FRAME_CACHE_VERSION）
+_FRAME_CTX_HEAD = 10   # 前镜尾基础上下文 token 数（内点相位 2 时 +2=12 补相；
+                       # 调此值必须翻 bundle.FRAME_CACHE_VERSION）
 _FRAME_CTX_TAIL = 5    # 后镜头上下文 token 数（≥ token_overlap=2；≡0 mod 5）
 
 
@@ -855,16 +860,24 @@ def _frame_cache_plan(av_latent, video, head_trim_frames):
             hc = 0
         else:
             return None  # 网格不变量之外的相位形态，不认证
-        # 全局相位门（2026-11-28 R1-A P1 止血）：协议认证语料的跨度起点全局
-        # 相位恒 0；真实成片首镜 ≡2（carry 头）→ 内点镜 vo%5=2 → 切片起点
-        # 与整片 decode_temporal 块网格错相（帧数公式 _pixel_frames_from_
-        # latent_t 也无相位参数）→ 交付帧错位，违反逐位承诺。非零相位一律
-        # 回退整片解码（慢但正确）——完整修复=prev_t 动态补相把切片起点拉
-        # 回全局 ≡0 + 帧数相位感知差分 + 翻 FRAME_CACHE_VERSION，待协议
-        # owner 落地前本门保证不出错帧。
-        if not first and vo % 5 != 0:
+        # 全局相位补差（2026-12-03 v6 实验逐位认证，翻 dv2）：真实成片首镜
+        # ≡2（carry 头整窗）→ 全部内点镜起点 vo%5=2——前置上下文须吸收相位
+        # 把切片起点拉回全局 ≡0（块网格与整片 decode_temporal 同相；切片长
+        # 随之 ≡2 mod 5 = 尾无 pad、末窗恰好整窗）。prev_t=10+p：p=0 与 v4
+        # 认证逐字节同构；p=2 → 12t，head_cut=frames(12)=39 自动多裁 5 帧
+        # （帧数公式按 token 逐个计 1/4/4/4/4，天然相位感知）；其余相位
+        # （1/3/4——现形态门下前缀和不可达，防御未来形态门放宽）回退整片。
+        _p = vo % 5
+        if not first and _p not in (0, 2):
             return None
-        prev_t = 0 if first else _aligned_ctx(_FRAME_CTX_HEAD, int(entries[i - 1]["video_tokens"]))
+        if first:
+            prev_t = 0
+        elif _p == 2:
+            if int(entries[i - 1]["video_tokens"]) < _FRAME_CTX_HEAD + 2:
+                return None  # 前镜放不下 12t 补相上下文（≡2 前置不可缩到 10t）
+            prev_t = _FRAME_CTX_HEAD + 2
+        else:
+            prev_t = _aligned_ctx(_FRAME_CTX_HEAD, int(entries[i - 1]["video_tokens"]))
         next_t = 0 if last else _aligned_ctx(_FRAME_CTX_TAIL, int(entries[i + 1]["video_tokens"]))
         if not first and prev_t == 0:
             return None  # 前镜过短无 blend 伙伴可前置——首块帧不可认证
@@ -1230,6 +1243,28 @@ def _slice_review_latent(av_latent, rehashed):
     return review, served
 
 
+def _apply_runtime_layout(av_latent, runtime):
+    """T8 契约补章（2026-12-03）：一跑分段 guider 经 SamplerCustomAdvanced 交
+    出的是裸张量——SCA 的输出 dict = 输入【空白模板】copy + 换 samples（
+    nodes_custom_sampler.py latent.copy()），真实装配 layout（逐镜键/束目录/
+    重跑章/裁头跨度）到不了本节点；模板章（无键、未裁 carry 的满跨度）让帧
+    缓存臂按「缺键」拒绝（恒整片解码）、审片章恒空（审片静默回落全片）。
+    guider 已把真实章随 runtime dict 随行（_SegmentedAVGuider.sample，SCA 每
+    队列必重跑=章与张量恒同代次）。有章且 pass=first 才浅拷贝换章——几何不
+    符时下游认证门自然回退整片（绝不混跑）。"""
+    if not isinstance(av_latent, dict) or not isinstance(runtime, dict):
+        return av_latent
+    _rt = runtime.get("lk_layout")
+    if (not isinstance(_rt, dict) or _rt.get("pass") != "first"
+            or not _rt.get("segments")):
+        return av_latent
+    out = dict(av_latent)
+    out["lk_layout"] = _rt
+    if runtime.get("gh_h3_audio_mode"):
+        out["gh_h3_audio_mode"] = runtime["gh_h3_audio_mode"]
+    return out
+
+
 class MiniMaxH3AVDecodeGH(io.ComfyNode):
     """Decodes the packed AV latent back to frames + audio.
 
@@ -1324,6 +1359,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
         # 解码范围（审片定案）：审片=按 layout.rehashed 自动切出本轮重跑镜
         # （零录入），head_trim 随审片 layout 传递（首镜裁头与正式解码同路径）。
         # 无重跑镜 → 告警回落全片：交付物绝不静默缩水。
+        av_latent = _apply_runtime_layout(av_latent, runtime)
         _layout_in = (av_latent.get("lk_layout") if isinstance(av_latent, dict) else None) or {}
         if str(decode_scope or "").startswith("审片"):
             _rehashed = [int(n) for n in (_layout_in.get("rehashed") or [])]

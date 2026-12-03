@@ -827,9 +827,10 @@ def save_upscale_chunk(bundle_dir: str, order: int, key12: str, video) -> bool:
 # 视频 VAE 解码是出片链最大非采样开销（512s/3337 帧≈精修采样同级），resume/
 # 抽卡轮的大头是为未变镜重复解码。decode_temporal 逐块（5 token/块，窗口
 # 7=5+2 overlap）解码+跨块 blend → 独立解码须补齐「首块 blend 伙伴（前镜尾
-# 10t）+ 末块前瞻（后镜头 5t）」，上下文量 ≡0 mod 5，两端上下文帧裁掉后与
-# 整片嵌入 uint8 逐位相等；首跨度整窗（≡2+head_trim）与末跨度「缺哪侧省
-# 哪侧」边缘协议已认证。
+# 上下文）+ 末块前瞻（后镜头 5t）」，两端上下文帧裁掉后与整片嵌入 uint8
+# 逐位相等；首跨度整窗（≡2+head_trim）与末跨度「缺哪侧省哪侧」边缘协议已
+# 认证。dv2 起 prev 上下文吸收全局相位（内点 vo≡2 → 12t，切片起点拉回全局
+# ≡0，tools/exp_frame_cache_phase2.py 逐位认证）。
 # 键 = sha256(DV|own|prev|next|HxW|ht)[:12]：own/prev/next 为相邻镜
 # second-pass 内容键（chained 语义下本镜变更→下镜 span 携带新 carry→下镜键
 # 变，自失效与生成语义天然对齐）；ht=head_trim 帧数。存储 = raw uint8
@@ -837,7 +838,10 @@ def save_upscale_chunk(bundle_dir: str, order: int, key12: str, video) -> bool:
 # PNG/无损视频等于把解码请回来）。DV 翻牌=解码数值变更整体失效；上下文
 # 常量（10t/5t）若调必须同步翻 DV。
 
-FRAME_CACHE_VERSION = "dv1"
+# dv2（2026-12-03）：全局相位补差协议（内点 vo≡2 → prev_t=12）——切片几何
+# 随相位变化，整体翻牌（此前止血门拒真成片，dv1 本就无真实成片缓存可失效）。
+
+FRAME_CACHE_VERSION = "dv2"
 
 
 def frame_cache_key(own_key: str, prev_key: str, next_key: str,

@@ -3095,7 +3095,7 @@ class _SegmentedAVGuider:
     def __init__(self, model_patcher, plan, *, steps, shift_video, shift_audio,
                  sampler_name, scheduler, seed_policy, context_noise,
                  release_clip, free_between_segments, video_vae, audio_vae, prebuilt,
-                 model_tag=""):
+                 model_tag="", runtime=None):
         self.model_patcher = model_patcher
         self._plan = plan
         self._steps = int(steps)
@@ -3110,6 +3110,9 @@ class _SegmentedAVGuider:
         self._free_between_segments = bool(free_between_segments)
         self._video_vae = video_vae
         self._audio_vae = audio_vae
+        # 解码设置 dict（guider↔AV解码 的共享引用通道）：真实装配 layout 经它
+        # 随行到出片节点——见 sample() 内注释。
+        self._runtime = runtime
         self._prebuilt = prebuilt
         self._model_tag = str(model_tag or "")
 
@@ -3132,6 +3135,17 @@ class _SegmentedAVGuider:
             # flows in from the primitives.
             external_noise=None, external_sigmas=sigmas, external_sampler=None,
         )
+        # 真实装配 layout 回填（2026-12-03 T8 契约补章）：本方法只能交出裸张量
+        # ——SamplerCustomAdvanced 的输出 dict = 输入【空白模板】copy + 换
+        # samples（nodes_custom_sampler.py latent.copy()），真实章（逐镜键/束
+        # 目录/重跑章/裁头跨度）到不了出片节点；模板章（无键、未裁 carry 的
+        # 满跨度）会让 AV 解码的帧缓存臂按「缺键」拒绝（恒整片解码 ~8 分钟）、
+        # 审片章恒空（审片解码静默回落全片）。runtime dict 本就是 guider↔解码
+        # 的共享引用通道，章随对象直达；SCA 每队列必重跑（guider
+        # NOT_IDEMPOTENT），章与张量恒同代次。
+        if isinstance(self._runtime, dict) and isinstance(av_latent.get("lk_layout"), dict):
+            self._runtime["lk_layout"] = av_latent["lk_layout"]
+            self._runtime["gh_h3_audio_mode"] = av_latent.get("gh_h3_audio_mode")
         return av_latent["samples"]
 
 
@@ -3230,6 +3244,7 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
             video_vae=video_vae, audio_vae=audio_vae,
             prebuilt=None,
             model_tag=model_tag,
+            runtime=runtime,
         )
         # The sampler contract is built HERE from the same steps/shifts recipe
         # the loop uses — one source of truth, no separate contract node whose
