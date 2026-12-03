@@ -5469,12 +5469,16 @@ app.registerExtension({
                     const widgets = node.widgets || [];
                     const modeW = widgets.find(w => w.name === "mode");
                     const selW = widgets.find(w => w.name === "shot_selection");
-                    const shots = (modeW && /抽卡/.test(String(modeW.value || "")))
+                    // 2026-12-04 combo 值英文化：新旧模式值双识别（存量画布=旧中文值）
+                    const shots = (modeW && /抽卡|Reroll/.test(String(modeW.value || "")))
                         ? lkParseShotSelectionLoose(selW ? selW.value : "") : [];
                     if (shots.length) {
-                        const shown = shots.slice(0, 4).join("、")
-                            + (shots.length > 4 ? " 等" + shots.length + "镜" : "");
-                        const label = "⚠ 抽卡激活：每轮队列将重抽 镜" + shown + "（新 take）";
+                        const zh = isChineseLocale();
+                        const shown = shots.slice(0, 4).join(zh ? "、" : ", ")
+                            + (shots.length > 4 ? (zh ? " 等" + shots.length + "镜" : " +" + shots.length + " shots") : "");
+                        const label = zh
+                            ? "⚠ 抽卡激活：每轮队列将重抽 镜" + shown + "（新 take）"
+                            : "⚠ Reroll active: shots " + shown + " re-rolled every run (new take)";
                         const w = node.size[0];
                         ctx.save();
                         roundRectPath(ctx, 4, 2, w - 8, 18, 4);

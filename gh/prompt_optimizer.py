@@ -5,6 +5,8 @@ import base64
 from difflib import SequenceMatcher
 import gc
 import json
+import logging
+import ntpath
 import os
 import platform
 from pathlib import Path
@@ -31,7 +33,7 @@ DEFAULT_CONFIG = {
     "model": "openai/gpt-5.6-sol",
     "protocol": "runninghub",
     "read_media": True,
-    "output_language": "中文",
+    "output_language": "English",
     "local_model": "",
     "local_mmproj": "",
     "local_device": "cuda",
@@ -397,6 +399,39 @@ def _find_visual_model(selected: str) -> dict | None:
     return None
 
 
+def _allowed_api_hosts() -> set:
+    hosts = set()
+    for entry in PROVIDERS.values():
+        try:
+            host = urllib.parse.urlparse(str(entry[0])).hostname or ""
+        except (TypeError, ValueError):
+            continue
+        if host:
+            hosts.add(host.lower())
+    return hosts
+
+
+_ALLOWED_API_HOSTS = _allowed_api_hosts()
+
+
+def _ssrf_guard_api_url(url: str, fallback: str) -> str:
+    """Manager PR #3478 审查#2（SSRF 门）：api 端点只允许本包内置服务商主机。
+    请求体可携带任意 URL——放行会让服务器向任意主机（含本机/内网服务）发起
+    请求并读回响应。非白名单端点回落该 provider 的内置端点并告警。"""
+    if not url:
+        return fallback
+    try:
+        host = urllib.parse.urlparse(url).hostname or ""
+    except (TypeError, ValueError):
+        host = ""
+    if host.lower() in _ALLOWED_API_HOSTS:
+        return url
+    logging.warning(
+        "[LKH3] 提示词优化：api_url 主机 %r 不在受支持的服务商列表（SSRF 门）——回落内置端点 %s",
+        host, fallback)
+    return fallback
+
+
 def _normalize_config(data: dict | None) -> dict:
     current = DEFAULT_CONFIG
     data = data if isinstance(data, dict) else {}
@@ -421,14 +456,16 @@ def _normalize_config(data: dict | None) -> dict:
     config = {
         "mode": "local" if str(data.get("mode") or current.get("mode") or "api").lower() == "local" else "api",
         "provider": provider,
-        "api_url": str(data.get("api_url") or (preset[0] if preset else current["api_url"])).strip(),
+        "api_url": _ssrf_guard_api_url(
+            str(data.get("api_url") or "").strip(),
+            str(preset[0] if preset else current["api_url"]).strip()),
         "api_key": str(api_key or ""),
         "api_keys": {str(key): str(value or "") for key, value in api_keys.items()},
         "model": str(provider_model or data.get("model") or (preset[1] if preset else current["model"])).strip(),
         "provider_models": {str(key): str(value or "") for key, value in provider_models.items()},
         "protocol": str(data.get("protocol") or (preset[2] if preset else current["protocol"])).lower(),
         "read_media": bool(data.get("read_media", current["read_media"])),
-        "output_language": "中文" if str(data.get("output_language") or current.get("output_language") or "中文").lower() in {"中文", "chinese", "zh"} else "English",
+        "output_language": "中文" if str(data.get("output_language") or current.get("output_language") or "English").lower() in {"中文", "chinese", "zh"} else "English",
         "local_model": str(data.get("local_model") or current.get("local_model") or "").strip(),
         "local_mmproj": str(data.get("local_mmproj") or current.get("local_mmproj") or "").strip(),
         "local_device": str(data.get("local_device") or current.get("local_device") or "cuda").lower(),
@@ -503,13 +540,28 @@ def _resolve_input_file(name: str) -> Path:
     value = str(name or "").strip()
     if not value:
         raise ValueError("参考素材文件名为空")
+    # Manager PR #3478 审查#3/#4（路径门）：先字符串检查再碰文件系统——拒绝
+    # UNC（\\host\share，Windows 会凭本机凭据发起网络连接）、盘符/绝对路径、
+    # ``..`` 上跳；解析后再用 realpath+commonpath 钉死在 ComfyUI 管理的
+    # input 目录内，防 get_annotated_filepath 标注/符号链接穿出。
+    if value.startswith(("\\\\", "//")) or ntpath.splitdrive(value)[0]:
+        raise ValueError(f"参考素材必须是 input 目录内的相对文件名（拒绝网络路径/盘符）: {value}")
+    if os.path.isabs(value) or ".." in Path(value.replace("\\", "/")).parts:
+        raise ValueError(f"参考素材必须是 input 目录内的相对文件名（拒绝绝对路径/上跳）: {value}")
     annotated = folder_paths.get_annotated_filepath(value)
-    if annotated and os.path.isfile(annotated):
-        return Path(annotated)
-    path = Path(folder_paths.get_input_directory()) / value
-    if path.is_file():
-        return path
-    raise FileNotFoundError(f"找不到参考素材: {value}")
+    path = Path(annotated) if annotated else Path(folder_paths.get_input_directory()) / value
+    try:
+        resolved = Path(os.path.realpath(str(path)))
+        root = Path(os.path.realpath(folder_paths.get_input_directory()))
+        if os.path.commonpath((str(resolved), str(root))) != str(root):
+            raise ValueError(f"参考素材解析后越出 input 目录，已拒绝: {value}")
+    except ValueError:
+        raise
+    except OSError as _exc:
+        raise ValueError(f"参考素材路径解析失败: {value} ({_exc})")
+    if not resolved.is_file():
+        raise FileNotFoundError(f"找不到参考素材: {value}")
+    return resolved
 
 
 def _ffmpeg_path() -> str:

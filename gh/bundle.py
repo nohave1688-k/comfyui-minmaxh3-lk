@@ -25,6 +25,7 @@ import logging
 import os
 import shutil
 import time
+from pathlib import Path
 
 import folder_paths
 import torch
@@ -150,6 +151,11 @@ def film_identity(*, clip_name, video_vae_name, audio_vae_name, width, height, s
     }
 
 
+def _default_bundle_root() -> str:
+    """束根（单一事实源）：output/LK_H3_projects/——缓存清扫的围墙边界。"""
+    return os.path.join(folder_paths.get_output_directory(), "LK_H3_projects")
+
+
 def resolve_bundle(project_dir: str, identity: dict) -> dict | None:
     """Create/open the bundle folder for this film (the composer passes the
     auto-generated per-film subfolder, or the user's explicit path).  An
@@ -158,7 +164,23 @@ def resolve_bundle(project_dir: str, identity: dict) -> dict | None:
     project_dir = (project_dir or "").strip()
     if not project_dir:
         return None
+    # Manager PR #3478 审查#1/#4（路径门）：本函数的调用方虽已收拢为束根下的
+    # 自动子目录，这里仍按纵深防御拒绝——字符串层先拒 UNC（网络连接面）与
+    # ``..`` 上跳（两者都不该触碰文件系统），其余形态交给束根包含检查：
+    # realpath+commonpath 钉死在束根内，盘符外/任意绝对目录一概拒绝。
+    # makedirs 与后续缓存清扫（rmtree）因此绝不指向用户可指意的任意目录。
+    if project_dir.startswith(("\\\\", "//")) or ".." in Path(project_dir.replace("\\", "/")).parts:
+        logging.warning("[LKH3] project_dir 非法（网络路径/上跳）——缓存停用: %r", project_dir)
+        return None
     bundle_dir = os.path.abspath(project_dir)
+    try:
+        _bundle_root = os.path.realpath(_default_bundle_root())
+        if os.path.commonpath((os.path.realpath(bundle_dir + os.sep), _bundle_root)) != _bundle_root:
+            raise ValueError("outside bundle root")
+    except ValueError:
+        logging.warning("[LKH3] project_dir 越出束根 %s——缓存停用: %r",
+                        _default_bundle_root(), project_dir)
+        return None
     os.makedirs(bundle_dir, exist_ok=True)
     film_key = canonical_hash(identity)[:8]
     manifest = load_manifest(bundle_dir)

@@ -363,13 +363,13 @@ def _connected_media_inputs():
         ),
     ]
     for group_id, factory, label, count in (
-        ("conn_first_frame", io.Image.Input, "首帧（连线）", 1),
-        ("conn_last_frame", io.Image.Input, "尾帧（连线）", 1),
+        ("conn_first_frame", io.Image.Input, "First frame (connected)", 1),
+        ("conn_last_frame", io.Image.Input, "Last frame (connected)", 1),
         # Per-segment groups follow the segment count: the frontend materializes
         # one slot per segment, so the pool must cover every possible segment.
-        ("conn_image", io.Image.Input, "参考图片（连线）", MAX_SEGMENTS),
-        ("conn_video", io.Video.Input, "参考视频（连线）", MAX_SEGMENTS),
-        ("conn_audio", io.Audio.Input, "参考音频（连线）", MAX_SEGMENTS),
+        ("conn_image", io.Image.Input, "Ref image (connected)", MAX_SEGMENTS),
+        ("conn_video", io.Video.Input, "Ref video (connected)", MAX_SEGMENTS),
+        ("conn_audio", io.Audio.Input, "Ref audio (connected)", MAX_SEGMENTS),
     ):
         inputs.append(io.Autogrow.Input(
             group_id,
@@ -379,10 +379,10 @@ def _connected_media_inputs():
                     group_id,
                     optional=True,
                     display_name=label,
-                    tooltip=f"{label}：连接后覆盖面板上传的同槽位素材。",
+                    tooltip=f"{label}: when connected, overrides the panel-uploaded media in the same slot.",
                 ),
                 prefix=f"{group_id}_", min=0, max=count),
-            tooltip=f"{label}：连接后覆盖面板上传的同槽位素材。",
+            tooltip=f"{label}: when connected, overrides the panel-uploaded media in the same slot.",
         ))
     return inputs
 
@@ -458,7 +458,7 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
                 multiline=True,
                 dynamic_prompts=True,
                 default="",
-                tooltip="拼接到每个镜头提示词前面的全片内容（主体定义、风格块、<Picture n> 标签）。留空则不追加。",
+                tooltip="Whole-film content prepended to every shot's prompt (subject definitions, style blocks, <Picture n> tags). Leave empty to append nothing.",
             ),
             io.Combo.Input(
                 "clip_name",
@@ -477,9 +477,9 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
             ),
             io.Combo.Input("aspect", options=list(ASPECTS), default="adaptive"),
             io.Float.Input("megapixels", default=0.5, min=0.05, max=2.0, step=0.05, round=0.05,
-                tooltip="画布百万像素：越低越快越省显存（H3 token 随像素线性下降，低 MP 远离窗口上限）。"
-                    + "草稿建议 0.05-0.1，满意后改高 MP 重跑成片（MP 变化 = 新 film_identity = 整片重采，属预期）。"
-                    + "0.05 以下收益递减：时间维/音频 token 固定成本开始主导。"),
+                tooltip="Canvas megapixels: lower is faster and saves VRAM (H3 tokens scale linearly with pixels, and low MP stays away from the window cap)."
+                    + " For drafts use 0.05-0.1; once satisfied, raise the MP and rerun to render the final film (an MP change = a new film_identity = a whole-film resample, which is expected)."
+                    + " Below 0.05 the returns diminish: the fixed cost of temporal/audio tokens starts to dominate."),
             io.Combo.Input(
                 "ref_image_size",
                 options=["match", "1.2x", "1.5x", "2x", "max"],
@@ -497,79 +497,79 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
             ),
             io.Int.Input(
                 "range_start", default=1, min=1, max=256, step=1,
-                tooltip="First shot to run (1-based, in connection order: 链上各镜依序展开)。",
+                tooltip="First shot to run (1-based, in connection order: shots expand along the chain in sequence).",
             ),
             io.Int.Input(
                 "range_end", default=1, min=1, max=256, step=1,
-                tooltip="Last shot to run (inclusive).  超出实际分镜数时自动收窄。",
+                tooltip="Last shot to run (inclusive). Automatically clamped to the actual shot count.",
             ),
 
             io.Combo.Input(
                 "carry_source",
-                options=["chained（级联：改镜后续全部重采）", "anchor（锚点库：只重采被改的镜）"],
-                default="anchor（锚点库：只重采被改的镜）",
-                tooltip="日常工作流选 anchor：改哪个镜就把 range 设成单镜重跑，之后整片重跑只补采改过的镜，其余全部秒级命中"
-                        "（首次整片会为每个改过的镜补采一次以收敛缓存键，内容与单镜成果一致）。"
-                        "chained：每镜续接上一镜本轮输出——改任意镜，其后所有镜级联重采（适合整片推翻重来的场合）。"
-                        "anchor 的代价：改动的镜与下一镜之间相当于一个剪辑点（动作可能不衔接）。"
-                        "重建锚点：删除项目束里的 seg*_anchor.safetensors。",
+                options=["anchor (anchor store: only edited shots resample)", "chained (cascade: edited shot resamples all later shots)"],
+                default="anchor (anchor store: only edited shots resample)",
+                tooltip="For daily workflows pick anchor: set range to a single-shot rerun for whichever shot you edit; later whole-film runs only backfill the edited shots and everything else hits the cache in seconds"
+                        " (the first whole-film run backfills each edited shot once to converge the cache key, with content identical to the single-shot result)."
+                        " chained: each shot continues from the previous shot's output this run — editing any shot cascades a resample of every shot after it (best when restarting the whole film from scratch)."
+                        " The cost of anchor: there is effectively a cut point between the edited shot and the next one (motion may not connect)."
+                        " To rebuild anchors: delete the seg*_anchor.safetensors files in the project bundle.",
             ),
             io.Boolean.Input(
                 "sharpness_anchor",
                 default=True,
-                tooltip="锐度锚（防逐镜软化，建议开）：每镜把上一镜末帧解码为附加参考图；anchor/chained 两种续接模式下都可开。"
-                        "改此开关 = 全部镜头缓存换代重采一次。",
+                tooltip="Sharpness anchor (prevents per-shot softening; recommended on): each shot decodes the previous shot's last frame as an extra reference image; available in both anchor and chained continuation modes."
+                        " Toggling this switch = the whole shot cache is regenerated and resampled once.",
             ),
             io.Boolean.Input(
                 "voice_anchor",
                 default=True,
-                tooltip="声音锚（音频版的锐度锚）：每镜把上一镜音频的最响窗解码为附加参考音频（声音身份样本），"
-                        "压制重跑 take 与续拍镜头的音色/语气漂移。参考已满 3 条音频的镜自动让位（丢弃并告警）。"
-                        "改此开关 = 全部镜头缓存换代重采一次。",
+                tooltip="Voice anchor (the audio counterpart of the sharpness anchor): each shot decodes the loudest window of the previous shot's audio into an extra reference audio (a voice identity sample) to suppress timbre/tone drift between a rerolled take and the shots that continue after it."
+                        " Shots whose references already hold 3 audios yield automatically (the audio is dropped with a warning)."
+                        " Toggling this switch = the whole shot cache is regenerated and resampled once.",
             ),
             io.Boolean.Input(
                 "audio_seam_heal",
                 default=True,
-                tooltip="出口音频治愈（修单镜重跑后的语调语气接缝）：编辑重采的出口命中镜做「视频钉死 + 音频重采」——"
-                        "音频头部续接新上游、尾部按静音门钉回锚点，缝不再下传；尾窗有台词（非静音）时缝顺延到下一镜"
-                        "逐镜治愈，遇静音尾窗/短镜（时长 ≲2.4s，帧格对齐后不足 73 帧）/静音镜/lock 音频镜/片尾收敛。"
-                        "每次治愈 = 该镜一次完整采样步数（视频钉死不重画，但模型仍全程前向）+ 二跑对该镜重精修一次。"
-                        "改此开关不换代缓存。LK_AUDIO_HEAL=off 可整体关闭。",
+                tooltip="Exit-audio heal (fixes the intonation/tone seam after single-shot reruns): for edited shots re-sampled via an exit cache hit, it pins the video and resamples the audio —"
+                        " the audio head continues from the new upstream and the tail is pinned back to the anchor by a silence gate, so the seam no longer propagates downstream; when the tail window carries speech (non-silent), the seam defers to the next shot"
+                        " and heals shot by shot, converging at a silent tail window / a short shot (duration ≲2.4s, under 73 frames after grid alignment) / a muted shot / a lock-audio shot / the film's end."
+                        " Each heal = one full sampling pass for that shot (the video stays pinned, but the model still runs a full forward) + one extra refine pass on that shot in the second pass."
+                        " Toggling this switch does not regenerate the cache. Set LK_AUDIO_HEAL=off to disable it entirely.",
             ),
         ]
         # v3 起：散点/组的接入统一走 分镜序列（链式串联），原 分镜 1-8 口
         # 已移除。旧工作流请改用各节点的 分镜序列 输出串接后接入此口。
         schema_inputs.append(io.Custom("LK_H3_SHOT_GROUP").Input(
             "shot_group_chain",
-            display_name="分镜序列",
+            display_name="Shot Sequence",
             optional=True,
-            tooltip="分镜序列：接 分镜组/散点分镜/矩阵分镜台 的「分镜序列」输出（多节点首尾相接）。顺序 = 链上各镜依序展开，无镜数上限。",
+            tooltip="Shot sequence: connect the 'shot sequence' output of Shot Groups / standalone Shot nodes / the Shot Matrix (multiple nodes chained end to end). Order = shots expand along the chain in sequence; no limit on the shot count.",
         ))
 
         return io.Schema(
             node_id="LKH3Composer",
-            display_name="MiniMaxH3 长视频编排（LK）",
+            display_name="MiniMaxH3 Composer (LK)",
             category=NODE_CATEGORY,
             description=(
                 "One-stop long-video composer: whole-film prompt, model selection, "
                 "shot collection, and the empty-AV template in one node.  Feed its "
-                "outputs to the samplers / 分段引导 / 二跑分段精修 / AV 解码."
+                "outputs to the samplers / Segment Guider / second-pass refine / AV decode."
             ),
             inputs=schema_inputs,
             outputs=[
                 io.Custom(SEGMENT_TYPE).Output(
-                    display_name="分段计划",
-                    tooltip="分段计划 — 接 分段引导/二跑分段精修/学习型放大 的 分段计划 输入。",
+                    display_name="Segment Plan",
+                    tooltip="Segment plan — connects to the segment-plan input of Segment Guider / second-pass refine / learned upscale.",
                 ),
                 io.Latent.Output(
-                    "av_template", display_name="空白AV模板",
-                    tooltip="整段空白 AV 模板（含 lk_layout）— 接 双钟采样/T8契约 的 av_latent 和 SamplerCustomAdvanced 的 latent_image。",
+                    "av_template", display_name="Empty AV template",
+                    tooltip="Whole-film empty AV template (with lk_layout) — connects to the dual-clock sampler / T8 contract av_latent and to SamplerCustomAdvanced's latent_image.",
                 ),
                 # Appended LAST so pre-bundle canvases keep every bare wire on
                 # its original slot - the bundle is purely additive.
                 io.Custom(RUNTIME_TYPE).Output(
-                    "runtime", display_name="解码设置",
-                    tooltip="CLIP + 视频 VAE + 音频 VAE 捆绑 — 一根线接本包 分段引导/二跑分段精修/学习型放大/AV 解码 的 解码设置 输入。",
+                    "runtime", display_name="Decode Settings",
+                    tooltip="CLIP + video VAE + audio VAE bundle — one wire into the decode-settings input of this pack's Segment Guider / second-pass refine / learned upscale / AV decode.",
                 ),
             ],
         )
@@ -666,6 +666,13 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
 
 
 _REHASH_MODES = {
+    "Reroll (new take every run)": 2,
+    "Freeze current take": 1,
+    "Original take (revert)": 0,
+}
+# 存量画布兼容（2026-12-04 combo 值英文化）：旧中文 widgets_values 不进
+# options 列表显示，但解析时照常识别——老画布零失效。
+_REHASH_MODES_LEGACY = {
     "抽卡（每轮自动新 take）": 2,
     "定格当前 take": 1,
     "初稿（回到原版）": 0,
@@ -689,7 +696,7 @@ class MiniMaxH3ShotRehashGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3ShotRehash",
-            display_name="MiniMaxH3 单镜抽卡（LK）",
+            display_name="MiniMaxH3 Shot Reroll (LK)",
             category=NODE_CATEGORY,
             description=(
                 "Per-shot take reroll for the LK long-video pipeline: pick a shot, "
@@ -701,34 +708,35 @@ class MiniMaxH3ShotRehashGH(io.ComfyNode):
             inputs=[
                 io.Custom(SEGMENT_TYPE).Input(
                     "segments",
-                    display_name="分段计划",
-                    tooltip="接 编排节点（或上级单镜抽卡节点）的 分段计划 输出。",
+                    display_name="Segment Plan",
+                    tooltip="Connects to the segment-plan output of the Composer (or an upstream shot-reroll node).",
                 ),
                 io.String.Input(
                     "shot_selection",
                     default="",
-                    display_name="重跑镜号表",
-                    tooltip="管理本轮对分镜的重跑：支持单个与区间混合，如 7,12,14-20（中英文逗号/分号、连字符/破折号/波浪线、全角数字均可）。"
-                    "所选镜按下方模式统一处理；不同镜要不同模式 = 再串一个本节点。"
-                    "镜号 = 链上展开序号（分镜组/散点分镜展开出的镜同样适用）。"
-                    "留空 = 本轮不重跑（其余镜全命中）；数字错误/越界静默忽略。草稿审片节点会自动解码这里列出的镜。",
+                    display_name="Rerun shot list",
+                    tooltip="Controls which shots rerun this round: mixes of singles and ranges are supported, e.g. 7,12,14-20 (ASCII/CJK commas or semicolons, hyphens/en-dashes/tildes, and full-width digits all work)."
+                    " Selected shots are handled uniformly by the mode below; different shots needing different modes = chain another of this node."
+                    " Shot numbers = the expanded order along the chain (also applies to shots expanded from Shot Groups / standalone Shot nodes)."
+                    " Empty = no rerun this round (all other shots hit cache); invalid/out-of-range numbers are silently ignored. The draft review node automatically decodes the shots listed here.",
                 ),
                 io.Combo.Input(
                     "mode",
                     options=list(_REHASH_MODES),
-                    # 默认定格（2026-11-22 用户拍板防呆）：残留镜号表不再每轮
-                    # 烧算力/静默改内容——抽卡成为显式选择。value 字符串原样
-                    # （mode 不进 spec，翻默认零缓存换代）；现役画布已保存的
-                    # widgets_values 优先于此默认，需手动切一次定格并保存。
-                    default="定格当前 take",
-                    tooltip="抽卡 = 每跑一轮自动换一个新 take（表内镜每轮重采——仅审片迭代时显式选用）；"
-                            "定格当前 = 锁住最近抽中的 take（默认安全档：残留表全命中）；初稿 = 回到原版。",
+                    # 默认 Freeze（2026-11-22 用户拍板防呆）：残留镜号表不再每轮
+                    # 烧算力/静默改内容——Reroll 成为显式选择。旧中文值由
+                    # _REHASH_MODES_LEGACY 兼容解析（mode 不进 spec，翻默认零
+                    # 缓存换代）；现役画布已保存的 widgets_values 优先于此默认，
+                    # 需手动切一次定格并保存。
+                    default="Freeze current take",
+                    tooltip="Reroll = each run automatically rolls a new take (shots in the list are resampled every round — select explicitly only for review iterations);"
+                            " freeze current = lock the most recently rolled take (default safe mode: leftover lists are all cache hits); original take = go back to the initial version.",
                 ),
             ],
             outputs=[
                 io.Custom(SEGMENT_TYPE).Output(
-                    display_name="分段计划",
-                    tooltip="应用重掷后的分段计划 — 接 分段引导/二跑分段精修，或再串下一个单镜抽卡节点。",
+                    display_name="Segment Plan",
+                    tooltip="Segment plan with rerolls applied — connect to Segment Guider / second-pass refine, or chain another shot-reroll node.",
                 ),
             ],
         )
@@ -772,10 +780,13 @@ class MiniMaxH3ShotRehashGH(io.ComfyNode):
             )
         rmap = dict(plan.get("rehash_map") or {})
         # 防呆（R1 深审）：残留/手改的 mode 串（如未来改标签后的旧画布）直接
-        # 下标会掀翻迭代队列——回落「定格当前」（新默认档，零成本零惊变）并告警。
+        # 下标会掀翻迭代队列——回落「Freeze current take」（新默认档，零成本
+        # 零惊变）并告警。旧中文值走 _REHASH_MODES_LEGACY（存量画布零失效）。
         mode_val = _REHASH_MODES.get(mode)
         if mode_val is None:
-            logging.warning("[LKH3] 未知抽卡模式 %r——回落「定格当前 take」", mode)
+            mode_val = _REHASH_MODES_LEGACY.get(mode)
+        if mode_val is None:
+            logging.warning("[LKH3] 未知抽卡模式 %r——回落 Freeze current take", mode)
             mode_val = 1
         for shot_i in shots:
             rmap[str(shot_i)] = mode_val
@@ -807,7 +818,7 @@ class MiniMaxH3ShotGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3Shot",
-            display_name="MiniMaxH3分镜（LK）",
+            display_name="MiniMaxH3 Shot (LK)",
             category=NODE_CATEGORY,
             description="One long-video shot. Media arrives through the link sockets; LoRA rows are managed by the panel.",
             inputs=[
@@ -837,14 +848,14 @@ class MiniMaxH3ShotGH(io.ComfyNode):
                 # original index - the chain input is purely additive.
                 io.Custom("LK_H3_SHOT_GROUP").Input(
                     "group_in", optional=True,
-                    display_name="分镜序列",
-                    tooltip="接上一个 分镜 或 分镜组 的「分镜序列」输出——本镜排在序列尾。",
+                    display_name="Shot Sequence",
+                    tooltip="Connects to the 'shot sequence' output of the previous Shot or Shot Group — this shot is appended to the end of the sequence.",
                 ),
             ],
             outputs=[
                 io.Custom("LK_H3_SHOT_GROUP").Output(
-                    display_name="分镜序列",
-                    tooltip="以本镜结尾的分镜序列。接上一镜/组的 分镜序列，或接 Composer 的 分镜序列。",
+                    display_name="Shot Sequence",
+                    tooltip="The shot sequence ending with this shot. Connect to the previous shot/group's shot sequence, or to the Composer's shot sequence input.",
                 ),
             ],
         )
@@ -977,8 +988,8 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
     def define_schema(cls):
         inputs = [
             io.Custom("LK_H3_SHOT_GROUP").Input(
-                "group_in", optional=True, display_name="分镜序列",
-                tooltip="链接上一个分镜组的输出（多组首尾相接）。组链传递顺序与参考上下文：各镜「参考」开关默认「继承」，无自己连线/上传时自动取链上就近声明的参考；提示词/LoRA/音频模式/首尾帧等参数永不跨组。",
+                "group_in", optional=True, display_name="Shot Sequence",
+                tooltip="Connects to the previous Shot Group's output (multiple groups chained end to end). The group chain carries order and reference context: each shot's 'references' switch defaults to 'inherit' — with no wiring/uploads of its own it automatically takes the nearest references declared along the chain; parameters such as prompt/LoRA/audio mode/first and last frames never cross groups.",
             ),
             io.String.Input(
                 "group_json", default="", optional=True, extra_dict={"hidden": True},
@@ -987,20 +998,20 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
         ]
         return io.Schema(
             node_id="LKH3ShotGroup",
-            display_name="MiniMaxH3 分镜组（LK）",
+            display_name="MiniMaxH3 Shot Group (LK)",
             category=NODE_CATEGORY,
             description=(
                 "One shot group: up to 3 shots in one node, all reference media "
                 "uploaded via card buttons (card-button driven — no reference "
-                "lines).  Each shot can 跟随上游链上下文 (default) or set its "
+                "lines).  Each shot can follow the upstream chain's context (default) or set its "
                 "own uploads.  Chain groups through group_in/group_out; connect "
-                "the last group to the composer's 分镜序列 input."
+                "the last group to the composer's shot sequence input."
             ),
             inputs=inputs,
             outputs=[
                 io.Custom("LK_H3_SHOT_GROUP").Output(
-                    display_name="分镜序列",
-                    tooltip="本组活动分镜 + 上游链 组成的分镜序列。接上一镜/组的 分镜序列，或接 Composer 的 分镜序列。",
+                    display_name="Shot Sequence",
+                    tooltip="The shot sequence made of this group's active shots + the upstream chain. Connect to the previous shot/group's shot sequence, or to the Composer's shot sequence input.",
                 ),
             ],
         )
@@ -1241,7 +1252,7 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3ShotMatrix",
-            display_name="MiniMaxH3 矩阵分镜台（LK）",
+            display_name="MiniMaxH3 Shot Matrix (LK)",
             category=NODE_CATEGORY,
             description=(
                 "Whole-film shot matrix in one node: grid tiles + popup editor "
@@ -1254,13 +1265,13 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
             inputs=[
                 io.Custom("LK_H3_SHOT_GROUP").Input(
                     "group_in", optional=True,
-                    display_name="分镜序列",
-                    tooltip="链接上一个 分镜/分镜组/矩阵分镜台 的「分镜序列」输出——本台的分镜排在序列尾。",
+                    display_name="Shot Sequence",
+                    tooltip="Connects to the 'shot sequence' output of the previous Shot / Shot Group / Shot Matrix — this matrix's shots are appended to the end of the sequence.",
                 ),
                 io.Custom("LK_H3_DOC_BIND").Input(
                     "doc_bind", optional=True,
-                    display_name="文档导入",
-                    tooltip="绑定声明：接 文档导入分镜 的「绑定矩阵台」输出——其「导入写入」按钮沿这根线定位本台并写入面板分镜。仅作绑定，队列时忽略。",
+                    display_name="Doc import",
+                    tooltip="Binding declaration: connects to the Doc Import node's 'bind shot matrix' output — its 'import write' button locates this matrix along this wire and writes the panel shots. Binding only; ignored at queue time.",
                 ),
                 io.String.Input(
                     "matrix_json", default="", optional=True, extra_dict={"hidden": True},
@@ -1269,8 +1280,8 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
             ],
             outputs=[
                 io.Custom("LK_H3_SHOT_GROUP").Output(
-                    display_name="分镜序列",
-                    tooltip="上游链 + 本台分镜（静音镜以 1 秒空镜占位）组成的分镜序列。接上一镜/组的 分镜序列，或接 Composer 的 分镜序列。",
+                    display_name="Shot Sequence",
+                    tooltip="The shot sequence made of the upstream chain + this matrix's shots (muted shots are placeholders rendered as 1-second empty shots). Connect to the previous shot/group's shot sequence, or to the Composer's shot sequence input.",
                 ),
             ],
         )
@@ -1476,14 +1487,14 @@ class MiniMaxH3DocImportGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3DocImport",
-            display_name="MiniMaxH3 文档导入分镜（LK）",
+            display_name="MiniMaxH3 Doc Import Shots (LK)",
             category=NODE_CATEGORY,
             description=(
                 "Import a formatted script document (md/txt/docx) into the "
                 "shot matrix: blocks -> matrix rows, shell -> Composer "
                 "film_prompt.  Import is the result - the document is the "
                 "single authority: row count = doc blocks; prompt/duration/"
-                "shell are overwritten from the document.  清空分镜参考=否 "
+                "shell are overwritten from the document.  clear refs = No "
                 "keeps same-position rows' reference media (revised-script "
                 "workflow)."
             ),
@@ -1495,25 +1506,25 @@ class MiniMaxH3DocImportGH(io.ComfyNode):
                 ),
                 io.Boolean.Input(
                     "clear_refs", default=True,
-                    tooltip="导入时是否清空台面现有行的参考资产（参考图/参考视频/参考音频/首尾帧/LoRA/静音标记）。"
-                            "是（默认）= 全部清除，台面完全以文档为准；否 = 同序号行保留这些资产——"
-                            "修订同一部片的文档时免重传参考。导入全新脚本请保持「是」："
-                            "否则旧片参考会错挂到新片前 N 行，直接污染条件化。",
+                    tooltip="Whether importing clears the reference assets of the board's existing rows (reference images/videos/audios, first/last frames, LoRAs, mute flags)."
+                            " Yes (default) = everything is cleared and the board follows the document entirely; No = rows at the same index keep these assets —"
+                            " no need to re-upload references when revising the same film's document. Keep 'Yes' when importing a brand-new script:"
+                            " otherwise the old film's references would be misattached to the first N rows of the new film and pollute the conditioning.",
                 ),
             ],
             outputs=[
                 io.String.Output(
-                    display_name="全片提示词",
-                    tooltip="最近一次成功导入的外壳原文快照（= Composer 的全片提示词 "
-                            "film_prompt，转输入可接；不接线也不影响导入——面板直写 "
-                            "Composer）。未导入时为空。",
+                    display_name="Whole-film prompt",
+                    tooltip="Snapshot of the shell text from the most recent successful import (= the Composer's "
+                            "whole-film prompt film_prompt; convert to input to connect; leaving it unconnected does not affect "
+                            "imports — the panel writes the Composer directly). Empty before any import.",
                 ),
                 io.Custom("LK_H3_DOC_BIND").Output(
                     "doc_bind",
-                    display_name="绑定矩阵台",
-                    tooltip="绑定声明：接目标 矩阵分镜台 的「文档导入」输入。「导入写入」沿这根线"
-                            "定位矩阵台并写入其面板分镜；不连线时面板回落到目标下拉。"
-                            "不参与队列数据流（队列时仅回放绑定目标 id）。",
+                    display_name="Bind shot matrix",
+                    tooltip="Binding declaration: connects to the target Shot Matrix's 'doc import' input. 'Import write' locates the matrix along this"
+                            " wire and writes its panel shots; when unconnected, the panel falls back to the target dropdown."
+                            " Not part of the queue data flow (at queue time only the bound target id is replayed).",
                 ),
             ],
         )

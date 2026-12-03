@@ -100,6 +100,10 @@ check("auto：小缓冲 → tensor", audio_ops._choose_decode_mode("auto（默�
 check("auto：大缓冲 → file", audio_ops._choose_decode_mode("auto（默认：小片出帧，超长片自动落盘）", 3 * GiB) == "file")
 check("强制张量不受缓冲影响", audio_ops._choose_decode_mode("张量（强制出帧）", 99 * GiB) == "tensor")
 check("强制落盘不受缓冲影响", audio_ops._choose_decode_mode("落盘（强制 mp4 流式）", 0) == "file")
+# 2026-12-04 combo 值英文化：新英文值与旧中文画布值双兼容
+check("英文新值 auto：小缓冲 → tensor", audio_ops._choose_decode_mode("Auto (short → frames, long → stream to mp4)", 1 * GiB) == "tensor")
+check("英文新值 强制张量", audio_ops._choose_decode_mode("Tensor (force frames)", 99 * GiB) == "tensor")
+check("英文新值 强制落盘", audio_ops._choose_decode_mode("Disk (force mp4 streaming)", 0) == "file")
 check("旧画布残值（数字串）防御 → auto", audio_ops._choose_decode_mode("0.6", 1 * GiB) == "tensor")
 check("十分钟 352x608 缓冲估算 → file（~34.4GiB 超限）",
       audio_ops._choose_decode_mode("auto", 14400 * 608 * 352 * 3 * 4) == "file")

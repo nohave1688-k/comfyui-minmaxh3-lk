@@ -664,12 +664,12 @@ class MiniMaxH3AVLearnedUpscaleGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3AVLearnedUpscale",
-            display_name="MiniMax-H3 AV学习型放大（LK）",
+            display_name="MiniMax-H3 AV Learned Upscale (LK)",
             category="LK/MiniMax H3 Integration",
             description=(
                 "Learned 3D latent resizer driven through the DENSE continuous-coordinate "
                 "path (phase-corrected grid_sample transport) at the REAL geometric scale. "
-                    "目标 = 一跑 latent × scale_by — the aspect ratio is closely preserved by construction "
+                    "Target = first-pass latent × scale_by — the aspect ratio is closely preserved by construction "
                     "(even-token snap ⇒ /32-aligned canvas).  Continuous-scale conditioning "
                     "avoids the concentric-ring artifacts of naive phase-split interpolation "
                     "(reviewed at 1.2x); the refine pass stays at the familiar working canvas. "
@@ -680,38 +680,46 @@ class MiniMaxH3AVLearnedUpscaleGH(io.ComfyNode):
             inputs=[
                 io.Latent.Input(
                     "av_latent",
-                    tooltip="一跑输出的整条嵌套 AV 潜空间（含 lk_layout）。非嵌套或畸形"
-                            "（非 2-part）的 legacy noise_mask 会被丢弃（debug 日志），不做放大。",
+                    tooltip="The full nested AV latent produced by the first pass (includes "
+                            "lk_layout). Non-nested or malformed (non-2-part) legacy "
+                            "noise_masks are dropped (debug log), not upscaled.",
                 ),
                 io.Custom(SEGMENT_TYPE).Input(
-                    "segments", optional=True, display_name="分段计划",
-                    tooltip="接 长视频编排 的 分段计划 输出——提供 lk_layout（分镜对齐窗口）"
-                            "与项目束目录（逐镜放大缓存：重跑时命中则跳过 dense 前向）。"
-                            "未接线时回退固定窗口（旧行为），无缓存。",
+                    "segments", optional=True, display_name="Segment Plan",
+                    tooltip="Connect the Segment Plan output of the Long-Video Composer — "
+                            "provides lk_layout (shot-aligned windows) and the project bundle "
+                            "directory (per-shot upscale cache: rerun cache hits skip the dense "
+                            "forward). Falls back to fixed windows (legacy behavior) with no "
+                            "cache when unwired.",
                 ),
                 io.Combo.Input("model_name", options=_upscale_model_options()),
                 io.Float.Input(
                     "scale_by", default=1.5, min=1.0, max=4.0, step=0.05,
-                    tooltip="目标 = 一跑 latent × 此倍数（尺寸自动取偶 → 画布自动 /32，画幅比例基本保持）。H05 已审倍率 = 1.2；连续倍率均可。",
+                    tooltip="target = first-pass latent × this factor (sizes snap to even "
+                            "automatically → canvas auto-aligns to /32, aspect ratio closely "
+                            "preserved). H05-reviewed factor = 1.2; any continuous factor works.",
                 ),
                 io.Combo.Input("precision", options=list(PRECISIONS), default="fp16"),
                 io.Combo.Input("release_policy", options=list(RELEASE_POLICIES), default="offload_after",
-                               tooltip="offload_after = 推理后权重回 CPU（保留缓存）；clear_after = 连缓存一起清；keep_loaded = 常驻显存。"),
+                               tooltip="offload_after = weights move back to CPU after inference (cache kept); clear_after = clears the cache too; keep_loaded = stays resident in VRAM."),
                 io.Combo.Input("chunk_mode", options=list(CHUNK_MODES), default="segments",
-                               tooltip="前向分批：segments = 按 lk_layout 分镜边界逐镜前向（默认，显存峰值 O(单镜)，长片不 OOM，GroupNorm 统计每镜一份更贴训练分布）；fixed = 固定窗口；whole = 整片一次（旧行为，供短片 A/B 与逐位复现）。"),
+                               tooltip="Forward chunking: segments = forward one shot at a time along lk_layout shot boundaries (default; VRAM peak O(one shot), long films never OOM, per-shot GroupNorm stats fit the training distribution better); fixed = fixed windows; whole = the whole film in one pass (legacy behavior, for short-film A/B and bit-exact reproduction)."),
                 io.Int.Input("chunk_window", default=DEFAULT_CHUNK_WINDOW, min=16, max=512, step=8,
-                             tooltip="固定窗口模式每窗的潜空间帧数（96 窗 ≈ 324 实帧，仍在检查点训练 clip 长度内）；仅 fixed 模式生效，布局漂移回退时也用它。"),
+                             tooltip="Latent frames per window in fixed-window mode (a 96-frame window ≈ 324 real frames, still within the checkpoint's training clip length); only effective in fixed mode, also used when a drifted layout falls back."),
             ],
             outputs=[
-                io.Latent.Output("av_latent", display_name="AV 潜空间",
-                                 tooltip="放大并换算后的嵌套 AV 潜空间（含更新后的 lk_layout）— 接二跑精修的 av_latent。"),
-                io.Int.Output("width", display_name="宽度"),
-                io.Int.Output("height", display_name="高度"),
-                io.String.Output("report_json", display_name="报告"),
+                io.Latent.Output("av_latent", display_name="AV Latent",
+                                 tooltip="The upscaled and rescaled nested AV latent (with updated "
+                                         "lk_layout) — connect to the second-pass refine av_latent."),
+                io.Int.Output("width", display_name="Width"),
+                io.Int.Output("height", display_name="Height"),
+                io.String.Output("report_json", display_name="Report"),
                 io.Custom(SEGMENT_TYPE).Output(
-                    display_name="分段计划",
-                    tooltip="分段计划直通（原样回传输入；未接线时为空）——放大后的下游"
-                            "（二跑精修）就近接线，不必从编排节点拉长线。",
+                    display_name="Segment Plan",
+                    tooltip="Segment plan passthrough (returns the input unchanged; empty when "
+                            "unwired) — lets the upscaled downstream consumer (second-pass "
+                            "refine) wire locally instead of pulling a long wire from the "
+                            "composer node.",
                 ),
             ],
         )

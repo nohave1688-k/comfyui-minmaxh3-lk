@@ -69,17 +69,17 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "LKH3Shot": "MiniMaxH3分镜（LK）",
-    "LKH3ShotGroup": "MiniMaxH3 分镜组（LK）",
-    "LKH3ShotMatrix": "MiniMaxH3 矩阵分镜台（LK）",
-    "LKH3AVLearnedUpscale": "MiniMax-H3 AV学习型放大（LK）",
-    "LKH3AVDecode": "MiniMax-H3 AV解码出片（LK）",
-    "LKH3LoadFirstPass": "MiniMaxH3 一跑接力（LK）",
-    "LKH3SegmentGuider": "MiniMax-H3 分段引导（LK）",
-    "LKH3RefineSegments": "MiniMax-H3 二跑分段精修（LK）",
-    "LKH3Composer": "MiniMaxH3 长视频编排（LK）",
-    "LKH3ShotRehash": "MiniMaxH3 单镜抽卡（LK）",
-    "LKH3DocImport": "MiniMaxH3 文档导入分镜（LK）",
+    "LKH3Shot": "MiniMaxH3 Shot (LK)",
+    "LKH3ShotGroup": "MiniMaxH3 Shot Group (LK)",
+    "LKH3ShotMatrix": "MiniMaxH3 Shot Matrix (LK)",
+    "LKH3AVLearnedUpscale": "MiniMax-H3 AV Learned Upscale (LK)",
+    "LKH3AVDecode": "MiniMax-H3 AV Decode & Save (LK)",
+    "LKH3LoadFirstPass": "MiniMax-H3 First-Pass Relay (LK)",
+    "LKH3SegmentGuider": "MiniMax-H3 Segment Guider (LK)",
+    "LKH3RefineSegments": "MiniMax-H3 Segmented Refine (LK)",
+    "LKH3Composer": "MiniMaxH3 Long-Video Composer (LK)",
+    "LKH3ShotRehash": "MiniMaxH3 Per-Shot Reroll (LK)",
+    "LKH3DocImport": "MiniMaxH3 Doc Import (LK)",
 }
 
 # LoRA list for the per-segment LoRA slots.  ``folder_paths`` is resolved at

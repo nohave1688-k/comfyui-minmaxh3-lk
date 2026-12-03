@@ -1789,24 +1789,24 @@ class LKH3LoadFirstPassGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3LoadFirstPass",
-            display_name="MiniMaxH3 一跑接力（LK）",
+            display_name="MiniMaxH3 First-Pass Relay (LK)",
             category="LK/MiniMax H3 Integration",
             description="Loads the cached first-pass draft from the project bundle as a packed AV latent.",
             inputs=[
                 io.Custom(SEGMENT_TYPE).Input(
-                    "segments", display_name="分段计划",
-                    tooltip="接 MiniMaxH3 长视频编排 的 分段计划 输出——提供项目束目录、镜范围与画布身份。",
+                    "segments", display_name="Segment Plan",
+                    tooltip="Connect the Segment Plan output of MiniMaxH3 Composer — provides the project bundle directory, shot range and canvas identity.",
                 ),
             ],
             outputs=[
                 io.Latent.Output(
-                    "av_latent", display_name="AV潜空间",
-                    tooltip="重建的一跑草稿打包 AV latent（含 lk_layout）——接 学习型放大 的 av_latent，开始接力。",
+                    "av_latent", display_name="AV Latent",
+                    tooltip="The rebuilt packed first-pass draft AV latent (with lk_layout) — connect to the learned upscale node's av_latent to start the relay.",
                 ),
                 io.Custom(SEGMENT_TYPE).Output(
-                    display_name="分段计划",
-                    tooltip="分段计划直通（原样回传输入）——接力后的下游（学习型放大/二跑精修）就近接线，"
-                            "不必从编排节点拉长线。",
+                    display_name="Segment Plan",
+                    tooltip="Segment Plan passthrough (returns the input as-is) — lets downstream nodes after the relay (learned upscale / second-pass refine) "
+                            "wire up nearby instead of running a long line from the Composer node.",
                 ),
             ],
         )
@@ -3161,7 +3161,7 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3SegmentGuider",
-            display_name="MiniMax-H3 分段引导（LK）",
+            display_name="MiniMax-H3 Segment Guider (LK)",
             category="LK/MiniMax H3 Integration",
             description=(
                 "T8-style GUIDER for the first pass: owns the segmented loop "
@@ -3169,47 +3169,47 @@ class MiniMaxH3SegmentGuiderGH(io.ComfyNode):
                 "SAMPLER / SIGMAS contract from the same steps/shifts recipe — one "
                 "source of truth for the first-pass sampling.  Wire its three outputs "
                 "(GUIDER/SAMPLER/SIGMAS) into SamplerCustomAdvanced, plus noise from "
-                "any NOISE primitive and latent_image from the 空白AV模板."
+                "any NOISE primitive and latent_image from the Blank AV Template."
             ),
             inputs=[
                 io.Model.Input("model"),
-                io.Custom(SEGMENT_TYPE).Input("segments", display_name="分段计划"),
+                io.Custom(SEGMENT_TYPE).Input("segments", display_name="Segment Plan"),
                 io.Int.Input("steps", default=4, min=1, max=1000,
-                             tooltip="一采步数。pika 官方配方 = 6 步（配合 pika LoRA 已实测参考相似 ~90%）；4 步截断调度（末步 σ0.8→0）会因轨迹分辨率不足使人脸细节解析不出来，表现为参考不像——先确认步数≥6 与 release_clip=false，再排查其它。步数蒸馏 LoRA 只在各自训练窗口内服从 conditioning，超过蒸馏步数 LoRA 先验会逐步压过 conditioning。"),
+                             tooltip="First-pass sampling steps. The official pika recipe = 6 steps (with the pika LoRA, measured reference similarity ~90%); the 4-step truncated schedule (last step σ0.8→0) lacks trajectory resolution, so facial details fail to resolve and it looks like the reference is not being followed — confirm steps>=6 and release_clip=false first, then debug other causes. Step-distilled LoRAs only obey conditioning within their own training window; beyond the distilled step count the LoRA prior gradually overwhelms the conditioning."),
                 io.Float.Input("shift_video", default=12.0, min=0.01, max=100.0, step=0.01),
                 io.Float.Input("shift_audio", default=3.0, min=0.01, max=100.0, step=0.01),
                 io.Combo.Input("sampler_name", options=SAMPLER_OPTIONS, default=DEFAULT_SAMPLER_NAME,
-                               tooltip="dual_clock_euler = 内置双钟欧拉；选标准采样器名（如 lcm）则切 comfy 原生 FLOW_AV 采样。厂商加速 LoRA 的官方采样器（如 Pika Flex 的 lcm）选标准名即可。"),
+                               tooltip="dual_clock_euler = built-in dual-clock Euler; picking a standard sampler name (e.g. lcm) switches to comfy's native FLOW_AV sampling. For vendor accelerated LoRAs, just pick the standard name of their official sampler (e.g. Pika Flex's lcm)."),
                 io.Combo.Input(
                     "scheduler", options=SCHEDULER_OPTIONS, default=DEFAULT_SCHEDULER_NAME,
-                    tooltip="调度表预设，仅当下方 sigmas 未外接时生效。厂商专用调度（如 Pika Flex 的专用 Sigma）不要依赖预设——把它的 Sigma 值放进 ManualSigmas 等节点、接到 SamplerCustomAdvanced 的 sigmas 输入，本包按原样逐镜使用，未来换 LoRA 只改画布不改包。",
+                    tooltip="Schedule preset; only takes effect when the sigmas input below is not wired. Do not rely on presets for vendor-specific schedules (e.g. Pika Flex's dedicated Sigma) — put its Sigma values into a node like ManualSigmas and wire it to SamplerCustomAdvanced's sigmas input; this package uses them verbatim shot by shot, so swapping LoRAs later only changes the canvas, not the package.",
                 ),
                 io.Combo.Input("seed_policy", options=["increment", "fixed"], default="fixed",
-                               tooltip="increment = 每镜种子+1；fixed = 全部镜头同一种子。基础种子来自 SamplerCustomAdvanced 的噪声原语（RandomNoise 的种子）。"),
+                               tooltip="increment = seed +1 per shot; fixed = the same seed for all shots. The base seed comes from the noise primitive at SamplerCustomAdvanced (RandomNoise's seed)."),
                 io.Float.Input("context_noise", default=0.1, min=0.0, max=1.0, step=0.05,
-                               tooltip="接缝处对续接上下文帧轻度重加噪（推荐 0.1–0.15）：采样器对缝部轻度重净，长片不易缓慢劣化。0 完全保留上一镜尾帧。"),
+                               tooltip="Lightly re-noises the continuation context frames at seams (recommended 0.1–0.15): gives the sampler a light re-clean at the seam so long films do not slowly degrade. 0 fully preserves the previous shot's tail frame."),
                 io.Boolean.Input(
                     "release_clip", default=False, advanced=True,
-                    tooltip="保持关闭（默认）：卸载后重新装载 int8 量化的 32B 文本编码器，热重载的量化状态与首次不一致，参考嵌入会退化——表现为首轮参考正常、后续排队参考丢失。开启仅省显存，代价是参考稳定性。",
+                    tooltip="Keep this off (default): after unload the int8-quantized 32B text encoder is reloaded, and the hot-reloaded quantization state differs from the first load, degrading the reference embeddings — the first queued run's references look right, later queued runs lose them. Enabling this only saves VRAM, at the cost of reference stability.",
                 ),
                 io.Boolean.Input("free_between_segments", default=True, advanced=True),
                 io.Custom(RUNTIME_TYPE).Input(
-                    "runtime", optional=True, display_name="解码设置",
-                    tooltip="CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线即可。未连接时按模型设置名字加载。",
+                    "runtime", optional=True, display_name="Decode Settings",
+                    tooltip="CLIP + video/audio VAE bundle — just one wire from the Composer's Decode Settings. When not connected, models are loaded by the names in the model settings.",
                 ),
             ],
             outputs=[
                 io.Guider.Output(
                     display_name="GUIDER",
-                    tooltip="分段引导对象 — 接 SamplerCustomAdvanced 的 guider。",
+                    tooltip="The Segment Guider object — connect to SamplerCustomAdvanced's guider.",
                 ),
                 io.Sampler.Output(
                     "sampler", display_name="sampler",
-                    tooltip="与本节点 steps/shifts 配套的一采 SAMPLER — 接 SamplerCustomAdvanced 的 sampler。",
+                    tooltip="The first-pass SAMPLER matched to this node's steps/shifts — connect to SamplerCustomAdvanced's sampler.",
                 ),
                 io.Sigmas.Output(
                     "sigmas", display_name="sigmas",
-                    tooltip="与本节点 steps/shifts/scheduler 配套的一采调度表 — 接 SamplerCustomAdvanced 的 sigmas。",
+                    tooltip="The first-pass schedule matched to this node's steps/shifts/scheduler — connect to SamplerCustomAdvanced's sigmas.",
                 ),
             ],
         )
@@ -4396,7 +4396,7 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3RefineSegments",
-            display_name="MiniMax-H3 二跑分段精修（LK）",
+            display_name="MiniMax-H3 Second-Pass Segment Refine (LK)",
             category="LK/MiniMax H3 Integration",
             description=(
                 "Segmented HD second pass: refines the upscaled whole-film AV latent one "
@@ -4407,59 +4407,59 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
             inputs=[
                 io.Latent.Input(
                     "av_latent",
-                    tooltip="放大后的整条 AV 潜空间（含 lk_layout）— 来自 AV潜空间放大 或学习型放大器，其布局必须与分段计划一致。",
+                    tooltip="The entire upscaled AV latent (with lk_layout) — from AV Latent Upscale or a learned upscaler; its layout must match the Segment Plan.",
                 ),
-                io.Custom(SEGMENT_TYPE).Input("segments", display_name="分段计划"),
+                io.Custom(SEGMENT_TYPE).Input("segments", display_name="Segment Plan"),
                 io.Model.Input("model"),
                 io.Float.Input("shift_video", default=12.0, min=0.01, max=100.0, step=0.01),
                 io.Float.Input("shift_audio", default=3.0, min=0.01, max=100.0, step=0.01),
                 io.Int.Input("base_steps", default=9, min=2, max=1000,
-                             tooltip="完整基础调度的步数（对应 T8 ParityPlan 的 base）。精修步数 = base - coarse。"),
+                             tooltip="Steps of the full base schedule (corresponds to T8 ParityPlan's base). Refine steps = base - coarse."),
                 io.Int.Input("coarse_steps", default=4, min=1, max=1000,
-                             tooltip="粗采 cutoff：基础调度从第 N 个 σ 起进入精修段（对应 T8 ParityPlan 的 coarse）。精修步数 = base - coarse。"),
+                             tooltip="Coarse-pass cutoff: the base schedule enters the refine segment from the Nth sigma on (corresponds to T8 ParityPlan's coarse). Refine steps = base - coarse."),
                 io.Combo.Input(
                     "sampler_name", options=SAMPLER_OPTIONS, default=DEFAULT_SAMPLER_NAME,
-                    tooltip="二采采样器。lcm/标准名 = comfy 原生 FLOW_AV 路由（与一采 pika 官方路由对齐）；dual_clock_euler = 兼容路由。",
+                    tooltip="Second-pass sampler. lcm/standard names = comfy's native FLOW_AV routing (aligned with the first pass's official pika routing); dual_clock_euler = compatibility routing.",
                 ),
                 io.Combo.Input(
                     "audio_policy", options=["keep", "regenerate"], default="keep",
-                    tooltip="keep = 二跑完全保留一采生成的音频（等价 T8 的 legacy_policy）；regenerate = 音频随视频一起精修。",
+                    tooltip="keep = the second pass fully preserves the audio generated in the first pass (equivalent to T8's legacy_policy); regenerate = the audio is refined together with the video.",
                 ),
                 io.Boolean.Input(
                     "release_clip", default=False, advanced=True,
-                    tooltip="保持关闭（默认）：卸载后重新装载 int8 量化的 32B 文本编码器，热重载的量化状态与首次不一致，参考嵌入会退化。开启仅省显存，代价是参考稳定性。",
+                    tooltip="Keep this off (default): after unload the int8-quantized 32B text encoder is reloaded, and the hot-reloaded quantization state differs from the first load, degrading the reference embeddings. Enabling this only saves VRAM, at the cost of reference stability.",
                 ),
                 io.Boolean.Input("free_between_segments", default=True, advanced=True),
                 io.Combo.Input(
                     "carry_source", options=["anchor", "chained", "hybrid", "none"], default="anchor",
-                    tooltip="精修窗口的接缝策略（默认 锚定一采）：anchor = 每窗头取放大草稿的上一镜尾——改一跑某镜后，"
-                            "二跑只重采该镜、其余全部命中，且精修质量不逐镜漂移；chained = 取上一镜精修输出尾（接缝与成片"
-                            "完全连续，但改一镜后下游全部级联重采）；hybrid = 两者混合；none = 不续接（诊断用）。"
-                            "与一跑编排的 续接来源 是两回事：那个管草稿重采范围，这个管精修接缝。",
+                    tooltip="Seam strategy for the refine windows (default: anchor to the first pass): anchor = each window head takes the previous shot's tail from the upscaled draft — after changing one first-pass shot, "
+                            "the second pass resamples only that shot while everything else is a cache hit, and refine quality does not drift shot by shot; chained = takes the previous shot's refined output tail (seams are fully continuous with the final cut, "
+                            "but changing one shot cascades a resample of everything downstream); hybrid = a mix of both; none = no continuation (for diagnostics). "
+                            "This is not the same as the first-pass Composer's Continuation Source: that one governs the draft resample range, this one governs refine seams.",
                 ),
                 io.Float.Input(
                     "context_noise", default=0.15, min=0.0, max=1.0, step=0.05,
                     optional=True,
-                    tooltip="续接头的重加噪强度（等价一采的 Context noise）。精修从中段 σ 起跑，头部若完全锁死（0）属于分布外输入，镜 2 起会闪烁；0.1-0.2 让采样器轻度重净头部。头部会被裁掉、不进成片，调它只影响模型所见。",
+                    tooltip="Re-noise strength at the continuation head (equivalent to the first pass's Context noise). The refine starts from mid-schedule sigmas; a fully locked head (0) is an out-of-distribution input and flickers from shot 2 on; 0.1-0.2 lets the sampler lightly re-clean the head. The head is cropped and never reaches the final cut — tuning this only affects what the model sees.",
                 ),
                 io.Float.Input(
                     "refine_entry_sigma", default=0.30, min=0.02, max=1.0, step=0.05,
                     optional=True,
-                    tooltip="精修入口 σ（绝对值，精确生效）：调度从该 σ 线性降到 0。0.30 恰落在 pika 官方网格的低噪区（~0.333），是蒸馏/加速 LoRA 窗口内的轻度润色；调高到 0.5+ 开始改写纹理，1.0 = 旧截断调度（接近全量重生成，会冲掉参考身份）。噪声来自全片共享的全局噪声场按位置切片，邻镜重建相互关联。",
+                    tooltip="Refine entry sigma (absolute value, applied exactly): the schedule decays linearly from this sigma to 0. 0.30 lands right in the low-noise region of the official pika grid (~0.333), a light polish inside the distilled/accelerated LoRA window; raising it to 0.5+ starts rewriting texture, and 1.0 = the old truncated schedule (near-full regeneration, which washes away reference identity). Noise comes from a film-wide global noise field sliced by position, so neighboring shots' reconstructions are correlated.",
                 ),
                 io.Float.Input(
                     "carry_blend", default=0.5, min=0.0, max=1.0, step=0.05,
                     optional=True,
-                    tooltip="仅 续接来源=hybrid 生效：续接头 = blend×上一镜精修输出尾部 + (1-blend)×一采放大锚点尾部。1.0 = 纯 chained（接缝最连续，逐镜累积漂移），0.0 = 纯 anchor（零漂移），0.5 兼顾。",
+                    tooltip="Only takes effect when Continuation Source = hybrid: the continuation head = blend × the previous shot's refined output tail + (1-blend) × the first pass's upscaled anchor tail. 1.0 = pure chained (most continuous seams, drift accumulates shot by shot), 0.0 = pure anchor (zero drift), 0.5 balances both.",
                 ),
                 io.Combo.Input(
                     "refine_schedule", options=["native_tail", "absolute_linear"],
                     default="native_tail",
-                    tooltip="native_tail = T8 验收配方（Published LBH 9/4/5）：与一跑同一份网格从 coarse_steps 截断的尾部，精修全程在蒸馏 LoRA 训练网格上，入口 σ 由 coarse_steps 决定（忽略 refine_entry_sigma）。absolute_linear = 旧入口 σ 线性均分（用 refine_entry_sigma）。",
+                    tooltip="native_tail = the T8 acceptance recipe (Published LBH 9/4/5): the tail of the same grid as the first pass, truncated at coarse_steps, so the whole refine stays on the distilled LoRA's training grid and the entry sigma is decided by coarse_steps (refine_entry_sigma is ignored). absolute_linear = the old entry-sigma linear split (uses refine_entry_sigma).",
                 ),
                 io.Custom(RUNTIME_TYPE).Input(
-                    "runtime", optional=True, display_name="解码设置",
-                    tooltip="CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线即可。未连接时按模型设置名字加载。",
+                    "runtime", optional=True, display_name="Decode Settings",
+                    tooltip="CLIP + video/audio VAE bundle — just one wire from the Composer's Decode Settings. When not connected, models are loaded by the names in the model settings.",
                 ),
                 # No external sigmas socket here ON PURPOSE: the refine is a
                 # polish layer whose schedule must be a low-sigma tail.  A
@@ -4470,14 +4470,14 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
                 # engine-level external_sigmas parameter stays available for a
                 # future guarded UI.
                 io.Noise.Input(
-                    "noise", optional=True, display_name="噪声",
-                    tooltip="外接 NOISE 原语（贡献每镜种子与噪声生成）。未连接时内置生成。",
+                    "noise", optional=True, display_name="Noise",
+                    tooltip="An external NOISE primitive (contributes per-shot seeds and noise generation). When not connected, noise is generated internally.",
                 ),
             ],
             outputs=[
                 io.Latent.Output(
-                    "av_latent", display_name="AV 潜空间",
-                    tooltip="整条高清 AV 潜空间（含 lk_layout）— 接 AV解码 出片。",
+                    "av_latent", display_name="AV Latent",
+                    tooltip="The entire HD AV latent (with lk_layout) — connect to AV Decode & Save to render the mp4.",
                 ),
             ],
         )

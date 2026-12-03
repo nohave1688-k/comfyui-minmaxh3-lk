@@ -1,482 +1,331 @@
 {
-  "LKH3AVLearnedUpscale": {
-    "display_name": "MiniMax-H3 AV学习型放大（LK）",
-    "description": "用 H3 放大检查点做 T8 dense 前向（相位校正栅格，连续倍率可用），目标 = 一跑 latent × scale_by（取偶 → 画布自动 /32）。前向默认按分镜边界分批，显存峰值 O(单镜)，长片不再随分镜数上涨。",
-    "inputs": {
-      "av_latent": {
-        "name": "AV 潜空间",
-        "tooltip": "一跑输出的整条嵌套 AV 潜空间（含 lk_layout）。非嵌套或畸形（非 2-part）的 legacy noise_mask 会被丢弃（debug 日志），不做放大。"
-      },
-      "model_name": {
-        "name": "放大模型",
-        "tooltip": "latent_upscale_models 目录下的 H3 放大检查点。"
-      },
-      "scale_by": {
-        "name": "放大倍数",
-        "tooltip": "目标 = 一跑 latent × 此倍数（尺寸自动取偶 → 画布自动 /32，画幅比例基本保持）。H05 已审倍率 = 1.2；连续倍率均可。"
-      },
-      "precision": {
-        "name": "精度",
-        "options": {
-          "fp16": "fp16",
-          "bf16": "bf16",
-          "fp32": "fp32"
-        }
-      },
-      "release_policy": {
-        "name": "推理后策略",
-        "options": {
-          "offload_after": "推理后回 CPU",
-          "clear_after": "推理后清缓存",
-          "keep_loaded": "常驻显存"
-        },
-        "tooltip": "offload_after = 推理后权重回 CPU（保留缓存）；clear_after = 连缓存一起清；keep_loaded = 常驻显存。"
-      },
-      "chunk_mode": {
-        "name": "前向分批",
-        "options": {
-          "segments": "按分镜",
-          "fixed": "固定窗口",
-          "whole": "整片一次"
-        },
-        "tooltip": "segments = 按 lk_layout 分镜边界逐镜前向（默认，显存峰值 O(单镜)，长片不 OOM，GroupNorm 统计每镜一份更贴训练分布，切缝落在硬切上；布局漂移自动回退固定窗口）；fixed = 固定窗口；whole = 整片一次（旧行为，供短片 A/B 与逐位复现）。"
-      },
-      "chunk_window": {
-        "name": "窗口帧数",
-        "tooltip": "固定窗口模式每窗的潜空间帧数（96 窗 ≈ 324 实帧，仍在检查点训练 clip 长度内）；仅固定窗口模式生效，布局漂移回退时也用它。"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "AV 潜空间",
-        "tooltip": "放大并换算后的嵌套 AV 潜空间（含更新后的 lk_layout）— 接二跑精修的 av_latent。"
-      },
-      "1": {
-        "name": "宽度"
-      },
-      "2": {
-        "name": "高度"
-      },
-      "3": {
-        "name": "报告"
-      }
-    }
-  },
-  "LKH3Shot": {
-    "display_name": "MiniMaxH3分镜（LK）",
-    "description": "长视频的单个分镜：时长、提示词、首尾帧与参考素材连线插座；输出接 MiniMaxH3分镜合成 节点。",
-    "inputs": {
-      "duration": {
-        "name": "时长（秒）"
-      },
-      "prompt": {
-        "name": "提示词"
-      },
-      "first_frame": {
-        "name": "首帧"
-      },
-      "last_frame": {
-        "name": "尾帧"
-      },
-      "ref_image_1": {
-        "name": "图片 1"
-      },
-      "ref_image_2": {
-        "name": "图片 2"
-      },
-      "ref_image_3": {
-        "name": "图片 3"
-      },
-      "ref_image_4": {
-        "name": "图片 4"
-      },
-      "ref_image_5": {
-        "name": "图片 5"
-      },
-      "ref_image_6": {
-        "name": "图片 6"
-      },
-      "ref_video_1": {
-        "name": "视频 1"
-      },
-      "ref_video_2": {
-        "name": "视频 2"
-      },
-      "ref_audio_1": {
-        "name": "音频 1"
-      },
-      "ref_audio_2": {
-        "name": "音频 2"
-      },
-      "ref_audio_3": {
-        "name": "音频 3"
-      },
-      "group_in": {
-        "name": "分镜序列",
-        "tooltip": "接上一个 分镜组/散点分镜 的「分镜序列」输出——本镜排在链尾，直插组链。"
-      },
-      "shot_json": {
-        "name": "分镜数据（面板）",
-        "tooltip": "前端分镜面板的序列化状态（时长/提示词/参考媒体/LoRA 行/音频模式）——由面板自动维护，无需手改。"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "分镜序列",
-        "tooltip": "单镜链（值 = 本镜 1 镜的组链）。接 分镜组 的 上游分镜组 或 Composer 的 分镜序列——散点直插组链。"
-      }
-    }
-  },
-  "LKH3AVDecode": {
-    "display_name": {
-      "zh": "MiniMax-H3 AV解码出片（LK）",
-      "en": "MiniMax-H3 AV Decode & Save (LK)"
-    },
-    "description": "把打包 AV 潜空间解码回帧与音频；同时给出视频/音频半边潜空间供自定义下游链。",
-    "inputs": {
-      "av_latent": {
-        "name": "AV 潜空间",
-        "tooltip": "长视频分段采样（或下游采样链）输出的嵌套 AV 潜空间。"
-      },
-      "runtime": {
-        "name": "解码设置",
-        "tooltip": "CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线。"
-      },
-      "filename_prefix": {},
-      "crf": {},
-      "decode_mode": {},
-      "video_encoder": {
-        "name": "视频编码器"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "图像",
-        "tooltip": "解码后的视频帧。"
-      },
-      "1": {
-        "name": "音频",
-        "tooltip": "解码后的音频。"
-      }
-    },
-    "output": {}
-  },
-  "LKH3ShotGroup": {
-    "display_name": "MiniMaxH3 分镜组（LK）",
-    "description": "一个节点收纳 ≤3 个分镜：分镜1（主）保留全套参考 socket；分镜2/3 在面板内编辑并默认「继承主分镜参考」。输出 = 上游链 + 本组活动分镜；多组首尾相接接 Composer 的「分镜序列」，解除 8 镜上限。项目束缓存自动兼容（展平后同一 plan 通道）。",
-    "inputs": {
-      "group_in": {
-        "name": "分镜序列",
-        "tooltip": "链接上一个分镜组的输出（多组首尾相接）。组链传递顺序与参考上下文：各镜「参考」开关默认「继承」，无自己连线时自动取链上就近声明的参考；提示词/LoRA/音频模式/首尾帧等参数永不跨组。"
-      },
-      "group_json": {
-        "name": "分镜组状态",
-        "tooltip": "面板管理的逐镜状态（提示词/时长/音频模式/LoRA/继承开关），勿手改。"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "分镜序列",
-        "tooltip": "上游链 + 本组活动分镜。接到 Composer 的「分镜序列」口，或下一个分镜组的 上游分镜组。"
-      }
-    }
-  },
-  "LKH3ShotMatrix": {
-    "display_name": "MiniMaxH3 矩阵分镜台（LK）",
-    "description": "整片分镜收纳在一个节点：面板网格 tile + 弹窗编辑，无镜数上限。静音 = 软删除——分镜保持原位、队列时以 1 秒空镜占位（本轮其余镜缓存全不动、其下游下轮按新 stub 世代收敛重采一次，可恢复）；硬删除会使其后镜号前移并全部重采。参考媒体走卡片按钮上传（分镜组同款语义）；输出串接 Composer 的「分镜序列」。",
-    "inputs": {
-      "group_in": {
-        "name": "分镜序列",
-        "tooltip": "链接上一个 分镜/分镜组/矩阵分镜台 的「分镜序列」输出——本台的分镜排在序列尾。"
-      },
-      "doc_bind": {
-        "name": "文档导入",
-        "tooltip": "绑定声明：接 文档导入分镜 的「绑定矩阵台」输出——其「导入写入」按钮沿这根线定位本台并写入面板分镜。仅作绑定，队列时忽略。"
-      },
-      "matrix_json": {
-        "name": "矩阵分镜状态",
-        "tooltip": "面板管理的逐镜状态（提示词/时长/音频模式/LoRA/媒体/静音旗/参考继承），勿手改。"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "分镜序列",
-        "tooltip": "上游链 + 本台分镜（静音镜以 1 秒空镜占位）。接到 Composer 的「分镜序列」口，或上一镜/组的 分镜序列。"
-      }
-    }
-  },
-  "LKH3SegmentGuider": {
-    "display_name": "MiniMax-H3 分段引导（LK）",
-    "description": "一采的 T8 写法：GUIDER 对象内部承担分段循环（逐镜条件+LoRA、潜空间续接），并直接产出与之配套的 SAMPLER/SIGMAS——steps/shifts 单一来源，无重复契约节点。三个输出口（GUIDER/SAMPLER/SIGMAS）接 SamplerCustomAdvanced，noise 接任意 NOISE 原语、latent_image 接空白AV模板。",
-    "inputs": {
-      "model": {
-        "name": "模型"
-      },
-      "segments": {
-        "name": "分段计划"
-      },
-      "steps": {
-        "name": "步数",
-        "tooltip": "一采步数。步数蒸馏 LoRA（4step/step600/加速6步 等）只在各自的短窗口内服从 conditioning——超过蒸馏步数后参考身份会被 LoRA 先验冲掉（实测 6 步参考失效、4 步恢复）。与二跑分段精修的 refine 调度合计对齐 T8 发布日程 4+5。"
-      },
-      "shift_video": {
-        "name": "视频偏移"
-      },
-      "shift_audio": {
-        "name": "音频偏移"
-      },
-      "seed_policy": {
-        "name": "分段种子策略",
-        "tooltip": "increment = 每镜种子+1；fixed = 全部镜头同一种子。基础种子来自 SamplerCustomAdvanced 的噪声原语（RandomNoise 的种子）。"
-      },
-      "context_noise": {
-        "name": "Context noise",
-        "tooltip": "接缝处对续接上下文帧加噪。0 完全保留上一镜尾帧。"
-      },
-      "release_clip": {
-        "name": "采样前释放文本编码器"
-      },
-      "free_between_segments": {
-        "name": "分段间释放缓存"
-      },
-      "runtime": {
-        "name": "解码设置",
-        "tooltip": "CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线。未连接时按模型设置名字加载。"
-      },
-      "sampler_name": {
-        "name": "采样器",
-        "tooltip": "dual_clock_euler = 内置双钟欧拉；选标准采样器名则切 FLOW_AV 补丁。"
-      },
-      "scheduler": {
-        "name": "调度器",
-        "options": {
-          "native_flow": "双钟默认（shift12/3）"
-        }
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "GUIDER",
-        "tooltip": "分段引导对象 — 接 SamplerCustomAdvanced 的 guider。"
-      },
-      "1": {
-        "name": "sampler",
-        "tooltip": "与本节点 steps/shifts 配套的一采 SAMPLER — 接 SamplerCustomAdvanced 的 sampler。"
-      },
-      "2": {
-        "name": "sigmas",
-        "tooltip": "与本节点 steps/shifts/scheduler 配套的一采调度表 — 接 SamplerCustomAdvanced 的 sigmas。"
-      }
-    }
-  },
-  "LKH3RefineSegments": {
-    "display_name": "MiniMax-H3 二跑分段精修（LK）",
-    "description": "分段高清二跑：把放大后的整条 AV 潜空间逐镜切片精修——每镜在放大后画布上重编码参考（等价 T8 HIGH conditioning），逐镜 LoRA，外接精修调度表，一采音频原样保留。",
-    "inputs": {
-      "av_latent": {
-        "name": "AV 潜空间",
-        "tooltip": "放大后的整条 AV 潜空间（含 lk_layout）— 布局必须与分段计划一致。"
-      },
-      "segments": {
-        "name": "分段计划"
-      },
-      "model": {
-        "name": "模型"
-      },
-      "shift_video": {
-        "name": "视频偏移"
-      },
-      "shift_audio": {
-        "name": "音频偏移"
-      },
-      "audio_policy": {
-        "name": "音频策略",
-        "options": {
-          "keep": "保留一采音频",
-          "regenerate": "随视频精修"
-        }
-      },
-      "release_clip": {
-        "name": "采样前释放文本编码器"
-      },
-      "free_between_segments": {
-        "name": "分段间释放缓存"
-      },
-      "carry_source": {
-        "name": "续接来源",
-        "options": {
-          "anchor": "锚定一采（取上一镜尾部，防逐镜复利）",
-          "chained": "链式精修（接缝最顺）",
-          "none": "不续接（诊断用）",
-          "hybrid": "混合（连续性与防漂移兼顾）"
-        }
-      },
-      "context_noise": {
-        "name": "续接头重加噪"
-      },
-      "refine_entry_sigma": {
-        "name": "精修去噪强度 (denoise)",
-        "tooltip": "精修入口 σ（绝对值，精确生效）：调度从该 σ 线性降到 0。0.30 恰落在 pika 官方网格的低噪区（~0.333），是蒸馏/加速 LoRA 窗口内的轻度润色。"
-      },
-      "runtime": {
-        "name": "解码设置",
-        "tooltip": "CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线。未连接时按模型设置名字加载。"
-      },
-      "noise": {
-        "name": "噪声"
-      },
-      "base_steps": {
-        "name": "基础步数",
-        "tooltip": "完整基础调度的步数（对应 T8 ParityPlan 的 base）。精修步数 = base - coarse。"
-      },
-      "coarse_steps": {
-        "name": "粗采步数",
-        "tooltip": "粗采 cutoff：基础调度从第 N 个 σ 起进入精修段（对应 T8 ParityPlan 的 coarse）。"
-      },
-      "sampler_name": {
-        "name": "二采采样器",
-        "tooltip": "二采采样器。lcm/标准名 = comfy 原生 FLOW_AV 路由（与一采 pika 官方路由对齐）；dual_clock_euler = 兼容路由。"
-      },
-      "carry_blend": {
-        "name": "续接混合比例",
-        "tooltip": "仅 续接来源=hybrid 生效：续接头 = blend×上一镜精修输出尾部 + (1-blend)×一采放大锚点尾部。1.0 = 纯 chained，0.0 = 纯 anchor，0.5 兼顾。"
-      },
-      "refine_schedule": {
-        "name": "精修调度",
-        "tooltip": "native_tail = T8 验收配方（Published LBH 9/4/5）：与一跑同一份网格从 coarse_steps 截断的尾部，精修全程在蒸馏 LoRA 训练网格上，入口 σ 由 coarse_steps 决定（忽略 精修入口σ）。absolute_linear = 旧入口 σ 线性均分（用 精修入口σ）。"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "AV 潜空间",
-        "tooltip": "整条高清 AV 潜空间（含 lk_layout）— 接 AV解码 出片。"
-      }
-    }
-  },
-  "LKH3Composer": {
-    "display_name": "MiniMaxH3 长视频编排（LK）",
-    "description": "一站式长视频编排：全片提示词 + 模型选择 + 分镜收集 + 空白AV模板 合并为一个节点，输出口直供 分段引导/分段采样/二跑分段精修/T8契约/AV解码。",
-    "inputs": {
-      "film_prompt": {
-        "name": "全片提示词",
-        "tooltip": "拼接到每个镜头提示词前面的全片内容（主体定义、风格块、<Picture n> 标签）。留空则不追加。"
-      },
-      "clip_name": {
-        "name": "CLIP模型"
-      },
-      "video_vae_name": {
-        "name": "视频 VAE"
-      },
-      "audio_vae_name": {
-        "name": "音频 VAE"
-      },
-      "aspect": {
-        "name": "宽高比例"
-      },
-      "megapixels": {
-        "name": "百万像素"
-      },
-      "ref_image_size": {
-        "name": "参考素材尺寸"
-      },
-      "audio_mode": {
-        "name": "音频参考模式"
-      },
-      "latent_continue": {
-        "name": "潜空间续接"
-      },
-      "range_start": {
-        "name": "起始镜头"
-      },
-      "range_end": {
-        "name": "结束镜头",
-        "tooltip": "结束镜头。超出已连接分镜数时自动收窄（如激活 4 镜而填 9，自动按 4 执行并写控制台提示）。"
-      },
-      "shot_group_chain": {
-        "name": "分镜序列",
-        "tooltip": "接 分镜组/散点分镜/矩阵分镜台 的「分镜序列」输出（多节点首尾相接）。顺序 = 链上各节点依序展开（分镜 1-8 槽位已移除，链条本身就是顺序）；解除 8 镜上限。"
-      },
-      "carry_source": {},
-      "sharpness_anchor": {
-        "name": "锐度锚",
-        "tooltip": "锐度锚（长片防软化，实测有效）：每镜采样后解码上一镜末帧，作为本镜的附加参考图——时间注意力按上一镜真实锐度匹配，阻断逐镜向软漂移。片级开关，级联/落库锚两种续接模式下都可开启（子集重跑的起跑镜会自动解码上一镜存储尾帧，子集采的镜 = 整片在该位置会采的镜）。改此开关 = 全部镜头缓存换代、重采一次。"
-      },
-      "voice_anchor": {
-        "name": "声音锚",
-        "tooltip": "声音锚（音频版的锐度锚）：每镜把上一镜音频的最响窗解码为附加参考音频（声音身份样本），压制重跑 take 与续拍镜头的音色/语气漂移；尾窗静音时自动向前找最近的说话段，全程静音则不注入。参考已满 3 条独立音频的镜自动让位（丢弃并告警）。改此开关 = 全部镜头缓存换代、重采一次。"
-      },
-      "audio_seam_heal": {
-        "name": "出口音频治愈",
-        "tooltip": "出口音频治愈（修单镜重跑后的语调语气接缝）：编辑重采的出口命中镜做「视频钉死 + 音频重采」——音频头部续接新上游、尾部按静音门钉回锚点（治愈保持续接尾部逐位不变，缓存键/台账/下游全稳定）；尾窗有台词（非静音）时缝顺延到下一镜逐镜治愈，遇静音尾窗/短镜（时长 ≲2.4s，帧格对齐后不足 73 帧）/静音镜/lock 音频镜/片尾收敛。每次治愈 = 该镜一次完整采样步数（视频钉死不重画，但模型仍全程前向）+ 二跑对该镜重精修一次。短镜重跑的出口在下一轮整片跑也会补治愈。改此开关不换代缓存；LK_AUDIO_HEAL=off 整体关闭。"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "分段计划",
-        "tooltip": "分段计划 — 接 分段引导/二跑分段精修/学习型放大 的 segments 输入。"
-      },
-      "1": {
-        "name": "空白AV模板",
-        "tooltip": "整段空白 AV 模板（含 lk_layout）— 接 双钟采样/T8契约 的 av_latent 和 SamplerCustomAdvanced 的 latent_image。"
-      },
-      "2": {
-        "name": "解码设置",
-        "tooltip": "CLIP + 视频 VAE + 音频 VAE 捆绑 — 一根线接本包 分段引导/二跑分段精修/学习型放大/AV 解码 的 解码设置 输入。"
-      }
-    }
-  },
-  "LKH3LoadFirstPass": {
-    "display_name": {
-      "zh": "MiniMaxH3 一跑接力（LK）",
-      "en": "MiniMax-H3 First-Pass Relay (LK)"
-    }
-  },
-  "LKH3DocImport": {
-    "display_name": "MiniMaxH3 文档导入分镜（LK）",
-    "description": "把格式性剧本文档（md/txt/docx）导入分镜台：分镜块→矩阵行，外壳→Composer 全片提示词。导入即结果——文档为唯一权威：行数=文档块数，提示词/时长/外壳以文档覆盖，台面现有行的参考媒体/LoRA/静音标记随导入清除（写入前有确认摘要）。",
-    "inputs": {
-      "import_state": {
-        "name": "导入账本",
-        "tooltip": "面板管理的上次导入记录（来源/时间/目标绑定），勿手改。"
-      },
-      "clear_refs": {
-        "name": "清空分镜参考",
-        "tooltip": "导入时是否清空台面现有行的参考资产（参考图/参考视频/参考音频/首尾帧/LoRA/静音标记）。是（默认）= 全部清除，台面完全以文档为准；否 = 同序号行保留这些资产——修订同一部片的文档时免重传参考。导入全新脚本请保持「是」：否则旧片参考会错挂到新片前 N 行，直接污染条件化。"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "全片提示词",
-        "tooltip": "最近一次成功导入的外壳原文快照（= Composer 的全片提示词 film_prompt，转输入可接；不接线也不影响导入——面板直写 Composer）。未导入时为空。"
-      },
-      "1": {
-        "name": "绑定矩阵台",
-        "tooltip": "绑定声明：接目标 矩阵分镜台 的「文档导入」输入。「导入」沿这根线定位矩阵台并写入其面板分镜；不连线时面板回落到目标下拉。不参与队列数据流（队列时仅回放绑定目标 id）。"
-      }
-    }
-  },
-  "LKH3ShotRehash": {
-    "display_name": "MiniMaxH3 单镜抽卡（LK）",
-    "description": "单镜抽卡（每轮自动新 take）/定格当前/回到初稿——只动表内镜，其余镜缓存全命中。接编排（或上级抽卡节点）的分镜序列。需串在草稿臂与精修臂共同上游——只串草稿臂时，精修臂的审片解码会回落全片。",
-    "inputs": {
-      "segments": {
-        "name": "分镜序列",
-        "tooltip": "接 编排节点（或上级单镜抽卡节点）的 分镜序列 输出。"
-      },
-      "shot_selection": {
-        "name": "重跑镜号表",
-        "tooltip": "管理本轮对分镜的重跑：支持单个与区间混合，如 7,12,14-20（中英文逗号/分号、连字符/破折号/波浪线、全角数字均可）。所选镜按下方模式统一处理；不同镜要不同模式 = 再串一个本节点。镜号 = 链上展开序号（分镜组/散点分镜展开出的镜同样适用）。留空 = 本轮不重跑（其余镜全命中）；数字错误/越界静默忽略。草稿审片节点会自动解码这里列出的镜。"
-      },
-      "mode": {
-        "name": "模式",
-        "tooltip": "抽卡 = 每跑一轮自动换一个新 take（表内镜每轮重采——仅审片迭代时显式选用）；定格当前 = 锁住最近抽中的 take（默认安全档：残留表全命中）；初稿 = 回到原版。"
-      }
-    },
-    "outputs": {
-      "0": {
-        "name": "分镜序列",
-        "tooltip": "应用重掷后的分镜序列 — 接 分段引导/二跑分段精修，或再串下一个单镜抽卡节点。"
-      }
-    }
+ "LKH3Shot": {
+  "display_name": "MiniMaxH3分镜（LK）",
+  "description": "One long-video shot. Media arrives through the link sockets; LoRA rows are managed by the panel.",
+  "inputs": {
+   "duration": {
+    "tooltip": "Shot length in seconds (snapped to the model's frame grid)."
+   },
+   "first_frame": {
+    "tooltip": "Optional first frame."
+   },
+   "last_frame": {
+    "tooltip": "Optional last frame."
+   },
+   "shot_json": {
+    "tooltip": "Per-shot LoRA rows (managed by the panel)"
+   },
+   "group_in": {
+    "name": "分镜序列",
+    "tooltip": "接上一个 分镜 或 分镜组 的「分镜序列」输出——本镜排在序列尾。"
+   }
   }
+ },
+ "LKH3ShotGroup": {
+  "display_name": "MiniMaxH3 分镜组（LK）",
+  "description": "One shot group: up to 3 shots in one node, all reference media uploaded via card buttons (card-button driven — no reference lines).  Each shot can 跟随上游链上下文 (default) or set its own uploads.  Chain groups through group_in/group_out; connect the last group to the composer's 分镜序列 input.",
+  "inputs": {
+   "group_in": {
+    "name": "分镜序列",
+    "tooltip": "链接上一个分镜组的输出（多组首尾相接）。组链传递顺序与参考上下文：各镜「参考」开关默认「继承」，无自己连线/上传时自动取链上就近声明的参考；提示词/LoRA/音频模式/首尾帧等参数永不跨组。"
+   },
+   "group_json": {
+    "tooltip": "Per-shot group state (managed by the panel)"
+   }
+  }
+ },
+ "LKH3ShotMatrix": {
+  "display_name": "MiniMaxH3 矩阵分镜台（LK）",
+  "description": "Whole-film shot matrix in one node: grid tiles + popup editor on the panel.  Mute = soft delete (1s empty stub keeps the shot's position and the film's bundle — cache-safe and reversible); hard delete changes the film identity (segment_count) and re-samples the WHOLE film into a new bundle.",
+  "inputs": {
+   "group_in": {
+    "name": "分镜序列",
+    "tooltip": "链接上一个 分镜/分镜组/矩阵分镜台 的「分镜序列」输出——本台的分镜排在序列尾。"
+   },
+   "doc_bind": {
+    "name": "文档导入",
+    "tooltip": "绑定声明：接 文档导入分镜 的「绑定矩阵台」输出——其「导入写入」按钮沿这根线定位本台并写入面板分镜。仅作绑定，队列时忽略。"
+   },
+   "matrix_json": {
+    "tooltip": "Per-shot matrix state (managed by the panel)"
+   }
+  }
+ },
+ "LKH3AVLearnedUpscale": {
+  "display_name": "MiniMax-H3 AV学习型放大（LK）",
+  "description": "Learned 3D latent resizer driven through the DENSE continuous-coordinate path (phase-corrected grid_sample transport) at the REAL geometric scale. 目标 = 一跑 latent × scale_by — the aspect ratio is closely preserved by construction (even-token snap ⇒ /32-aligned canvas).  Continuous-scale conditioning avoids the concentric-ring artifacts of naive phase-split interpolation (reviewed at 1.2x); the refine pass stays at the familiar working canvas. The forward is temporally chunked per shot by default (per-window VRAM peak, long films never OOM on shot count); chunk_mode=whole keeps the legacy single-pass behavior for A/B.",
+  "inputs": {
+   "av_latent": {
+    "tooltip": "一跑输出的整条嵌套 AV 潜空间（含 lk_layout）。非嵌套或畸形（非 2-part）的 legacy noise_mask 会被丢弃（debug 日志），不做放大。"
+   },
+   "segments": {
+    "name": "分段计划",
+    "tooltip": "接 长视频编排 的 分段计划 输出——提供 lk_layout（分镜对齐窗口）与项目束目录（逐镜放大缓存：重跑时命中则跳过 dense 前向）。未接线时回退固定窗口（旧行为），无缓存。"
+   },
+   "scale_by": {
+    "tooltip": "目标 = 一跑 latent × 此倍数（尺寸自动取偶 → 画布自动 /32，画幅比例基本保持）。H05 已审倍率 = 1.2；连续倍率均可。"
+   },
+   "release_policy": {
+    "tooltip": "offload_after = 推理后权重回 CPU（保留缓存）；clear_after = 连缓存一起清；keep_loaded = 常驻显存。"
+   },
+   "chunk_mode": {
+    "tooltip": "前向分批：segments = 按 lk_layout 分镜边界逐镜前向（默认，显存峰值 O(单镜)，长片不 OOM，GroupNorm 统计每镜一份更贴训练分布）；fixed = 固定窗口；whole = 整片一次（旧行为，供短片 A/B 与逐位复现）。"
+   },
+   "chunk_window": {
+    "tooltip": "固定窗口模式每窗的潜空间帧数（96 窗 ≈ 324 实帧，仍在检查点训练 clip 长度内）；仅 fixed 模式生效，布局漂移回退时也用它。"
+   }
+  },
+  "outputs": {
+   "av_latent": {
+    "name": "AV 潜空间",
+    "tooltip": "放大并换算后的嵌套 AV 潜空间（含更新后的 lk_layout）— 接二跑精修的 av_latent。"
+   },
+   "width": {
+    "name": "宽度"
+   },
+   "height": {
+    "name": "高度"
+   },
+   "report_json": {
+    "name": "报告"
+   }
+  }
+ },
+ "LKH3AVDecode": {
+  "display_name": "MiniMax-H3 AV解码出片（LK）",
+  "description": "Decode + save in one node: unpacks the packed AV latent into frames/audio AND writes the finished MP4 itself (self-saving; no extra save node needed).",
+  "inputs": {
+   "av_latent": {
+    "tooltip": "长视频分段采样（或下游采样链）输出的嵌套 AV 潜空间。本节点自带 mp4 落盘与预览——后面不需要再接任何保存节点。"
+   },
+   "runtime": {
+    "name": "解码设置",
+    "tooltip": "CLIP + 视频/音频 VAE 捆绑 — 从 MiniMaxH3 长视频编排 的 解码设置 连一根线。"
+   },
+   "filename_prefix": {
+    "tooltip": "落盘模式的输出文件名前缀（可含子目录），遵循 ComfyUI 计数命名。"
+   },
+   "crf": {
+    "tooltip": "落盘模式的 H.264 质量（越低画质越好），0 = 无损。"
+   },
+   "decode_mode": {
+    "tooltip": "auto：小片张量出帧，超长片自动替身流式落盘（解码逐位一致、RAM=一个写块、不 OOM）——落盘时图像口为空，成片走 视频(mp4) 口。每条片自动伴生 {成片名}_workflow.png（拖入 ComfyUI 即恢复该工作流）。阈值可用环境变量 LKH3_AV_TENSOR_LIMIT 调整。"
+   },
+   "video_encoder": {
+    "tooltip": "视频编码器。h264_nvenc = NVIDIA 显卡硬件编码（默认：RTX 显卡编码速度约 5-10 倍，4 分钟片约省 7-9 分钟；CRF 值映射为 NVENC 的 -cq，同值画质与 libx264 略有差异，可按需微调）；libx264 = CPU 软编（画质同 CRF 下最佳，追求极致画质时选）。探测失败（无 N 卡/驱动/ffmpeg 不带 nvenc）自动回退 libx264 并告警一次，无需手动处理。"
+   },
+   "decode_scope": {
+    "tooltip": "解码范围。审片 = 自动只解码本轮被重跑的镜（单镜抽卡节点的 重跑镜号表，清单由 runner 盖进 layout——零录入），按自然顺序拼成审片短片（独立命名不碰正式成片），供抽卡迭代快速观察；无重跑镜时告警并回落全片（交付物绝不静默缩水）。成片交付前记得切回 全片解码。"
+   }
+  },
+  "outputs": {
+   "frames": {
+    "name": "图像",
+    "tooltip": "解码后的全部帧（张量模式；落盘模式此口为空——超长片的帧无法整片进内存）。"
+   },
+   "audio": {
+    "name": "音频",
+    "tooltip": "解码后的整段音频。"
+   },
+   "video_mp4": {
+    "name": "视频(mp4)",
+    "tooltip": "成片 mp4（含音轨，输出目录内）——两种模式都交付文件；落盘模式下超长片不占整片内存。"
+   }
+  }
+ },
+ "LKH3LoadFirstPass": {
+  "display_name": "MiniMaxH3 一跑接力（LK）",
+  "description": "Loads the cached first-pass draft from the project bundle as a packed AV latent.",
+  "inputs": {
+   "segments": {
+    "name": "分段计划",
+    "tooltip": "接 MiniMaxH3 长视频编排 的 分段计划 输出——提供项目束目录、镜范围与画布身份。"
+   }
+  },
+  "outputs": {
+   "av_latent": {
+    "name": "AV潜空间",
+    "tooltip": "重建的一跑草稿打包 AV latent（含 lk_layout）——接 学习型放大 的 av_latent，开始接力。"
+   }
+  }
+ },
+ "LKH3SegmentGuider": {
+  "display_name": "MiniMax-H3 分段引导（LK）",
+  "description": "T8-style GUIDER for the first pass: owns the segmented loop (per-shot conditioning + LoRA, latent continuation) and emits its own SAMPLER / SIGMAS contract from the same steps/shifts recipe — one source of truth for the first-pass sampling.  Wire its three outputs (GUIDER/SAMPLER/SIGMAS) into SamplerCustomAdvanced, plus noise from any NOISE primitive and latent_image from the 空白AV模板.",
+  "inputs": {
+   "segments": {
+    "name": "分段计划"
+   },
+   "steps": {
+    "tooltip": "一采步数。pika 官方配方 = 6 步（配合 pika LoRA 已实测参考相似 ~90%）；4 步截断调度（末步 σ0.8→0）会因轨迹分辨率不足使人脸细节解析不出来，表现为参考不像——先确认步数≥6 与 release_clip=false，再排查其它。步数蒸馏 LoRA 只在各自训练窗口内服从 conditioning，超过蒸馏步数 LoRA 先验会逐步压过 conditioning。"
+   },
+   "sampler_name": {
+    "tooltip": "dual_clock_euler = 内置双钟欧拉；选标准采样器名（如 lcm）则切 comfy 原生 FLOW_AV 采样。厂商加速 LoRA 的官方采样器（如 Pika Flex 的 lcm）选标准名即可。"
+   },
+   "scheduler": {
+    "tooltip": "调度表预设，仅当下方 sigmas 未外接时生效。厂商专用调度（如 Pika Flex 的专用 Sigma）不要依赖预设——把它的 Sigma 值放进 ManualSigmas 等节点、接到 SamplerCustomAdvanced 的 sigmas 输入，本包按原样逐镜使用，未来换 LoRA 只改画布不改包。"
+   },
+   "seed_policy": {
+    "tooltip": "increment = 每镜种子+1；fixed = 全部镜头同一种子。基础种子来自 SamplerCustomAdvanced 的噪声原语（RandomNoise 的种子）。"
+   },
+   "context_noise": {
+    "tooltip": "接缝处对续接上下文帧轻度重加噪（推荐 0.1–0.15）：采样器对缝部轻度重净，长片不易缓慢劣化。0 完全保留上一镜尾帧。"
+   },
+   "release_clip": {
+    "tooltip": "保持关闭（默认）：卸载后重新装载 int8 量化的 32B 文本编码器，热重载的量化状态与首次不一致，参考嵌入会退化——表现为首轮参考正常、后续排队参考丢失。开启仅省显存，代价是参考稳定性。"
+   },
+   "runtime": {
+    "name": "解码设置",
+    "tooltip": "CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线即可。未连接时按模型设置名字加载。"
+   }
+  },
+  "outputs": {
+   "sampler": {
+    "name": "sampler",
+    "tooltip": "与本节点 steps/shifts 配套的一采 SAMPLER — 接 SamplerCustomAdvanced 的 sampler。"
+   },
+   "sigmas": {
+    "name": "sigmas",
+    "tooltip": "与本节点 steps/shifts/scheduler 配套的一采调度表 — 接 SamplerCustomAdvanced 的 sigmas。"
+   }
+  }
+ },
+ "LKH3RefineSegments": {
+  "display_name": "MiniMax-H3 二跑分段精修（LK）",
+  "description": "Segmented HD second pass: refines the upscaled whole-film AV latent one shot at a time — per-shot conditioning re-encoded at the upscaled canvas (the HIGH-conditioning equivalent), per-shot LoRA, external refine schedule, first-pass audio kept verbatim.",
+  "inputs": {
+   "av_latent": {
+    "tooltip": "放大后的整条 AV 潜空间（含 lk_layout）— 来自 AV潜空间放大 或学习型放大器，其布局必须与分段计划一致。"
+   },
+   "segments": {
+    "name": "分段计划"
+   },
+   "base_steps": {
+    "tooltip": "完整基础调度的步数（对应 T8 ParityPlan 的 base）。精修步数 = base - coarse。"
+   },
+   "coarse_steps": {
+    "tooltip": "粗采 cutoff：基础调度从第 N 个 σ 起进入精修段（对应 T8 ParityPlan 的 coarse）。精修步数 = base - coarse。"
+   },
+   "sampler_name": {
+    "tooltip": "二采采样器。lcm/标准名 = comfy 原生 FLOW_AV 路由（与一采 pika 官方路由对齐）；dual_clock_euler = 兼容路由。"
+   },
+   "audio_policy": {
+    "tooltip": "keep = 二跑完全保留一采生成的音频（等价 T8 的 legacy_policy）；regenerate = 音频随视频一起精修。"
+   },
+   "release_clip": {
+    "tooltip": "保持关闭（默认）：卸载后重新装载 int8 量化的 32B 文本编码器，热重载的量化状态与首次不一致，参考嵌入会退化。开启仅省显存，代价是参考稳定性。"
+   },
+   "carry_source": {
+    "tooltip": "精修窗口的接缝策略（默认 锚定一采）：anchor = 每窗头取放大草稿的上一镜尾——改一跑某镜后，二跑只重采该镜、其余全部命中，且精修质量不逐镜漂移；chained = 取上一镜精修输出尾（接缝与成片完全连续，但改一镜后下游全部级联重采）；hybrid = 两者混合；none = 不续接（诊断用）。与一跑编排的 续接来源 是两回事：那个管草稿重采范围，这个管精修接缝。"
+   },
+   "context_noise": {
+    "tooltip": "续接头的重加噪强度（等价一采的 Context noise）。精修从中段 σ 起跑，头部若完全锁死（0）属于分布外输入，镜 2 起会闪烁；0.1-0.2 让采样器轻度重净头部。头部会被裁掉、不进成片，调它只影响模型所见。"
+   },
+   "refine_entry_sigma": {
+    "tooltip": "精修入口 σ（绝对值，精确生效）：调度从该 σ 线性降到 0。0.30 恰落在 pika 官方网格的低噪区（~0.333），是蒸馏/加速 LoRA 窗口内的轻度润色；调高到 0.5+ 开始改写纹理，1.0 = 旧截断调度（接近全量重生成，会冲掉参考身份）。噪声来自全片共享的全局噪声场按位置切片，邻镜重建相互关联。"
+   },
+   "carry_blend": {
+    "tooltip": "仅 续接来源=hybrid 生效：续接头 = blend×上一镜精修输出尾部 + (1-blend)×一采放大锚点尾部。1.0 = 纯 chained（接缝最连续，逐镜累积漂移），0.0 = 纯 anchor（零漂移），0.5 兼顾。"
+   },
+   "refine_schedule": {
+    "tooltip": "native_tail = T8 验收配方（Published LBH 9/4/5）：与一跑同一份网格从 coarse_steps 截断的尾部，精修全程在蒸馏 LoRA 训练网格上，入口 σ 由 coarse_steps 决定（忽略 refine_entry_sigma）。absolute_linear = 旧入口 σ 线性均分（用 refine_entry_sigma）。"
+   },
+   "runtime": {
+    "name": "解码设置",
+    "tooltip": "CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线即可。未连接时按模型设置名字加载。"
+   },
+   "noise": {
+    "name": "噪声",
+    "tooltip": "外接 NOISE 原语（贡献每镜种子与噪声生成）。未连接时内置生成。"
+   }
+  },
+  "outputs": {
+   "av_latent": {
+    "name": "AV 潜空间",
+    "tooltip": "整条高清 AV 潜空间（含 lk_layout）— 接 AV解码 出片。"
+   }
+  }
+ },
+ "LKH3Composer": {
+  "display_name": "MiniMaxH3 长视频编排（LK）",
+  "description": "One-stop long-video composer: whole-film prompt, model selection, shot collection, and the empty-AV template in one node.  Feed its outputs to the samplers / 分段引导 / 二跑分段精修 / AV 解码.",
+  "inputs": {
+   "film_prompt": {
+    "tooltip": "拼接到每个镜头提示词前面的全片内容（主体定义、风格块、<Picture n> 标签）。留空则不追加。"
+   },
+   "megapixels": {
+    "tooltip": "画布百万像素：越低越快越省显存（H3 token 随像素线性下降，低 MP 远离窗口上限）。草稿建议 0.05-0.1，满意后改高 MP 重跑成片（MP 变化 = 新 film_identity = 整片重采，属预期）。0.05 以下收益递减：时间维/音频 token 固定成本开始主导。"
+   },
+   "latent_continue": {
+    "tooltip": "Carry the previous shot's latent tail into the next shot."
+   },
+   "range_start": {
+    "tooltip": "First shot to run (1-based, in connection order: 链上各镜依序展开)。"
+   },
+   "range_end": {
+    "tooltip": "Last shot to run (inclusive).  超出实际分镜数时自动收窄。"
+   },
+   "carry_source": {
+    "tooltip": "日常工作流选 anchor：改哪个镜就把 range 设成单镜重跑，之后整片重跑只补采改过的镜，其余全部秒级命中（首次整片会为每个改过的镜补采一次以收敛缓存键，内容与单镜成果一致）。chained：每镜续接上一镜本轮输出——改任意镜，其后所有镜级联重采（适合整片推翻重来的场合）。anchor 的代价：改动的镜与下一镜之间相当于一个剪辑点（动作可能不衔接）。重建锚点：删除项目束里的 seg*_anchor.safetensors。"
+   },
+   "sharpness_anchor": {
+    "tooltip": "锐度锚（防逐镜软化，建议开）：每镜把上一镜末帧解码为附加参考图；anchor/chained 两种续接模式下都可开。改此开关 = 全部镜头缓存换代重采一次。"
+   },
+   "voice_anchor": {
+    "tooltip": "声音锚（音频版的锐度锚）：每镜把上一镜音频的最响窗解码为附加参考音频（声音身份样本），压制重跑 take 与续拍镜头的音色/语气漂移。参考已满 3 条音频的镜自动让位（丢弃并告警）。改此开关 = 全部镜头缓存换代重采一次。"
+   },
+   "audio_seam_heal": {
+    "tooltip": "出口音频治愈（修单镜重跑后的语调语气接缝）：编辑重采的出口命中镜做「视频钉死 + 音频重采」——音频头部续接新上游、尾部按静音门钉回锚点，缝不再下传；尾窗有台词（非静音）时缝顺延到下一镜逐镜治愈，遇静音尾窗/短镜（时长 ≲2.4s，帧格对齐后不足 73 帧）/静音镜/lock 音频镜/片尾收敛。每次治愈 = 该镜一次完整采样步数（视频钉死不重画，但模型仍全程前向）+ 二跑对该镜重精修一次。改此开关不换代缓存。LK_AUDIO_HEAL=off 可整体关闭。"
+   },
+   "shot_group_chain": {
+    "name": "分镜序列",
+    "tooltip": "分镜序列：接 分镜组/散点分镜/矩阵分镜台 的「分镜序列」输出（多节点首尾相接）。顺序 = 链上各镜依序展开，无镜数上限。"
+   }
+  },
+  "outputs": {
+   "av_template": {
+    "name": "空白AV模板",
+    "tooltip": "整段空白 AV 模板（含 lk_layout）— 接 双钟采样/T8契约 的 av_latent 和 SamplerCustomAdvanced 的 latent_image。"
+   },
+   "runtime": {
+    "name": "解码设置",
+    "tooltip": "CLIP + 视频 VAE + 音频 VAE 捆绑 — 一根线接本包 分段引导/二跑分段精修/学习型放大/AV 解码 的 解码设置 输入。"
+   }
+  }
+ },
+ "LKH3ShotRehash": {
+  "display_name": "MiniMaxH3 单镜抽卡（LK）",
+  "description": "Per-shot take reroll for the LK long-video pipeline: pick a shot, gacha new takes automatically, freeze the one you like, or revert to the original. Everything else stays cache-hit. Chain it upstream of BOTH the draft arm and the refine arm — if only the draft arm sees it, the refine arm's review decode falls back to the whole film.",
+  "inputs": {
+   "segments": {
+    "name": "分段计划",
+    "tooltip": "接 编排节点（或上级单镜抽卡节点）的 分段计划 输出。"
+   },
+   "shot_selection": {
+    "name": "重跑镜号表",
+    "tooltip": "管理本轮对分镜的重跑：支持单个与区间混合，如 7,12,14-20（中英文逗号/分号、连字符/破折号/波浪线、全角数字均可）。所选镜按下方模式统一处理；不同镜要不同模式 = 再串一个本节点。镜号 = 链上展开序号（分镜组/散点分镜展开出的镜同样适用）。留空 = 本轮不重跑（其余镜全命中）；数字错误/越界静默忽略。草稿审片节点会自动解码这里列出的镜。"
+   },
+   "mode": {
+    "tooltip": "抽卡 = 每跑一轮自动换一个新 take（表内镜每轮重采——仅审片迭代时显式选用）；定格当前 = 锁住最近抽中的 take（默认安全档：残留表全命中）；初稿 = 回到原版。"
+   }
+  }
+ },
+ "LKH3DocImport": {
+  "display_name": "MiniMaxH3 文档导入分镜（LK）",
+  "description": "Import a formatted script document (md/txt/docx) into the shot matrix: blocks -> matrix rows, shell -> Composer film_prompt.  Import is the result - the document is the single authority: row count = doc blocks; prompt/duration/shell are overwritten from the document.  清空分镜参考=否 keeps same-position rows' reference media (revised-script workflow).",
+  "inputs": {
+   "import_state": {
+    "tooltip": "Import ledger (managed by the panel)"
+   },
+   "clear_refs": {
+    "tooltip": "导入时是否清空台面现有行的参考资产（参考图/参考视频/参考音频/首尾帧/LoRA/静音标记）。是（默认）= 全部清除，台面完全以文档为准；否 = 同序号行保留这些资产——修订同一部片的文档时免重传参考。导入全新脚本请保持「是」：否则旧片参考会错挂到新片前 N 行，直接污染条件化。"
+   }
+  },
+  "outputs": {
+   "doc_bind": {
+    "name": "绑定矩阵台",
+    "tooltip": "绑定声明：接目标 矩阵分镜台 的「文档导入」输入。「导入写入」沿这根线定位矩阵台并写入其面板分镜；不连线时面板回落到目标下拉。不参与队列数据流（队列时仅回放绑定目标 id）。"
+   }
+  }
+ }
 }

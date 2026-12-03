@@ -595,7 +595,7 @@ class MiniMaxH3DualClockSamplerGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3DualClockSampler",
-            display_name="MiniMax-H3 双钟采样（LK）",
+            display_name="MiniMax-H3 Dual-Clock Sampling (LK)",
             category="LK/MiniMax H3 Integration",
             description=(
                 "Patches the model with the MiniMax H3 AV dual-clock model sampling "
@@ -606,7 +606,9 @@ class MiniMaxH3DualClockSamplerGH(io.ComfyNode):
                 io.Model.Input("model"),
                 io.Latent.Input(
                     "av_latent",
-                    tooltip="嵌套 AV 潜空间（决定布局/关键帧补丁与音频钟校验）。接长视频采样输出的 av_latent，或放大后的二跑潜空间。",
+                    tooltip="Nested AV latent (determines the layout/keyframe patches and the "
+                            "audio-clock validation). Connect the av_latent output of the "
+                            "long-video sampler, or the upscaled second-pass latent.",
                 ),
                 io.Int.Input("steps", default=4, min=1, max=1000),
                 io.Float.Input("shift_video", default=12.0, min=0.01, max=100.0, step=0.01),
@@ -617,15 +619,18 @@ class MiniMaxH3DualClockSamplerGH(io.ComfyNode):
             outputs=[
                 io.Model.Output(
                     "model", display_name="model",
-                    tooltip="打上 AV 双钟/FLOW_AV 采样补丁的模型 — 接 comfy-core BasicGuider 的 model 输入。",
+                    tooltip="Model patched with AV dual-clock/FLOW_AV sampling — connect to the "
+                            "comfy-core BasicGuider model input.",
                 ),
                 io.Sampler.Output(
                     "sampler", display_name="sampler",
-                    tooltip="标准 SAMPLER 原语 — 接 SamplerCustomAdvanced 的 sampler 输入。",
+                    tooltip="Standard SAMPLER primitive — connect to the SamplerCustomAdvanced "
+                            "sampler input.",
                 ),
                 io.Sigmas.Output(
                     "sigmas", display_name="sigmas",
-                    tooltip="完整调度表（sigma[0]=max -> sigma[-1]=0）— 接 SamplerCustomAdvanced 的 sigmas 输入。",
+                    tooltip="Full sigma schedule (sigma[0]=max -> sigma[-1]=0) — connect to the "
+                            "SamplerCustomAdvanced sigmas input.",
                 ),
             ],
         )

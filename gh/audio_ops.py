@@ -460,10 +460,11 @@ def _choose_decode_mode(mode: str, buffer_bytes: int) -> str:
                 raw, DEFAULT_TENSOR_LIMIT,
             )
     # limit ≤ 0 = 不设张量上限（auto 恒走流式落盘）——合法的强制落盘用法
+    # 值同时接受旧中文画布值（2026-12-04 combo 值英文化后的存量 widgets_values）
     m = str(mode or "")
-    if m.startswith("张量"):
+    if m.startswith(("张量", "Tensor")):
         return "tensor"
-    if m.startswith("落盘"):
+    if m.startswith(("落盘", "Disk")):
         return "file"
     return "tensor" if buffer_bytes <= limit else "file"
 
@@ -1277,7 +1278,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="LKH3AVDecode",
-            display_name="MiniMax-H3 AV解码出片（LK）",
+            display_name="MiniMax-H3 AV Decode & Save (LK)",
             category="LK/MiniMax H3 Integration",
             # is_output_node：本节点即保存器（自带 mp4 落盘 + 节点内预览）——
             # 没有它，下游无消费者时整节点被惰性求值跳过，队列也会报
@@ -1287,59 +1288,59 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             inputs=[
                 io.Latent.Input(
                     "av_latent",
-                    tooltip="长视频分段采样（或下游采样链）输出的嵌套 AV 潜空间。本节点自带 mp4 落盘与预览——后面不需要再接任何保存节点。",
+                    tooltip="The nested AV latent output by segmented long-video sampling (or a downstream sampling chain). This node streams the mp4 to disk and previews it itself — no save node is needed downstream.",
                 ),
                 io.Custom(RUNTIME_TYPE).Input(
-                    "runtime", display_name="解码设置",
-                    tooltip="CLIP + 视频/音频 VAE 捆绑 — 从 MiniMaxH3 长视频编排 的 解码设置 连一根线。",
+                    "runtime", display_name="Decode Settings",
+                    tooltip="CLIP + video/audio VAE bundle — connect one wire from MiniMaxH3 Composer's Decode Settings.",
                 ),
                 io.String.Input(
                     "filename_prefix", default="LK_H3/MiniMaxH3",
-                    tooltip="落盘模式的输出文件名前缀（可含子目录），遵循 ComfyUI 计数命名。",
+                    tooltip="Output filename prefix in stream-to-disk mode (may include subdirectories), following ComfyUI's counter naming.",
                 ),
                 io.Int.Input(
                     "crf", default=18, min=0, max=51, step=1,
-                    tooltip="落盘模式的 H.264 质量（越低画质越好），0 = 无损。",
+                    tooltip="H.264 quality in stream-to-disk mode (lower = better quality), 0 = lossless.",
                 ),
                 io.Combo.Input(
                     "decode_mode",
-                    options=["auto（默认：小片出帧，超长片自动落盘）", "张量（强制出帧）", "落盘（强制 mp4 流式）"],
-                    default="auto（默认：小片出帧，超长片自动落盘）",
-                    tooltip="auto：小片张量出帧，超长片自动替身流式落盘（解码逐位一致、RAM=一个写块、不 OOM）——"
-                            "落盘时图像口为空，成片走 视频(mp4) 口。每条片自动伴生 {成片名}_workflow.png（拖入 ComfyUI 即恢复该工作流）。"
-                            "阈值可用环境变量 LKH3_AV_TENSOR_LIMIT 调整。",
+                    options=["Auto (short → frames, long → stream to mp4)", "Tensor (force frames)", "Disk (force mp4 streaming)"],
+                    default="Auto (short → frames, long → stream to mp4)",
+                    tooltip="auto: short clips decode to frame tensors; extra-long films automatically fall back to streaming to disk (bit-identical decode, RAM = one write block, no OOM) — "
+                            "in disk mode the images output stays empty and the final cut goes out through the Video (mp4) output. Each clip automatically gets a companion {<final cut name>}_workflow.png (drag it into ComfyUI to restore that workflow). "
+                            "The threshold can be tuned via the LKH3_AV_TENSOR_LIMIT environment variable.",
                 ),
                 io.Combo.Input(
                     "video_encoder",
-                    options=["h264_nvenc（NVIDIA 硬编，速度优先）", "libx264（CPU，画质优先）"],
-                    default="h264_nvenc（NVIDIA 硬编，速度优先）",
-                    tooltip="视频编码器。h264_nvenc = NVIDIA 显卡硬件编码（默认：RTX 显卡编码速度约 5-10 倍，"
-                            "4 分钟片约省 7-9 分钟；CRF 值映射为 NVENC 的 -cq，同值画质与 libx264 略有差异，可按需微调）；"
-                            "libx264 = CPU 软编（画质同 CRF 下最佳，追求极致画质时选）。探测失败（无 N 卡/驱动/"
-                            "ffmpeg 不带 nvenc）自动回退 libx264 并告警一次，无需手动处理。",
+                    options=["h264_nvenc (NVIDIA GPU, speed-first)", "libx264 (CPU, quality-first)"],
+                    default="h264_nvenc (NVIDIA GPU, speed-first)",
+                    tooltip="Video encoder. h264_nvenc = NVIDIA GPU hardware encoding (default: on RTX cards it encodes roughly 5-10x faster — "
+                            "about 7-9 minutes saved on a 4-minute film; the CRF value maps to NVENC's -cq, and image quality at the same value differs slightly from libx264, fine-tune as needed); "
+                            "libx264 = CPU software encoding (best quality at the same CRF; pick it when chasing maximum quality). If probing fails (no NVIDIA card / no driver / "
+                            "an ffmpeg without nvenc), it automatically falls back to libx264 with a single warning — no manual action needed.",
                 ),
                 io.Combo.Input(
                     "decode_scope",
-                    options=["全片解码（默认）", "审片解码（仅本轮重跑镜）"],
-                    default="全片解码（默认）",
-                    tooltip="解码范围。审片 = 自动只解码本轮被重跑的镜（单镜抽卡节点的 重跑镜号表，"
-                            "清单由 runner 盖进 layout——零录入），按自然顺序拼成审片短片（独立命名不碰正式成片），"
-                            "供抽卡迭代快速观察；无重跑镜时告警并回落全片（交付物绝不静默缩水）。"
-                            "成片交付前记得切回 全片解码。",
+                    options=["Full film (default)", "Review (rerolled shots only)"],
+                    default="Full film (default)",
+                    tooltip="Decode scope. review = automatically decodes only the shots rerun this round (the single-shot reroll node's rerun-shot list — "
+                            "the runner stamps it into the layout, zero manual entry), assembling them in natural order into a review clip (named independently, never touches the official final cut) "
+                            "for quick inspection during reroll iterations; if no shots were rerun, it warns and falls back to the full film (deliverables are never silently shrunk). "
+                            "Remember to switch back to full-film decode before delivering the final cut.",
                 ),
             ],
             outputs=[
                 io.Image.Output(
-                    "frames", display_name="图像",
-                    tooltip="解码后的全部帧（张量模式；落盘模式此口为空——超长片的帧无法整片进内存）。",
+                    "frames", display_name="Images",
+                    tooltip="All decoded frames (tensor mode; in stream-to-disk mode this output is empty — an extra-long film's frames cannot fit in memory in one piece).",
                 ),
                 io.Audio.Output(
-                    "audio", display_name="音频",
-                    tooltip="解码后的整段音频。",
+                    "audio", display_name="Audio",
+                    tooltip="The decoded audio track.",
                 ),
                 io.Video.Output(
-                    "video_mp4", display_name="视频(mp4)",
-                    tooltip="成片 mp4（含音轨，输出目录内）——两种模式都交付文件；落盘模式下超长片不占整片内存。",
+                    "video_mp4", display_name="Video (mp4)",
+                    tooltip="The final-cut mp4 (with audio track, in the output directory) — both modes deliver a file; in stream-to-disk mode an extra-long film never occupies whole-film memory.",
                 ),
             ],
         )
@@ -1361,7 +1362,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
         # 无重跑镜 → 告警回落全片：交付物绝不静默缩水。
         av_latent = _apply_runtime_layout(av_latent, runtime)
         _layout_in = (av_latent.get("lk_layout") if isinstance(av_latent, dict) else None) or {}
-        if str(decode_scope or "").startswith("审片"):
+        if str(decode_scope or "").startswith(("审片", "Review")):
             _rehashed = [int(n) for n in (_layout_in.get("rehashed") or [])]
             if not _rehashed:
                 logging.warning(

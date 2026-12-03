@@ -308,11 +308,21 @@ finally:
 import gh.nodes as _nodes
 
 _modes = _nodes._REHASH_MODES
-check('三模式 value 键原样', list(_modes.keys()) == ['抽卡（每轮自动新 take）', '定格当前 take', '初稿（回到原版）'])
+check('三模式英文键原样（2026-12-04 i18n）',
+      list(_modes.keys()) == ['Reroll (new take every run)', 'Freeze current take', 'Original take (revert)'])
+check('旧中文三键进 LEGACY 兼容表（存量画布零失效）',
+      getattr(_nodes, '_REHASH_MODES_LEGACY', {})
+      == {'抽卡（每轮自动新 take）': 2, '定格当前 take': 1, '初稿（回到原版）': 0})
+check('新表不含中文键（下拉列表全英文）',
+      not any(any('\u4e00' <= ch <= '\u9fff' for ch in k) for k in _modes))
 _src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'gh', 'nodes.py'),
             encoding='utf-8').read()
-check('schema 默认 = 定格当前 take', 'default="定格当前 take"' in _src)
-check('旧默认串不再出现在 schema default', 'default="抽卡（每轮自动新 take）"' not in _src)
+check('schema 默认 = Freeze current take', 'default="Freeze current take"' in _src)
+check('旧默认串（中英）都不再出现在 schema default',
+      'default="抽卡（每轮自动新 take）"' not in _src
+      and 'default="Reroll (new take every run)"' not in _src)
+check('消费者识别旧中文模式值（LEGACY 回退在位）',
+      '_REHASH_MODES_LEGACY.get(mode)' in _src)
 check('docstring 已记默认档定案', '默认 = 定格' in _src)
 
 
