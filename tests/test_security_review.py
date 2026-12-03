@@ -42,6 +42,54 @@ check("白名单内服务商主机放行", c["api_url"] == "https://www.runningh
 c = _normalize_config({"provider": "openai"})
 check("不传 api_url → provider 内置端点", c["api_url"].startswith("https://api.openai.com"))
 
+# 深审加固样例（2026-12-04）：scheme 钉 https + 经典混淆向量逐个钉守
+c = _normalize_config({"provider": "openai", "api_url": "http://api.openai.com/v1"})
+check("白名单主机走明文 http → 回落（Bearer key 不裸奔）",
+      c["api_url"].startswith("https://api.openai.com") and c["api_url"] != "http://api.openai.com/v1")
+c = _normalize_config({"provider": "openai", "api_url": "https://api.openai.com@evil.com/v1"})
+check("userinfo 混淆（@evil.com）→ 回落", "evil" not in c["api_url"])
+c = _normalize_config({"provider": "openai", "api_url": "https://api.openai.com.evil.com/v1"})
+check("后缀伪装子域 → 回落", "evil" not in c["api_url"])
+c = _normalize_config({"provider": "openai", "api_url": "https://api.openai.com.:8443/v1"})
+check("尾点+任意端口 → 回落（fail-closed）", "8443" not in c["api_url"])
+c = _normalize_config({"provider": "openai", "api_url": "ftp://api.openai.com/x"})
+check("非 https scheme → 回落", c["api_url"].startswith("https://"))
+c = _normalize_config({"provider": "openai", "api_url": "https://api.openai.com:8443/v1"})
+check("白名单主机 https 非默认端口 → 回落（端口钉 443）",
+      "8443" not in c["api_url"] and c["api_url"].startswith("https://api.openai.com"))
+
+# ── ①b LK_PROMPT_API_HOSTS 知情逃生口（2026-12-04 用户拍板）──────────
+_orig_env = os.environ.get("LK_PROMPT_API_HOSTS")
+os.environ["LK_PROMPT_API_HOSTS"] = "localhost, 192.168.1.10;my-gateway.home.lan"
+try:
+    c = _normalize_config({"provider": "openai", "api_url": "http://localhost:8188/v1"})
+    check("逃生口：自建明文 http 端点放行（scheme/端口钉解除）",
+          c["api_url"] == "http://localhost:8188/v1")
+    c = _normalize_config({"provider": "openai", "api_url": "https://192.168.1.10:8443/v1"})
+    check("逃生口：https 任意端口自建端点放行",
+          c["api_url"] == "https://192.168.1.10:8443/v1")
+    c = _normalize_config({"provider": "openai", "api_url": "http://my-gateway.home.lan/api"})
+    check("逃生口：分隔符解析（空白/分号）正常放行",
+          c["api_url"] == "http://my-gateway.home.lan/api")
+    c = _normalize_config({"provider": "openai", "api_url": "http://evil.com/x"})
+    check("逃生口：未加白主机仍回落", "evil" not in c["api_url"])
+    c = _normalize_config({"provider": "openai", "api_url": "http://localhost.evil.com/x"})
+    check("逃生口：后缀伪装不命中（精确主机名匹配）", "evil" not in c["api_url"])
+    os.environ["LK_PROMPT_API_HOSTS"] = "localhost, http://evil.com, bad@token, x:8188"
+    c = _normalize_config({"provider": "openai", "api_url": "http://evil.com/x"})
+    check("逃生口：带 scheme/userinfo/端口的 token 不认（防书写歧义）",
+          "evil" not in c["api_url"])
+    c = _normalize_config({"provider": "openai", "api_url": "ftp://localhost/f"})
+    check("逃生口：非 http/https scheme 仍拒", c["api_url"].startswith("https://api.openai.com"))
+finally:
+    if _orig_env is None:
+        os.environ.pop("LK_PROMPT_API_HOSTS", None)
+    else:
+        os.environ["LK_PROMPT_API_HOSTS"] = _orig_env
+check("逃生口：env 还原后 localhost 回到回落态",
+      "localhost" not in _normalize_config(
+          {"provider": "openai", "api_url": "http://localhost:8188/v1"})["api_url"])
+
 # ── ② _resolve_input_file 路径门 ─────────────────────────────────────
 tmp_in = tempfile.mkdtemp(prefix="lk_sec_input_")
 orig_input = folder_paths.get_input_directory
@@ -52,8 +100,12 @@ try:
         try:
             _resolve_input_file(bad)
             check(f"拒绝 {bad!r}", False)
-        except (ValueError, FileNotFoundError):
+        except ValueError:
+            # 只认 ValueError（字符串门在碰文件系统之前抛）——若门被删，
+            # 这些坏值会以 FileNotFoundError 形态漏过，守卫必须红。
             check(f"拒绝 {bad!r}", True)
+        except FileNotFoundError:
+            check(f"拒绝 {bad!r}（字符串门未拦，落到 FS 层）", False)
     probe = os.path.join(tmp_in, "ok.mp4")
     open(probe, "wb").close()
     got = _resolve_input_file("ok.mp4")
@@ -83,6 +135,28 @@ try:
     check("束根下绝对子目录正常建束", made is not None and str(made["dir"]).startswith(str(root)))
 finally:
     folder_paths.get_output_directory = orig_out
+
+# ── ④ LK_BUNDLE_ROOT 逃生舱（2026-12-04 深审修复钉守）：重定位根必须被
+# 包含检查认账（composer 与 resolve_bundle 同一事实源）——曾各写一份导致
+# 跨盘重定位后 ValueError → 缓存静默全关。
+tmp_reloc = tempfile.mkdtemp(prefix="lk_sec_reloc_")
+orig_env = os.environ.get("LK_BUNDLE_ROOT")
+orig_out2 = folder_paths.get_output_directory
+folder_paths.get_output_directory = lambda: tmp_out
+os.environ["LK_BUNDLE_ROOT"] = tmp_reloc
+try:
+    check("env 根生效（单一事实源）",
+          _default_bundle_root() == os.path.abspath(tmp_reloc))
+    made = resolve_bundle(os.path.join(tmp_reloc, "filmcd34"), {"a": 1})
+    check("env 根下建束不再被默认根包含检查拒绝", made is not None)
+    made2 = resolve_bundle(os.path.join(tmp_out, "LK_H3_projects", "filmcd34"), {"a": 1})
+    check("默认根下路径在 env 根重定位后被拒（env 是唯一根）", made2 is None)
+finally:
+    if orig_env is None:
+        os.environ.pop("LK_BUNDLE_ROOT", None)
+    else:
+        os.environ["LK_BUNDLE_ROOT"] = orig_env
+    folder_paths.get_output_directory = orig_out2
 
 print("ALL TESTS PASSED" if ok else "TESTS FAILED")
 sys.exit(0 if ok else 1)

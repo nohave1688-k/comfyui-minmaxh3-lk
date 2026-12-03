@@ -18,6 +18,48 @@
    "group_in": {
     "name": "分镜序列",
     "tooltip": "接上一个 分镜 或 分镜组 的「分镜序列」输出——本镜排在序列尾。"
+   },
+   "prompt": {
+    "name": "提示词"
+   },
+   "ref_image_1": {
+    "name": "图片 1"
+   },
+   "ref_image_2": {
+    "name": "图片 2"
+   },
+   "ref_image_3": {
+    "name": "图片 3"
+   },
+   "ref_image_4": {
+    "name": "图片 4"
+   },
+   "ref_image_5": {
+    "name": "图片 5"
+   },
+   "ref_image_6": {
+    "name": "图片 6"
+   },
+   "ref_video_1": {
+    "name": "视频 1"
+   },
+   "ref_video_2": {
+    "name": "视频 2"
+   },
+   "ref_audio_1": {
+    "name": "音频 1"
+   },
+   "ref_audio_2": {
+    "name": "音频 2"
+   },
+   "ref_audio_3": {
+    "name": "音频 3"
+   }
+  },
+  "outputs": {
+   "0": {
+    "name": "分镜序列",
+    "tooltip": "单镜链（值 = 本镜 1 镜的组链）。接 分镜组 的 上游分镜组 或 Composer 的 分镜序列——散点直插组链。"
    }
   }
  },
@@ -31,6 +73,12 @@
    },
    "group_json": {
     "tooltip": "Per-shot group state (managed by the panel)"
+   }
+  },
+  "outputs": {
+   "0": {
+    "name": "分镜序列",
+    "tooltip": "上游链 + 本组活动分镜。接到 Composer 的「分镜序列」口，或下一个分镜组的 上游分镜组。"
    }
   }
  },
@@ -48,6 +96,12 @@
    },
    "matrix_json": {
     "tooltip": "Per-shot matrix state (managed by the panel)"
+   }
+  },
+  "outputs": {
+   "0": {
+    "name": "分镜序列",
+    "tooltip": "上游链 + 本台分镜（静音镜以 1 秒空镜占位）。接到 Composer 的「分镜序列」口，或上一镜/组的 分镜序列。"
    }
   }
  },
@@ -73,21 +127,37 @@
    },
    "chunk_window": {
     "tooltip": "固定窗口模式每窗的潜空间帧数（96 窗 ≈ 324 实帧，仍在检查点训练 clip 长度内）；仅 fixed 模式生效，布局漂移回退时也用它。"
+   },
+   "model_name": {
+    "name": "放大模型",
+    "tooltip": "latent_upscale_models 目录下的 H3 放大检查点。"
+   },
+   "precision": {
+    "name": "精度",
+    "options": {
+     "fp16": "fp16",
+     "bf16": "bf16",
+     "fp32": "fp32"
+    }
    }
   },
   "outputs": {
-   "av_latent": {
+   "0": {
     "name": "AV 潜空间",
     "tooltip": "放大并换算后的嵌套 AV 潜空间（含更新后的 lk_layout）— 接二跑精修的 av_latent。"
    },
-   "width": {
+   "1": {
     "name": "宽度"
    },
-   "height": {
+   "2": {
     "name": "高度"
    },
-   "report_json": {
+   "3": {
     "name": "报告"
+   },
+   "4": {
+    "name": "分段计划",
+    "tooltip": "放大 hop 后的分段计划（us 键已重盖）— 接二跑精修/AV 解码的 segments。"
    }
   }
  },
@@ -119,15 +189,15 @@
    }
   },
   "outputs": {
-   "frames": {
+   "0": {
     "name": "图像",
     "tooltip": "解码后的全部帧（张量模式；落盘模式此口为空——超长片的帧无法整片进内存）。"
    },
-   "audio": {
+   "1": {
     "name": "音频",
     "tooltip": "解码后的整段音频。"
    },
-   "video_mp4": {
+   "2": {
     "name": "视频(mp4)",
     "tooltip": "成片 mp4（含音轨，输出目录内）——两种模式都交付文件；落盘模式下超长片不占整片内存。"
    }
@@ -143,9 +213,13 @@
    }
   },
   "outputs": {
-   "av_latent": {
+   "0": {
     "name": "AV潜空间",
     "tooltip": "重建的一跑草稿打包 AV latent（含 lk_layout）——接 学习型放大 的 av_latent，开始接力。"
+   },
+   "1": {
+    "name": "分段计划",
+    "tooltip": "一跑接力重建的分段计划 — 接下游 segments 输入。"
    }
   }
  },
@@ -177,14 +251,30 @@
    "runtime": {
     "name": "解码设置",
     "tooltip": "CLIP + 视频/音频 VAE 捆绑 — 从 长视频编排 的 解码设置 连一根线即可。未连接时按模型设置名字加载。"
+   },
+   "model": {
+    "name": "模型"
+   },
+   "shift_video": {
+    "name": "视频偏移"
+   },
+   "shift_audio": {
+    "name": "音频偏移"
+   },
+   "free_between_segments": {
+    "name": "分段间释放缓存"
    }
   },
   "outputs": {
-   "sampler": {
+   "0": {
+    "name": "GUIDER",
+    "tooltip": "分段引导对象 — 接 SamplerCustomAdvanced 的 guider。"
+   },
+   "1": {
     "name": "sampler",
     "tooltip": "与本节点 steps/shifts 配套的一采 SAMPLER — 接 SamplerCustomAdvanced 的 sampler。"
    },
-   "sigmas": {
+   "2": {
     "name": "sigmas",
     "tooltip": "与本节点 steps/shifts/scheduler 配套的一采调度表 — 接 SamplerCustomAdvanced 的 sigmas。"
    }
@@ -237,10 +327,22 @@
    "noise": {
     "name": "噪声",
     "tooltip": "外接 NOISE 原语（贡献每镜种子与噪声生成）。未连接时内置生成。"
+   },
+   "model": {
+    "name": "模型"
+   },
+   "shift_video": {
+    "name": "视频偏移"
+   },
+   "shift_audio": {
+    "name": "音频偏移"
+   },
+   "free_between_segments": {
+    "name": "分段间释放缓存"
    }
   },
   "outputs": {
-   "av_latent": {
+   "0": {
     "name": "AV 潜空间",
     "tooltip": "整条高清 AV 潜空间（含 lk_layout）— 接 AV解码 出片。"
    }
@@ -254,10 +356,12 @@
     "tooltip": "拼接到每个镜头提示词前面的全片内容（主体定义、风格块、<Picture n> 标签）。留空则不追加。"
    },
    "megapixels": {
-    "tooltip": "画布百万像素：越低越快越省显存（H3 token 随像素线性下降，低 MP 远离窗口上限）。草稿建议 0.05-0.1，满意后改高 MP 重跑成片（MP 变化 = 新 film_identity = 整片重采，属预期）。0.05 以下收益递减：时间维/音频 token 固定成本开始主导。"
+    "tooltip": "画布百万像素：越低越快越省显存（H3 token 随像素线性下降，低 MP 远离窗口上限）。草稿建议 0.05-0.1，满意后改高 MP 重跑成片（MP 变化 = 新 film_identity = 整片重采，属预期）。0.05 以下收益递减：时间维/音频 token 固定成本开始主导。",
+    "name": "百万像素"
    },
    "latent_continue": {
-    "tooltip": "Carry the previous shot's latent tail into the next shot."
+    "name": "潜空间续接",
+    "tooltip": "把上一镜的潜空间尾部续接进下一镜（镜头相接的连续性机制）。"
    },
    "range_start": {
     "tooltip": "First shot to run (1-based, in connection order: 链上各镜依序展开)。"
@@ -280,14 +384,36 @@
    "shot_group_chain": {
     "name": "分镜序列",
     "tooltip": "分镜序列：接 分镜组/散点分镜/矩阵分镜台 的「分镜序列」输出（多节点首尾相接）。顺序 = 链上各镜依序展开，无镜数上限。"
+   },
+   "clip_name": {
+    "name": "CLIP模型"
+   },
+   "video_vae_name": {
+    "name": "视频 VAE"
+   },
+   "audio_vae_name": {
+    "name": "音频 VAE"
+   },
+   "aspect": {
+    "name": "宽高比例"
+   },
+   "ref_image_size": {
+    "name": "参考素材尺寸"
+   },
+   "audio_mode": {
+    "name": "音频参考模式"
    }
   },
   "outputs": {
-   "av_template": {
+   "0": {
+    "name": "分段计划",
+    "tooltip": "分段计划 — 接 分段引导/二跑分段精修/学习型放大 的 segments 输入。"
+   },
+   "1": {
     "name": "空白AV模板",
     "tooltip": "整段空白 AV 模板（含 lk_layout）— 接 双钟采样/T8契约 的 av_latent 和 SamplerCustomAdvanced 的 latent_image。"
    },
-   "runtime": {
+   "2": {
     "name": "解码设置",
     "tooltip": "CLIP + 视频 VAE + 音频 VAE 捆绑 — 一根线接本包 分段引导/二跑分段精修/学习型放大/AV 解码 的 解码设置 输入。"
    }
@@ -308,6 +434,12 @@
    "mode": {
     "tooltip": "抽卡 = 每跑一轮自动换一个新 take（表内镜每轮重采——仅审片迭代时显式选用）；定格当前 = 锁住最近抽中的 take（默认安全档：残留表全命中）；初稿 = 回到原版。"
    }
+  },
+  "outputs": {
+   "0": {
+    "name": "分段计划",
+    "tooltip": "应用重掷后的分段计划 — 接 分段引导/二跑分段精修，或再串下一个单镜抽卡节点。"
+   }
   }
  },
  "LKH3DocImport": {
@@ -322,7 +454,11 @@
    }
   },
   "outputs": {
-   "doc_bind": {
+   "0": {
+    "name": "全片提示词",
+    "tooltip": "最近一次成功导入的外壳原文快照（film_prompt 转输入可接；不接线也不影响导入——面板直写 Composer）。未导入时为空。"
+   },
+   "1": {
     "name": "绑定矩阵台",
     "tooltip": "绑定声明：接目标 矩阵分镜台 的「文档导入」输入。「导入写入」沿这根线定位矩阵台并写入其面板分镜；不连线时面板回落到目标下拉。不参与队列数据流（队列时仅回放绑定目标 id）。"
    }

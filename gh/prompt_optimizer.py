@@ -414,21 +414,55 @@ def _allowed_api_hosts() -> set:
 _ALLOWED_API_HOSTS = _allowed_api_hosts()
 
 
+def _extra_api_hosts() -> set:
+    """用户知情逃生口（2026-12-04 用户拍板）：`LK_PROMPT_API_HOSTS` 环境变量
+    追加自建端点主机（逗号/分号/空白分隔，纯主机名或 IP——不带 scheme、端口、
+    路径、userinfo；违规 token 静默忽略）。内置服务商主机保持 https+443 钉；
+    用户追加主机解除 scheme/端口钉（本地 llama.cpp / one-api 网关多为明文
+    http——不解除则逃生口形同虚设），仅放行 http/https 两 scheme。
+    机器主人的显式配置≠请求体可指意的值，在 SSRF 威胁模型之外；风险自负
+    （把云元数据地址加进来自荐出去是用户自己的决定）。每次调用现读环境变量
+    ——改配置重启 ComfyUI 进程即生效。"""
+    raw = os.environ.get("LK_PROMPT_API_HOSTS", "")
+    if not raw.strip():
+        return set()
+    hosts = set()
+    for token in re.split(r"[,\s;]+", raw.strip()):
+        token = token.strip().lower()
+        if not token or any(c in token for c in "/\\:@?#"):
+            continue  # 带 scheme/端口/路径/userinfo 的写法一律不认（防书写歧义）
+        hosts.add(token)
+    return hosts
+
+
 def _ssrf_guard_api_url(url: str, fallback: str) -> str:
     """Manager PR #3478 审查#2（SSRF 门）：api 端点只允许本包内置服务商主机。
     请求体可携带任意 URL——放行会让服务器向任意主机（含本机/内网服务）发起
-    请求并读回响应。非白名单端点回落该 provider 的内置端点并告警。"""
+    请求并读回响应。非白名单端点回落该 provider 的内置端点并告警。
+    scheme 钉 https（2026-12-04 深审加固）：白名单主机全走 https——明文 http
+    会让 Bearer key 裸奔（中间网络可读）；ftp/未知 scheme 由 aiohttp 兜底，
+    但在门层就拒更干净。
+    逃生口：`LK_PROMPT_API_HOSTS`（见 _extra_api_hosts）供自建端点用户显式
+    加白——解除 https/443 钉但只放行 http/https。"""
     if not url:
         return fallback
     try:
-        host = urllib.parse.urlparse(url).hostname or ""
+        parsed = urllib.parse.urlparse(url)
+        host = parsed.hostname or ""
     except (TypeError, ValueError):
         host = ""
-    if host.lower() in _ALLOWED_API_HOSTS:
+        parsed = None
+    if (parsed is not None and parsed.scheme == "https"
+            and parsed.port in (None, 443)
+            and host.lower() in _ALLOWED_API_HOSTS):
         return url
+    if (parsed is not None and parsed.scheme in ("http", "https")
+            and host.lower() in _extra_api_hosts()):
+        return url  # 用户显式加白的自建端点：http/任意端口均可（知情配置）
     logging.warning(
-        "[LKH3] 提示词优化：api_url 主机 %r 不在受支持的服务商列表（SSRF 门）——回落内置端点 %s",
-        host, fallback)
+        "[LKH3] prompt optimizer: api_url host %r is not in the supported "
+        "provider list or not https (SSRF gate) - falling back to the "
+        "built-in endpoint %s", host, fallback)
     return fallback
 
 
@@ -539,26 +573,26 @@ async def _refresh_runninghub_models(provider: str = "runninghub") -> tuple[str,
 def _resolve_input_file(name: str) -> Path:
     value = str(name or "").strip()
     if not value:
-        raise ValueError("参考素材文件名为空")
+        raise ValueError("Reference media file name is empty")
     # Manager PR #3478 审查#3/#4（路径门）：先字符串检查再碰文件系统——拒绝
     # UNC（\\host\share，Windows 会凭本机凭据发起网络连接）、盘符/绝对路径、
     # ``..`` 上跳；解析后再用 realpath+commonpath 钉死在 ComfyUI 管理的
     # input 目录内，防 get_annotated_filepath 标注/符号链接穿出。
     if value.startswith(("\\\\", "//")) or ntpath.splitdrive(value)[0]:
-        raise ValueError(f"参考素材必须是 input 目录内的相对文件名（拒绝网络路径/盘符）: {value}")
+        raise ValueError(f"Reference media must be a relative file name inside the ComfyUI input directory (network paths / drive letters rejected): {value}")
     if os.path.isabs(value) or ".." in Path(value.replace("\\", "/")).parts:
-        raise ValueError(f"参考素材必须是 input 目录内的相对文件名（拒绝绝对路径/上跳）: {value}")
+        raise ValueError(f"Reference media must be a relative file name inside the ComfyUI input directory (absolute paths / parent traversal rejected): {value}")
     annotated = folder_paths.get_annotated_filepath(value)
     path = Path(annotated) if annotated else Path(folder_paths.get_input_directory()) / value
     try:
         resolved = Path(os.path.realpath(str(path)))
         root = Path(os.path.realpath(folder_paths.get_input_directory()))
         if os.path.commonpath((str(resolved), str(root))) != str(root):
-            raise ValueError(f"参考素材解析后越出 input 目录，已拒绝: {value}")
+            raise ValueError(f"Reference media resolves outside the input directory - rejected: {value}")
     except ValueError:
         raise
     except OSError as _exc:
-        raise ValueError(f"参考素材路径解析失败: {value} ({_exc})")
+        raise ValueError(f"Reference media path resolution failed: {value} ({_exc})")
     if not resolved.is_file():
         raise FileNotFoundError(f"找不到参考素材: {value}")
     return resolved
@@ -607,7 +641,7 @@ async def _runninghub_upload(session: aiohttp.ClientSession, api_key: str, *, pa
             mime = header.split(";", 1)[0].split(":", 1)[1]
             form.add_field("file", base64.b64decode(encoded), filename=filename, content_type=mime)
         except Exception as error:
-            raise ValueError("RunningHub 参考图片数据无效") from error
+            raise ValueError("RunningHub reference image data is invalid") from error
     async with session.post(
         f"{api_base}/media/upload/binary",
         headers={"Authorization": f"Bearer {api_key}"}, data=form,
