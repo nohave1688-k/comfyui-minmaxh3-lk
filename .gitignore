@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 .zcode/
 tmp_frames/
+# skill 包 zip 是构建产物（路由每请求内存现建=唯一实现；tools/build_doc_skill_zip.py
+# 手工打包仅本地用）——repo 不落陈旧 zip 副本（深审 C-P2-1）。
+examples/*.zip

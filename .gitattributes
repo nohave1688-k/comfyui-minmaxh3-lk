@@ -1,0 +1,7 @@
+# 钉死文本 EOL：主开发平台 win32 + autocrlf 会让工作区变 CRLF，
+# 逐字节同步锁与 frontmatter 断言（tests/test_doc_skill.py）必须在
+# blob 语义（LF）下解读——归一口径在测试内做，仓库 blob 保持 LF。
+*.md text eol=lf
+*.json text eol=lf
+*.py text eol=lf
+*.js text eol=lf

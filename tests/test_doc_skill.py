@@ -41,6 +41,8 @@ def check(name, cond):
 
 
 skill_text = io.open(SKILL, "rb").read().decode("utf-8")
+# autocrlf 工作区归一（blob 是 LF；断言按行结构，与 EOL 无关）
+skill_text = skill_text.replace("\r\n", "\n")
 fanben_bytes = io.open(FANBEN, "rb").read()
 template_bytes = io.open(TEMPLATE, "rb").read()
 
@@ -102,6 +104,8 @@ async def _route_smoke():
               sorted(zf.namelist()) == sorted("lk3-script-doc/" + n for n in di.SKILL_FILES))
         check("路由: 包内范本=范本源（逐字节）",
               zf.read("lk3-script-doc/范本.md") == template_bytes)
+        check("路由: 中文条目名带 UTF-8 flag（Windows 解压兼容关键位）",
+              all((zi.flag_bits & 0x800) or zi.filename.isascii() for zi in zf.infolist()))
         check("路由: 附件头", "attachment" in resp.headers.get("Content-Disposition", ""))
         old = di.SKILL_REL_PATH
         di.SKILL_REL_PATH = os.path.join("..", "examples", "__missing_dir__")

@@ -70,13 +70,19 @@ def _decode_bytes(data: bytes) -> str:
     恒「成功」，gbk 文档会静默变乱码而不是报错。
     """
     if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return data.decode("utf-16")
-    for enc in ("utf-8-sig", "gbk"):
-        try:
-            return data.decode(enc)
-        except (UnicodeDecodeError, UnicodeError):
-            continue
-    return data.decode("latin-1", errors="replace")
+        text = data.decode("utf-16")
+    else:
+        for enc in ("utf-8-sig", "gbk"):
+            try:
+                text = data.decode(enc)
+                break
+            except (UnicodeDecodeError, UnicodeError):
+                continue
+        else:
+            text = data.decode("latin-1", errors="replace")
+    # 行尾归一（CRLF/CR → LF）：Windows 记事本系文档的 \r 残留会破行级
+    # 解析（秒表 ``$`` 锚、切点正则等按行匹配）——在解码边界一次清干净。
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -174,9 +180,10 @@ def _docx_to_text(data: bytes) -> str:
             elif text.strip() and _docx_para_is_bold(child):
                 out.append("**" + text.strip() + "**")
             else:
+                # 空段落=源文档一个空行：原样追加一次即可（曾对空段落双追
+                # 加 ""——docx 提取文本每个空行变两个，破 docx≡md 逐字合同，
+                # tests/test_doc_import.py 的等价检查抓获）。
                 out.append(text)
-            if not text.strip():
-                out.append("")
         elif child.tag == f"{_W}tbl":
             out.extend(_docx_table_lines(child))
             out.append("")
@@ -574,18 +581,21 @@ async def doc_template_handler(request):
     """
     from aiohttp import web
     path = _template_path()
-    if not os.path.isfile(path):
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+    except OSError:
+        # 直接 open 吃 OSError（isfile+open 两步间被删的 TOCTOU 窗口也归 404，
+        # 不落 aiohttp 500）。
         return web.json_response(
             {"ok": False, "error": "范本文件缺失（" + TEMPLATE_DOWNLOAD_NAME + "）"}, status=404)
-    with open(path, "rb") as fh:
-        data = fh.read()
     return web.Response(
         body=data,
         content_type="text/markdown",
         charset="utf-8",
         headers={"Content-Disposition":
                  "attachment; filename=\"script_template.md\"; filename*=UTF-8''"
-                 + _urlquote(TEMPLATE_DOWNLOAD_NAME)},
+                 + _urlquote(TEMPLATE_DOWNLOAD_NAME, safe="")},
     )
 
 

@@ -84,6 +84,12 @@ async def _route_smoke():
         check("路由: 200 + 范本原文逐字", resp.status == 200 and body == TPL_BYTES)
         disp = resp.headers.get("Content-Disposition", "")
         check("路由: 附件头 + filename*", "attachment" in disp and "filename*" in disp)
+        from urllib.parse import quote as _q
+        check("路由: filename* 精确值（RFC 5987，safe='' 禁路径字符）",
+              disp == "attachment; filename=\"script_template.md\"; filename*=UTF-8''"
+              + _q(di.TEMPLATE_DOWNLOAD_NAME, safe=""))
+        check("路由: Content-Type markdown+utf8",
+              resp.headers.get("Content-Type", "").replace(" ", "").startswith("text/markdown"))
         old = di.TEMPLATE_REL_PATH
         di.TEMPLATE_REL_PATH = os.path.join("..", "examples", "__missing__.md")
         try:

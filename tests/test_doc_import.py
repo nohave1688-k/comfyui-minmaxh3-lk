@@ -29,7 +29,7 @@ from gh import nodes as gh_nodes
 
 FIXTURE = os.path.join(HERE, "fixtures", "doc_import_standup.md")
 MD_BYTES = io.open(FIXTURE, "rb").read()
-MD_TEXT = MD_BYTES.decode("utf-8")
+MD_TEXT = MD_BYTES.decode("utf-8").replace(chr(13)+chr(10), chr(10))  # 工作区 CRLF 免疫
 
 ok = True
 
@@ -241,7 +241,7 @@ check("execute: clear_refs 参数透传不炸", out.args[0] == "外壳快照ABC"
 _doc_outs = list(gh_nodes.MiniMaxH3DocImportGH.define_schema().outputs)
 check("schema: DocImport 双输出、slot0 未动、slot1 绑定型",
       len(_doc_outs) == 2
-      and _doc_outs[0].get_io_type() == "STRING" and _doc_outs[0].display_name == "全片提示词"
+      and _doc_outs[0].get_io_type() == "STRING" and _doc_outs[0].display_name == "Whole-film prompt"
       and _doc_outs[1].id == "doc_bind" and _doc_outs[1].get_io_type() == "LK_H3_DOC_BIND")
 _mtx_ins = {i.id: i for i in gh_nodes.MiniMaxH3ShotMatrixGH.define_schema().inputs}
 check("schema: ShotMatrix doc_bind 输入同型可选（跨节点可接线）",
