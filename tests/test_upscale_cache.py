@@ -63,6 +63,7 @@ def run(bundle_dir):
     return out, len(calls), json.loads(report)
 
 with tempfile.TemporaryDirectory() as d:
+    os.environ["LK_BUNDLE_ROOT"] = d
     out1, calls1, rep1 = run(d)
     check(f"首跑：每段一次前向（{calls1} 次 / 2 段）", calls1 == 2)
     check("首跑 report count=2", rep1["chunks"]["count"] == 2)
@@ -91,6 +92,7 @@ with tempfile.TemporaryDirectory() as d:
     # 缓存生效（修复前此处恒回退 fixed、缓存死路）
     calls.clear()
     with tempfile.TemporaryDirectory() as d3:
+        os.environ["LK_BUNDLE_ROOT"] = d3
         g = torch.Generator().manual_seed(3)
         video_t = torch.randn(1, 24, 16, 8, 8, generator=g)
         audio_t = torch.randn(1, 32, 2, 128, generator=g)
@@ -123,6 +125,7 @@ with tempfile.TemporaryDirectory() as d:
 
     # 固定窗回退：不缓存（键随窗口漂移不稳定）
     with tempfile.TemporaryDirectory() as d2:
+        os.environ["LK_BUNDLE_ROOT"] = d2
         plan2 = {"segments": [{"segment": i} for i in range(2)],
                  "bundle_dir": d2, "cache_enabled": True}
         calls.clear()
@@ -146,6 +149,7 @@ with tempfile.TemporaryDirectory() as d:
     # 入切片哈希）；fixed/whole 模式与键不齐情形出口剥键（下游帧缓存臂回退
     # 整片）；输出 layout 逐对象钉死，绝不与输入共享可变体。
     with tempfile.TemporaryDirectory() as d5:
+        os.environ["LK_BUNDLE_ROOT"] = d5
         lat5 = build_latent()
         in_segs = lat5["lk_layout"]["segments"]
         in_segs[0]["key"] = "one_run_in0"
@@ -167,6 +171,7 @@ with tempfile.TemporaryDirectory() as d:
               and out5["lk_layout"] is not lat5["lk_layout"]
               and out_segs[0] is not in_segs[0])
     with tempfile.TemporaryDirectory() as d6:
+        os.environ["LK_BUNDLE_ROOT"] = d6
         lat6 = build_latent()
         lat6["lk_layout"]["segments"][0]["key"] = "whole_in0"
         lat6["lk_layout"]["segments"][1]["key"] = "whole_in1"

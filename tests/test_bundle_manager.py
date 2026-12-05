@@ -24,6 +24,7 @@ def check(name, cond):
     ok = ok and cond
 
 TMP = tempfile.mkdtemp(prefix="lkh3_bmgr_")
+os.environ["LK_BUNDLE_ROOT"] = TMP
 FAKE_INDEX = {}
 _orig_read, _orig_write = bundle_mod.read_index, bundle_mod.write_index
 bundle_mod.read_index = lambda: FAKE_INDEX

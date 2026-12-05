@@ -116,10 +116,13 @@ First-pass LATENT ─▶ LKH3AVLearnedUpscale (→ ~1080p) ─▶ LKH3RefineSegm
   films never hit the memory wall, RAM stays at one write block).
 - **LKH3RefineSegments**: per-shot sliced refine with conditioning rebuilt at
   the **upscaled canvas** (HD re-encoding of reference images — equivalent to
-  T8's HIGH-conditioning). The refine schedule is **entry-σ linear to 0**:
-  `refine_entry_sigma` is the exact entry denoise amount (default 0.30, in
-  pika's official low-noise grid zone; 1.0 = the old truncated schedule, full
-  regeneration); refine steps = base − coarse. Noise comes from a
+  T8's HIGH-conditioning). The refine schedule is the **native_tail grid**:
+  the tail of the first pass's own schedule truncated at `coarse_steps`, so
+  the whole refine stays **on the distilled LoRA's training grid** (no OOD) —
+  redraw strength is controlled solely by `base_steps`/`coarse_steps`
+  (refine steps = base − coarse). The entry-σ widget (`refine_entry_sigma`)
+  and its linear-ramp schedule were removed (2026-12-04): off-grid linear
+  ramps measurably degrade distilled models. Noise comes from a
   **whole-film shared global noise field** sliced by position, so neighboring
   shots' reconstructions correlate. `carry_source`: anchor (fixed quality
   anchors, recommended) / chained (chained seams) / hybrid (anchor + refine
@@ -198,6 +201,12 @@ under `output/LK_H3_projects/` (fully automatic — no UI control; set
   coexist at roughly 17 GB per generation; 32 GB leaves headroom).
   `LK_FRAME_CACHE=0` disables the frame-cache arm entirely (falls back to
   whole-piece streaming decode).
+- Conditioning cache (refine prebuild speedup): each shot's conditioning
+  bundle (embeddings + reference latents) is cached inside the bundle keyed
+  by prompt/media/length — the key excludes seed/generation and the sampling
+  schedule, so re-roll rounds and schedule tweaks hit with zero text-encoder
+  /VAE loads. `LK_COND_CACHE_GB` caps it (default 8 GB, 0 = unlimited);
+  `LK_COND_CACHE=0` disables the arm entirely (falls back to full rebuild).
 
 ## Key mechanisms
 
@@ -218,7 +227,7 @@ under `output/LK_H3_projects/` (fully automatic — no UI control; set
   ComfyUI's visual budget.
 - **Nodes rebuild fresh per queue**: the composer/guider/refine declare
   `NOT_IDEMPOTENT` — conditioning and state are never reused across queues.
-- **NaN defense**: if refine's `context_noise`/`refine_entry_sigma` and other
+- **NaN defense**: if refine's `context_noise`/`carry_blend` and other
   float inputs receive NaN/invalid values from misaligned old canvases, they
   fall back to defaults with a warning (log keyword: "non-finite input") — no
   more polluted masks/schedules.
@@ -251,18 +260,33 @@ under `output/LK_H3_projects/` (fully automatic — no UI control; set
   NestedTensor (`lk_layout` records the per-shot layout) — the common exchange
   format across all sampling/upscale/decode nodes.
 - **aimdo streaming self-heal (torch 2.13-family incompatibility)**: ComfyUI's
-  dynamic-VRAM streaming allocator (aimdo) fails with OOM instead of evicting
-  under memory pressure — the telltale signature is CUDA OOM while torch itself
-  holds only a few hundred MB, `hostbuf_file_reader` lines in the log, and
-  non-deterministic failure positions. The LK pipeline switches its own models
-  (DiT / text encoder) to classic estimate-based loading automatically
-  (`clone(disable_dynamic=True)` — the per-model equivalent of
-  `--disable-dynamic-vram`; nothing else in your installation is affected).
-  Set `LK_DYNAMIC_VRAM=1` to force streaming back on (for diagnostics, or once
-  upstream ships a fixed build). On ComfyUI versions without the API the guard
-  degrades to a log message pointing at the manual `--disable-dynamic-vram`
-  flag. If you ever see the same symptoms during *decode* (the VAE wrapper
-  lacks the API), add the global flag manually.
+  dynamic-VRAM streaming allocator (aimdo) fails under memory pressure — OOM
+  without eviction while torch itself holds only a few hundred MB,
+  `hostbuf_file_reader` lines in the log, non-deterministic failure positions.
+  When this combination is detected, LK switches the whole process to classic
+  estimate-based loading at package import (the process-level equivalent of
+  `--disable-dynamic-vram`). Measured rationale: this ComfyUI build only has
+  two coherent states — mixing classic and streaming models starves the
+  classic model of VRAM (a 20GB DiT reduced to 66MB usable → fully offloaded,
+  209 pin failures). Non-LK workflows in the same session are affected too,
+  which is intended: under this combination streaming itself is the broken
+  state. Set `LK_DYNAMIC_VRAM=1` to keep streaming on (for diagnostics, or
+  once upstream ships a fixed build). **Recommended environment: PyTorch
+  2.12.x+cu130** — aimdo streaming is fully functional there (machine-verified:
+  full 21-shot refine 37 min at ~20 s/step, zero OOM); the guard stays silent
+  on 2.12 (its trigger is torch ≥ 2.13). Torch 2.13 users keep the guard's
+  classic loading (≈2× slower refine) or pass `--disable-dynamic-vram`
+  explicitly — same behavior either way.
+- **End-of-film model unload** (stability): after the AV decode node delivers
+  a full film, all models are unloaded and caches emptied
+  (`unload_all_models` + `soft_empty_cache`) — the next queued workflow starts
+  from clean memory. This fixes a reproducible native crash (0xC0000005) where
+  a full refine left ~32 GB of offloaded weights resident and the *next*
+  workflow's first big model read died on dirty memory state. Review-slice
+  decodes don't unload (the review→refine loop shouldn't pay a DiT reload
+  every cycle); the next workflow reloads its models anyway, so the cost is
+  seconds. Set `LK_EXIT_UNLOAD=0` to disable. Verify via the
+  "film delivered: all models unloaded" log line after each full film.
 - **Prompt optimizer SSRF gate + self-hosted endpoints**: the optimizer only
   sends requests to the built-in provider hosts (https, port 443) — an
   `api_url` pointing anywhere else falls back to the provider preset with a
@@ -342,14 +366,28 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
   factor` widgets — upscaling is external (see the learned upscale above).
   **If an old workflow shows `context re-noise = NaN` or `refine denoise =
   1.00`, it is a pre-slot-era archive**: re-wire from the upscale node or
-  compare against the V15 template (v15_standard.json) — `context_noise 0.15`
-  / `refine_entry_sigma 0.30`. NaN defense already backs this up: bad values
-  fall back to defaults with a warning (log keyword "non-finite input"), never
-  silently bad output.
-- Widget discipline: **widgets are append-only, never deleted or reordered**;
-  deprecated widgets stay as no-op defaults.
+  compare against the V15 template (v15_standard.json) — `context_noise 0.15`.
+  NaN defense already backs this up: bad values fall back to defaults with a
+  warning (log keyword "non-finite input"), never silently bad output.
+- Widget discipline: **new widgets are append-only**; removals are allowed
+  only with an onConfigure JS migration + a release note (the refine
+  schedule/entry-σ widgets were removed this way in v3.1.0 — old canvases
+  auto-migrate on load, no manual fix needed).
 
 ## Changelog
+
+**v3.1.0**
+- **Refine redraw control simplified to one path**: `refine_schedule` +
+  `refine_entry_sigma` widgets removed — redraw strength is now solely
+  `base_steps`/`coarse_steps` (the native_tail grid tail, always on-grid).
+  absolute_linear measurably degraded distilled models (user-tested). Old
+  canvases auto-migrate on load (the misaligned entry-σ value would otherwise
+  silently land in `carry_blend`). Cache note: canvases whose entry-σ was
+  exactly 0.30 keep their refine cache keys; other canvases re-sample the
+  full refine once after upgrading (the removed value was a dead knob under
+  native_tail — same output recipe, one-time cost).
+- **Conditioning disk cache** (see cache section above) and **end-of-film
+  model unload** (see troubleshooting) — both ship in this release.
 
 **v3.0.0 (major)**
 
@@ -421,9 +459,11 @@ docs/          image assets
 - Shot data contract: the shot plan building in `gh/nodes.py` and the
   `shot_json` serialization in `web/js/minimax_h3_unified_v3.js` must stay in
   sync.
-- **Widget discipline: append-only** — workflows restore widget values by
-  position; deleting/reordering misaligns old canvases (NaN defense warns, but
-  avoid it); deprecated widgets stay as no-op defaults.
+- **Widget discipline: append-only for additions** — workflows restore widget
+  values by position; deleting/reordering misaligns old canvases. Removals
+  are permitted only with an onConfigure JS migration + a release note (see
+  the v3.1.0 refine-schedule removal for the pattern); deprecated widgets
+  otherwise stay as no-op defaults.
 - New inputs/outputs: sync `locales/zh/nodeDefs.json` (English display names
   live in the code schema; Chinese entries are organized per input name and
   output index, falling back to English).

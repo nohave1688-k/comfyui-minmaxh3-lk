@@ -5262,6 +5262,42 @@ app.registerExtension({
     },
 });
 
+// ── 旧画布迁移（refine_schedule / refine_entry_sigma 控件退役：2026-12-04）───
+// 重绘幅度精简为 base_steps/coarse_steps 唯一口径（native_tail 网格截尾，
+// 全程落在蒸馏 LoRA 训练网格上；absolute_linear 线性爬坡离网格，蒸馏模型实
+// 测劣化画质——用户实测裁决后删除）。旧画布 widgets_values 是 13 值布局：
+// index 10 = refine_entry_sigma、index 12 = refine_schedule。新 schema 只有
+// 11 个 widget：**index 10 的 0.30 会按位落进 carry_blend（number→number 同
+// 型，类型守卫不拦、_finite_clamp 界内不拦）= hybrid 用户接缝混合比被静默
+// 改成 30/70 的唯一有害错位**——必须在这里摘除。判据从严：恰 13 值 + index
+// 10 是 number + index 12 是两个已知调度字符串之一。摘 index 10 后旧
+// carry_blend 0.50 归位 index 10；index 12 的字符串落尾部垃圾位（不参与执
+// 行，无害）。
+app.registerExtension({
+    name: "longvideo.minimax_h3_refine_schedule_migrate",
+    beforeRegisterNodeDef(nodeType, nodeData) {
+        if (nodeData?.name !== "LKH3RefineSegments") return;
+        const previousConfigure = nodeType.prototype.onConfigure;
+        nodeType.prototype.onConfigure = function(...args) {
+            const result = previousConfigure?.apply(this, args);
+            const wv = this.widgets_values;
+            if (Array.isArray(wv) && wv.length === 13
+                    && typeof wv[10] === "number"
+                    && typeof wv[12] === "string"
+                    && (wv[12] === "native_tail" || wv[12] === "absolute_linear")) {
+                wv.splice(10, 1);
+                console.info(
+                    "[LKH3] 旧画布迁移：精修节点的 精修调度/重绘入口σ 槽位已摘除"
+                    + "（重绘幅度改由 步数+粗采步数 唯一控制，absolute_linear 已移除——"
+                    + "蒸馏模型实测离网格劣化）。"
+                );
+                scheduleSchemaResync(this, "精修调度迁移");
+            }
+            return result;
+        };
+    },
+});
+
 // ---------------------------------------------------------------- 项目束管理（2026-11-20）
 // 「改下游+静音上游」事故写入过「台账新鲜但内容混世代」的条目——任何指纹都
 // 检不出，唯一清法是整束删除；而束目录自动哈希命名（output/LK_H3_projects/

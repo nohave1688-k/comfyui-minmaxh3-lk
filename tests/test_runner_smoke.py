@@ -104,6 +104,7 @@ def run(plan, bundle_dir, seed=4321):
 
 
 bundle_dir = tempfile.mkdtemp(prefix="lk_smoke_")
+os.environ["LK_BUNDLE_ROOT"] = bundle_dir
 try:
     plan_a = make_plan(["镜A一", "镜A二", "镜A三"])
     out1, man1, n1 = run(plan_a, bundle_dir)

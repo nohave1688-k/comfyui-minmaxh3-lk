@@ -112,6 +112,9 @@ def segment_path(bundle_dir: str, pass_name: str, index: int, key: str | None = 
 
 
 def load_manifest(bundle_dir: str):
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return None
     try:
         with open(manifest_path(bundle_dir), "r", encoding="utf-8") as handle:
             data = json.load(handle)
@@ -121,6 +124,9 @@ def load_manifest(bundle_dir: str):
 
 
 def save_manifest(bundle_dir: str, manifest: dict) -> None:
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return
     manifest["updated"] = _now()
     tmp = manifest_path(bundle_dir) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as handle:
@@ -129,6 +135,9 @@ def save_manifest(bundle_dir: str, manifest: dict) -> None:
 
 
 def is_bundle(path: str) -> bool:
+    path = guarded_bundle_dir(path)
+    if not path:
+        return False
     return bool(path) and os.path.isfile(manifest_path(path))
 
 
@@ -157,6 +166,32 @@ def _default_bundle_root() -> str:
     2026-12-04 深审抓获）。"""
     return (os.environ.get("LK_BUNDLE_ROOT")
             or os.path.join(folder_paths.get_output_directory(), "LK_H3_projects"))
+
+
+def guarded_bundle_dir(bundle_dir) -> str | None:
+    """Manager PR #3478 重审#1（路径门下沉到全部触盘 helper）：Segment Plan
+    /layout 携带的 bundle_dir 来自工作流输入，/prompt 请求可以把它当普通对象
+    注入成任意路径——manifest 读写、段/锚/放大块/帧/条件化缓存文件与 GC 删除
+    此前对调用方给的路径照单全收。本门与 resolve_bundle 同一判据：字符串层拒
+    UNC 与 ``..``，再 realpath+commonpath 钉死束根。返回校验后的 realpath；
+    违规返回 None——读路径视作缓存 miss，写/删路径跳过并告警。合法路径全部
+    由束根生成永远通过，存量用户行为与缓存可见性不变。"""
+    if not bundle_dir:
+        return None
+    text = str(bundle_dir)
+    if text.startswith(("\\\\", "//")) or ".." in Path(text.replace("\\", "/")).parts:
+        logging.warning("[LKH3] bundle_dir invalid (network path / parent traversal) - cache skipped: %r", text)
+        return None
+    try:
+        root_real = os.path.realpath(_default_bundle_root())
+        real = os.path.realpath(text)
+        if os.path.commonpath((real, root_real)) != root_real:
+            raise ValueError("outside bundle root")
+    except (ValueError, OSError):
+        logging.warning("[LKH3] bundle_dir outside bundle root %s - cache skipped: %r",
+                        _default_bundle_root(), text)
+        return None
+    return real
 
 
 def resolve_bundle(project_dir: str, identity: dict) -> dict | None:
@@ -264,7 +299,9 @@ def sweep_latent_caches(active_dir: str | None = None) -> None:
         max_age_days = 0.0
     if cap_gb <= 0 and max_age_days <= 0:
         return
-    active = os.path.abspath(active_dir) if active_dir else None
+    # 豁免路径同过路径门（重审#1 口径统一：注入路径不获得豁免资格）。
+    active = guarded_bundle_dir(active_dir)
+    active = os.path.abspath(active) if active else None
     index = read_index()
     stale_keys = []
     bundles = []  # (mtime, film_key, path)
@@ -671,6 +708,9 @@ def save_segment(bundle_dir: str, pass_name: str, index: int, video, audio,
     it cannot round-trip arbitrary cache file names).  ``key``-qualified
     filenames make concurrent writers on one bundle dir safe (see
     segment_path)."""
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return False
     path = segment_path(bundle_dir, pass_name, index, key)
     tmp = path + ".tmp"
     try:
@@ -692,6 +732,9 @@ def save_segment(bundle_dir: str, pass_name: str, index: int, video, audio,
 
 
 def load_segment(bundle_dir: str, pass_name: str, index: int, key: str | None = None):
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return None
     path = segment_path(bundle_dir, pass_name, index, key)
     if not os.path.isfile(path):
         return None
@@ -708,6 +751,9 @@ def load_segment(bundle_dir: str, pass_name: str, index: int, key: str | None = 
 
 
 def has_segment(bundle_dir: str, pass_name: str, index: int, key: str | None = None) -> bool:
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return False
     return os.path.isfile(segment_path(bundle_dir, pass_name, index, key))
 
 
@@ -734,6 +780,9 @@ def anchor_path(bundle_dir: str, index: int, film_key: str | None = None) -> str
 def load_anchor_tail(bundle_dir: str, index: int, film_key: str | None = None):
     """读镜头 index 的锚点尾部；不存在返回 None，损坏自愈（删除坏文件，
     下轮运行自动重建——R1-B 发现1：损坏文件曾被 isfile 幂等门永久锁死）。"""
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return None
     path = anchor_path(bundle_dir, index, film_key)
     if not os.path.isfile(path):
         return None
@@ -771,6 +820,9 @@ def save_anchor_tail(bundle_dir: str, index: int, video, audio,
 
     不变量仍由 tmp + os.replace 原子写保证（同 save_segment）：
     进程中断/断电留下的只能是无人引用的 .tmp，绝不会是半截锚点（R1-B 发现1）。"""
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return False
     path = anchor_path(bundle_dir, index, film_key)
     tmp = path + ".tmp"
     try:
@@ -807,6 +859,9 @@ def upscale_cache_path(bundle_dir: str, order: int, key12: str) -> str:
 
 
 def load_upscale_chunk(bundle_dir: str, order: int, key12: str):
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return None
     path = upscale_cache_path(bundle_dir, order, key12)
     if not os.path.isfile(path):
         return None
@@ -829,6 +884,9 @@ def load_upscale_chunk(bundle_dir: str, order: int, key12: str):
 
 
 def save_upscale_chunk(bundle_dir: str, order: int, key12: str, video) -> bool:
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return False
     path = upscale_cache_path(bundle_dir, order, key12)
     if os.path.isfile(path):
         return False
@@ -892,6 +950,9 @@ def load_frame_cache(bundle_dir: str, order: int, key12: str):
     成功读出后 touch mtime：全命中轮没有任何写入（save 同键跳过），热链文件
     的 mtime 若停在首写轮，容量 LRU（gc_frame_cache）会把「最旧」误判到热链
     头上——标准 LRU touch 一行堵掉（R2 深审 P3-1；毫秒级元数据写）。"""
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return None
     path = frame_cache_path(bundle_dir, order, key12)
     if not os.path.isfile(path):
         return None
@@ -917,6 +978,9 @@ def save_frame_cache(bundle_dir: str, order: int, key12: str, frames) -> bool:
     """写镜头 order 的解码帧缓存。已存在直接跳过（内容寻址=同键同内容）。
     tmp + os.replace 原子写（同 save_segment）：中断只留无人引用的 .tmp，
     绝不会是半截缓存。"""
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return False
     path = frame_cache_path(bundle_dir, order, key12)
     if os.path.isfile(path):
         return False
@@ -958,6 +1022,9 @@ def gc_frame_cache(bundle_dir: str, max_bytes: int | None = None) -> int:
     残存 .tmp 必清（中断写留下的整块垃圾，原子写语义下无引用）。非 frames
     命名（seg/anchor/us/未知）一律不动。max_bytes=None → 读
     LK_FRAME_CACHE_GB；0=不设上限。返回删除数。"""
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return 0
     if max_bytes is None:
         max_bytes = frame_cache_budget_bytes()
     removed = 0
@@ -989,6 +1056,149 @@ def gc_frame_cache(bundle_dir: str, max_bytes: int | None = None) -> int:
     total = sum(size for _, size, _ in frames)
     frames.sort()  # mtime 旧 → 新
     for _mtime, size, path in frames:
+        if total <= max_bytes:
+            break
+        try:
+            os.remove(path)
+            total -= size
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+# ------------------------------------------------------- cond cache
+# 条件化落盘缓存（2026-12-04）：精修预构建的 per-shot conditioning bundle
+# （positive / av_latent 模板 / mux_audio / 元数据）按内容键落盘到束目录。
+# 键口径见 long_video.cond_probe_key（超集探针）——不含种子/世代/采样调度：
+# 抽卡换种、改调度全量重跑时条件化逐位不变，命中即零 TE/VAE 装载。
+# 存储 = torch.save（payload 是嵌套 dict+张量，safetensors 平面格式装不下；
+# weights_only=True 读回顺带钉死 payload 无任意对象逃逸）。VAE 对象引用在
+# 写入侧剥除（long_video._cond_cache_strip）、读出侧从 plan 回注（
+# _cond_cache_reinject）。文件族 segNNN_cond_<key12>.pt，与帧缓存
+# （_frames_）互不误删，预算独立（LK_COND_CACHE_GB）。
+
+COND_CACHE_VERSION = "cnd1"
+
+
+def cond_cache_enabled() -> bool:
+    """总开关：LK_COND_CACHE=0 一键停用（读+写全关，回退纯构建路径）。"""
+    return os.environ.get("LK_COND_CACHE", "").strip() != "0"
+
+
+def cond_cache_path(bundle_dir: str, order: int, key12: str) -> str:
+    """镜头 order（0 基）的条件化缓存文件：段序号人读 + 键内嵌防错位。"""
+    return os.path.join(bundle_dir, f"seg{order + 1:03d}_cond_{key12}.pt")
+
+
+def cond_cache_budget_bytes() -> int:
+    """条件化缓存容量上限（字节）：LK_COND_CACHE_GB（整数 GB，默认 8；0=不设
+    上限）。一片 ~1-2GB（21 镜 embedding+参考 latent+mux 音频），草稿/精修
+    两条画布链共存 ~4GB——默认 8GB 给两代余量；大长片用户可调大。"""
+    raw = os.environ.get("LK_COND_CACHE_GB", "").strip()
+    try:
+        gb = int(raw) if raw else 8
+    except ValueError:
+        gb = 8
+    return max(0, gb) * (1000 ** 3)
+
+
+def load_cond_cache(bundle_dir: str, order: int, key12: str):
+    """读镜头 order 的条件化缓存 bundle；不存在返回 None，损坏自愈（删除坏
+    文件，本镜重建——同 load_frame_cache 哲学）。成功读出后 touch mtime：
+    全命中轮零写入（save 同键跳过），热链文件的 mtime 若停在首写轮，容量
+    LRU（gc_cond_cache）会把「最旧」误判到热链头上。weights_only=True 读回：
+    payload 若混入任意对象此处即抛=损坏自愈路径，永不静默反序列化。"""
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return None
+    path = cond_cache_path(bundle_dir, order, key12)
+    if not os.path.isfile(path):
+        return None
+    try:
+        payload = torch.load(path, map_location="cpu", weights_only=True)
+        bundle = payload.get("bundle") if isinstance(payload, dict) else None
+        if payload.get("v") != COND_CACHE_VERSION or not isinstance(bundle, dict):
+            raise ValueError("payload 形状不符")
+        os.utime(path, None)  # LRU touch：命中=活跃，容量清扫先出清真陈旧代次
+        return bundle
+    except Exception as exc:
+        logging.warning("[LKH3] 条件化缓存损坏（镜头%d %s）：%s——已删除，本镜重建",
+                        order + 1, os.path.basename(path), exc)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return None
+
+
+def save_cond_cache(bundle_dir: str, order: int, key12: str, payload: dict) -> bool:
+    """写镜头 order 的条件化缓存。已存在直接跳过（内容寻址=同键同内容）。
+    tmp + os.replace 原子写（同 save_frame_cache）：中断只留无人引用的
+    .tmp，绝不会是半截缓存。写后即时 weights_only 试读验证：真实条件化
+    载荷若混入 comfy 对象导致读回拒收，当场判失败（不留「每轮写成功→下轮
+    读失败→删→重建」的死循环文件）。失败删 tmp 返回 False 不阻断构建主路径。"""
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return False
+    path = cond_cache_path(bundle_dir, order, key12)
+    if os.path.isfile(path):
+        return False
+    tmp = path + ".tmp"
+    try:
+        torch.save({"v": COND_CACHE_VERSION, "bundle": payload}, tmp)
+        torch.load(tmp, map_location="cpu", weights_only=True)
+        os.replace(tmp, path)
+        return True
+    except Exception as exc:
+        logging.info("[LKH3] 条件化缓存写入失败（镜头%d %s）：%s",
+                     order + 1, os.path.basename(path), exc)
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def gc_cond_cache(bundle_dir: str, max_bytes: int | None = None) -> int:
+    """条件化缓存容量清扫（LRU，镜像 gc_frame_cache 的容量语义）：_cond_
+    命名族总字节超上限才按 mtime 旧→新删到回落（陈旧代次最先出清）。残存
+    .tmp 必清（中断写留下的整块垃圾，原子写语义下无引用）。非 _cond_ 命名
+    （frames/first/second/anchor/us/未知）一律不动。max_bytes=None → 读
+    LK_COND_CACHE_GB；0=不设上限。返回删除数。"""
+    bundle_dir = guarded_bundle_dir(bundle_dir)
+    if not bundle_dir:
+        return 0
+    if max_bytes is None:
+        max_bytes = cond_cache_budget_bytes()
+    removed = 0
+    try:
+        names = os.listdir(bundle_dir)
+    except OSError:
+        return 0
+    entries = []  # (mtime, size, path)——仅 _cond_ 命名族
+    for name in names:
+        path = os.path.join(bundle_dir, name)
+        if name.endswith(".tmp"):
+            if "_cond_" in name:
+                try:
+                    os.remove(path)
+                    removed += 1
+                except OSError:
+                    pass
+            continue
+        if "_cond_" not in name or not name.endswith(".pt"):
+            continue
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        entries.append((st.st_mtime, st.st_size, path))
+    if max_bytes <= 0:
+        return removed
+    total = sum(size for _, size, _ in entries)
+    entries.sort()  # mtime 旧 → 新
+    for _mtime, size, path in entries:
         if total <= max_bytes:
             break
         try:

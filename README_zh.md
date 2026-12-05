@@ -102,9 +102,11 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   （解码器 decode_mode=auto 会按整片输出缓冲自动分流：≤2GiB 出帧，超限
   自动替身流式落盘成 mp4——长片不会撞内存墙，RAM 恒为一个写块）。
 - **LKH3RefineSegments**：逐镜切片精修，条件化按**放大后的画布**重建（参考图 HD 重编码，
-  等价 T8 的 HIGH-conditioning）。精修调度为**入口 σ 线性降到 0**：`refine_entry_sigma`
-  就是精确的入口去噪量（默认 0.30，落在 pika 官方网格低噪区；1.0 = 旧截断调度全量重生成），
-  精修步数 = base − coarse。噪声来自**全片共享的全局噪声场**按位置切片，邻镜重建相互关联。
+  等价 T8 的 HIGH-conditioning）。精修调度为 **native_tail 网格**：取一跑自身调度的尾部、
+  从 `coarse_steps` 截断，精修全程**落在蒸馏 LoRA 的训练网格上**（无 OOD）——重绘幅度
+  只由 `base_steps`/`coarse_steps` 控制（精修步数 = base − coarse）。入口 σ 控件
+  （`refine_entry_sigma`）与其线性爬坡调度已移除（2026-12-04：离网格线性爬坡实测劣化蒸馏模型）。
+  噪声来自**全片共享的全局噪声场**按位置切片，邻镜重建相互关联。
   `carry_source`：anchor（固定质量锚点，推荐）/ chained（链式接缝）/ hybrid（锚点+精修尾混合）/ none（诊断）。
   `audio_policy="keep"` 时一跑音频逐位保留（音频与分辨率无关，二跑不重写）。
 
@@ -162,6 +164,10 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   `LK_FRAME_CACHE_GB`（默认 32GB，设 0 不设上限），超限按最旧优先删帧缓存
   文件（草稿/精修两条画布链与陈旧代次共存约 17GB/代，32GB 留两代余量）；
   `LK_FRAME_CACHE=0` 整体关闭该臂（回原整片解码）。
+- 条件化缓存（精修预构建提速）：每镜条件化 bundle（文本嵌入+参考 latent）按
+  prompt/媒体/长度键随束落盘——键不含种子/世代/采样调度，抽卡轮与改调度全量
+  重跑逐位命中、零文本编码器/VAE 装载；容量上限 `LK_COND_CACHE_GB`
+  （默认 8GB，设 0 不设上限）；`LK_COND_CACHE=0` 整体关闭该臂（回全量重建）。
 
 ## 关键机制
 
@@ -177,7 +183,7 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   可能被截断
 - **节点每队列全新构建**：编排/引导/精修三个管线节点声明 `NOT_IDEMPOTENT`，
   条件化与状态不跨队列复用（杜绝跨运行的脏状态）
-- **NaN 防御**：精修的 `context_noise`/`refine_entry_sigma` 等浮点输入若因旧画布
+- **NaN 防御**：精修的 `context_noise`/`carry_blend` 等浮点输入若因旧画布
   错位收到 NaN/非法值，自动回退默认值并打警告（日志关键词"非有限数值输入"），
   不再污染掩码与调度
 - **采样调度日志带阶段标签**：`采样调度(一采镜头N)` / `采样调度(二跑窗口N)` 各自
@@ -200,12 +206,23 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
 - **aimdo 流式装载自愈（torch 2.13 系已知不兼容）**：ComfyUI 动态显存流式的
   流式分配器（aimdo）在显存吃紧时按 OOM 失败而不逐出——症状特征：**torch 显存
   占用极低却报 CUDA OOM**、日志见 `hostbuf_file_reader` 字样、失败位置漂移。
-  LKH3 管线装载自己的模型（DiT/文本编码器）时自动切换经典 estimate-based 装载
-  （`clone(disable_dynamic=True)` = `--disable-dynamic-vram` 的 per-model 等价物，
-  不影响你安装里的任何其他模型）。设环境变量 `LK_DYNAMIC_VRAM=1` 可强制保留流式
-  （诊断用 / 上游出修复版后用）。comfy 版本过旧无该接口时，守卫退化为日志指路
-  （手动加 `--disable-dynamic-vram`）。**解码期**若见同症状（VAE 包装类无该 API），
-  请手动加全局旗标。
+  命中该组合时 LKH3 在包加载期把**整个进程**切到经典 estimate-based 装载
+  （= `--disable-dynamic-vram` 的进程级等价物）。实测混合模式不可行：aimdo 对
+  流式模型全局征用显存池，经典装载的模型只分到几十 MB 显存（20GB DiT 曾被压到
+  66MB 可用 → 全量离场 + 209 次 pin 失败）。同进程的非 LK 工作流也会走经典
+  ——这是预期行为：该组合下流式本身就是坏状态。设环境变量
+  `LK_DYNAMIC_VRAM=1` 重启可保留流式（诊断用 / 上游出修复版后用）。
+  **推荐环境：PyTorch 2.12.x+cu130**——aimdo 流式在该版本完整可用（实机
+  验证：21 镜精修全片 37 分钟、~20s/步、零 OOM），守卫在 2.12 上自动沉默
+  （判据 torch ≥ 2.13）。torch 2.13 用户则由守卫兜底走经典装载（精修约慢
+  2×），或主动加 `--disable-dynamic-vram`，两者行为一致。
+- **成片交付出口卸载（稳定性）**：AV 解码节点整片交付完成后自动卸载全部
+  模型并清空缓存（`unload_all_models` + `soft_empty_cache`）——下一条排队
+  的工作流从干净内存起步。修复一个可复现的原生崩杀：精修全片留下 ~32GB
+  offload 权重常驻后，**同进程下一条工作流**首次大模型读会在脏内存态上崩死
+  （0xC0000005）。审片切片解码不卸载（审片→精修循环不应每轮白付 DiT 重载）；
+  下一条工作流本来就要重读模型，代价仅数秒。设 `LK_EXIT_UNLOAD=0` 关闭。
+  验证：每部片交付后见「成片交付完成：已卸载全部模型」日志行。
 - **提示词优化器 SSRF 门与自建端点**：优化器只向内置服务商主机发请求
   （https、443 端口）——指向其他主机的 `api_url` 会被回落到该服务商预设并
   告警。要用自建端点（llama.cpp server / one-api 网关 / LM Studio），把主机名
@@ -272,11 +289,21 @@ pip install -r ComfyUI/custom_nodes/comfyui-minmaxh3-lk/requirements.txt
   现统一走 `LKH3AVLearnedUpscale` 检查点 dense 前向）。
   **打开旧工作流若见 `续接头重加噪 = NaN` 或 `精修去噪强度 = 1.00`，
   说明该画布是旧槽位时代的存档**：重新从放大节点连线、或对照 V15 模板（v15_standard.json）核对精修控件值
-  （`context_noise 0.15` / `refine_entry_sigma 0.30`）。包内已有 NaN 防御——错位值会回退
+  （`context_noise 0.15`）。包内已有 NaN 防御——错位值会回退
   默认并打警告（日志关键词"非有限数值输入"），不会静默出坏图
-- 控件纪律：**widget 只增不删不换序**；弃用的控件保留为 no-op 默认值
+- 控件纪律：**新增只允许尾插**；删除必须带 onConfigure JS 迁移 + 发布注记
+  （v3.1.0 的精修调度/入口σ 控件移除即按此执行——旧画布载入时自动迁移，无需手动修）
 
 ## 更新日志 / Changelog
+
+**v3.1.0**
+- **二采重绘控制精简为唯一路径**：删除 `refine_schedule` + `refine_entry_sigma`
+  控件——重绘幅度只由 `base_steps`/`coarse_steps` 控制（native_tail 网格截尾，
+  全程 on-grid）。absolute_linear 经蒸馏模型实测劣化画质（用户实测裁决）。
+  旧画布载入时自动迁移（否则错位的入口 σ 值会静默落进 `carry_blend`）。
+  缓存注记：入口 σ 恰为 0.30 的画布精修缓存键零失效；其他画布升级后首轮
+  二采全量重采一次（被删值在 native_tail 下本是死旋钮——输出配方毫无变化，
+  一次性代价）。
 
 **v3.0.0（大版本更新）**
 
@@ -421,8 +448,9 @@ docs/          图片素材
 
 - 分镜数据契约：`gh/nodes.py` 的 shot 计划构建与前端 `web/js/minimax_h3_unified_v3.js`
   的 `shot_json` 序列化需同步
-- **widget 纪律：只增不删不换序**——工作流按位置回填控件数值，删除/重排会让旧画布
-  错位（NaN 防御会兜底告警，但仍应避免）；弃用控件保留 no-op 默认值
+- **widget 纪律：新增只增不换序**——工作流按位置回填控件数值，删除/重排会让旧画布
+  错位；删除仅允许「onConfigure JS 迁移 + 发布注记」配套执行（范式见 v3.1.0 的
+  精修调度控件移除），否则弃用控件保留 no-op 默认值
 - 新增输入/输出记得同步 `locales/zh/nodeDefs.json`（英文显示名=代码 schema 基线；
   中文条目按输入名与输出索引组织，缺失时回退英文）
 - 采样语义改动先读 `gh/long_video.py` 的 `run_long_video` / `run_refine_segments`

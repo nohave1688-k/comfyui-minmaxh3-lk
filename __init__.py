@@ -52,7 +52,14 @@ from .gh import doc_import as _gh_doc_import
 
 _gh_doc_import.register_doc_import_routes()
 
-__version__ = "3.0.0"
+# aimdo×torch2.13 高危组合下的进程级经典装载翻转（见 gh/long_video.py 块注释）：
+# 必须发生在任何模型装载之前——包导入时机正好。失败静默（三注入点还会兜底）。
+try:
+    _gh_long_video._maybe_disable_aimdo_streaming_global()
+except Exception:
+    pass
+
+__version__ = "3.1.0"
 
 NODE_CLASS_MAPPINGS = {
     "LKH3Shot": _gh_nodes.MiniMaxH3ShotGH,

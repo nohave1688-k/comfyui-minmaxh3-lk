@@ -18,6 +18,7 @@ def check(name, cond):
     ok = ok and cond
 
 with tempfile.TemporaryDirectory() as d:
+    os.environ["LK_BUNDLE_ROOT"] = d
     v1 = torch.randn(1, 24, 7, 46, 26)
     a1 = torch.randn(1, 32, 2, 36)
     v2 = torch.randn(1, 24, 7, 46, 26)
@@ -108,6 +109,7 @@ check("carry_tail 短输入取整窗", tuple(tv3.shape) == (1, 24, 5, 66, 38) an
 #   锚定路径: carry = 锚点（= carry_tail(整窗) 落盘） → pair_hash(锚点)
 h_chain = bundle_mod.pair_hash(*bundle_mod.carry_tail(v_full, a_full))
 with tempfile.TemporaryDirectory() as d2:
+    os.environ["LK_BUNDLE_ROOT"] = d2
     check("锚点落盘（尾窗）成功", bundle_mod.save_anchor_tail(d2, 9, tv, ta) is True)
     loaded = bundle_mod.load_anchor_tail(d2, 9)
     check("锚点落盘形状=尾窗", loaded is not None and tuple(loaded[0].shape) == (1, 24, 7, 66, 38))

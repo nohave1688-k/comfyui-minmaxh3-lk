@@ -159,11 +159,29 @@ try:
     check("mm 导入失败: 静默跳过但 cli_args 双保险仍生效",
           fake_ca.args.disable_dynamic_vram is True
           and lv._AIMDO_GLOBAL_FLIP["done"] is True)
+
+    # CoreModelPatcher 类还原（main.py enable 时换成 ModelPatcherDynamic；
+    # 12-04 实证：只翻旗标不翻类，装载路径照旧流式）
+    fake_mp = types.SimpleNamespace(
+        ModelPatcher=object(), ModelPatcherDynamic=object(),
+        CoreModelPatcher=None)
+    fake_mp.CoreModelPatcher = fake_mp.ModelPatcherDynamic
+    sys.modules["comfy.model_patcher"] = fake_mp
+    lv._AIMDO_GLOBAL_FLIP["done"] = False
+    lv._maybe_disable_aimdo_streaming_global()
+    check("类还原: CoreModelPatcher 换回基类",
+          fake_mp.CoreModelPatcher is fake_mp.ModelPatcher)
+
+    fake_mp.CoreModelPatcher = fake_mp.ModelPatcher  # 已是基类
+    lv._AIMDO_GLOBAL_FLIP["done"] = False
+    lv._maybe_disable_aimdo_streaming_global()
+    check("类还原: 已是基类时不动", fake_mp.CoreModelPatcher is fake_mp.ModelPatcher)
 finally:
     if _real_mm is not None:
         sys.modules["comfy.memory_management"] = _real_mm
     if _real_ca is not None:
         sys.modules["comfy.cli_args"] = _real_ca
+    sys.modules.pop("comfy.model_patcher", None)
     lv._AIMDO_GLOBAL_FLIP["done"] = False
 
 print("\n" + ("ALL PASS" if ok else "FAILED"))

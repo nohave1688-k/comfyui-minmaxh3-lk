@@ -49,6 +49,7 @@ check("边缘语义：无前镜(prev='')与有前镜不同键",
 
 # ── ② 往返 / 跳过 / 原子性 ────────────────────────────────────────
 with tempfile.TemporaryDirectory() as d:
+    os.environ["LK_BUNDLE_ROOT"] = d
     frames = fake_frames()
     check("首次写入成功", bd.save_frame_cache(d, 9, base, frames))
     got = bd.load_frame_cache(d, 9, base)
@@ -73,6 +74,7 @@ with tempfile.TemporaryDirectory() as d:
     # 造场景：4 枚 frames（mtime 手工钉出明确新旧序）；残存 frames .tmp；
     # 以及 second/first/us/anchor 各一枚（绝不能动）。
     with tempfile.TemporaryDirectory() as g:
+        os.environ["LK_BUNDLE_ROOT"] = g
         k2 = bd.frame_cache_key("k2", "", "", 80, 44, 0)
         k3 = bd.frame_cache_key("k3", "", "", 80, 44, 0)
         k4 = bd.frame_cache_key("k4", "", "", 80, 44, 0)

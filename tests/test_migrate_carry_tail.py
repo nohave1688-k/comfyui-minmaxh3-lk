@@ -66,6 +66,7 @@ def make_bundle(d):
     return man, contents
 
 with tempfile.TemporaryDirectory() as d:
+    os.environ["LK_BUNDLE_ROOT"] = d
     man, contents = make_bundle(d)
     old_keys = [man["first"][str(n)]["key"] for n in range(3)]
     old_files = [os.path.join(d, f"seg{n + 1:03d}_{old_keys[n][:12]}_first.safetensors") for n in range(3)]

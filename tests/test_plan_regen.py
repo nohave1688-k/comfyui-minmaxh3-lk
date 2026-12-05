@@ -39,7 +39,8 @@ check("auto：失配/legacy → 并入再生（分派纯函数内，R1-A P1-1）
 check("strict：受控中止文本在案", "无法证明其内容与当前分段计划同源" in LV)
 check("逃生舱令牌表精确钉（R1-C F11：不再依赖日志文案子串）",
       'in ("loose", "off", "skip")' in LV)
-check("identity 捷径在 regen 时跳过", "and not _regen_shots" in LV)
+# （原「identity 捷径在 regen 时跳过」钉已随恒等捷径删除而移除，2026-12-04
+# ——捷径不可达后该保护空转；regen 窗与普通窗统一走 native_tail 调度。）
 check("外接调度 → regen 降级告警", "无法满噪再生" in LV and "_regen_shots = set()" in LV)
 check("全网格再生调度在案（simple/base_steps 满噪入场）",
       "_regen_sigmas = comfy.samplers.calculate_sigmas(" in LV)
@@ -66,8 +67,11 @@ check("缓存条目 regen 标记回放取缓存音频（不合成旧输入）",
       'cached_a["audio"] if was_regen' in LV and 'cached["audio"] if was_regen' in LV)
 check("provenance 与闸门权威同口径（台账种子基+闸门画布，R1-B P2）",
       "_gate_canvas" in LV and '_ph_plan["width"], _ph_plan["height"] = _gate_canvas' in LV)
-check("identity 透传 plan_hash",
-      '**({"plan_hash": e["plan_hash"]} if e.get("plan_hash") else {}),\n' in LV)
+# （原「identity 透传 plan_hash」钉已随恒等捷径删除而移除，2026-12-04：该
+# 捷径触发条件含 absolute_linear，控件删除后不可达=死代码；普通窗的
+# plan_hash provenance 由出口 _out_ph_by_shot 回落链继续承担，语义无损。）
+check("普通窗 plan_hash provenance 回落链在场（原 identity 钉的语义继承）",
+      'elif _e.get("plan_hash"):' in LV)
 
 # ── note_segment regen 字段 ────────────────────────────────────────────────
 m = {}

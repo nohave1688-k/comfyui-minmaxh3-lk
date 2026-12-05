@@ -1286,28 +1286,11 @@
      "link": null
     },
     {
-     "name": "refine_schedule",
-     "type": "COMBO",
-     "widget": {
-      "name": "refine_schedule"
-     },
-     "link": null
-    },
-    {
      "name": "context_noise",
      "shape": 7,
      "type": "FLOAT",
      "widget": {
       "name": "context_noise"
-     },
-     "link": null
-    },
-    {
-     "name": "refine_entry_sigma",
-     "shape": 7,
-     "type": "FLOAT",
-     "widget": {
-      "name": "refine_entry_sigma"
      },
      "link": null
     },
@@ -1344,9 +1327,7 @@
     true,
     "hybrid",
     0.15,
-    0.3,
-    0.5,
-    "native_tail"
+    0.5
    ]
   },
   {

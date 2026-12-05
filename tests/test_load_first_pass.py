@@ -26,6 +26,7 @@ V = lambda t: torch.randn(1, 24, t, 8, 8)
 A = lambda s: torch.randn(1, 32, 2, s)
 
 with tempfile.TemporaryDirectory() as d:
+    os.environ["LK_BUNDLE_ROOT"] = d
     # 三镜束（网格真实值：未裁剪跨度 ≡2 mod5、裁剪后跨度 ≡0 mod5，起点相位
     # 0/2/2 满足解码网格不变量）：镜1 无续接（32 tok），镜2/3 带续接头
     # （37 = 30+7 存量）
@@ -116,6 +117,7 @@ with tempfile.TemporaryDirectory() as d:
 # 解码网格不变量（2026-11-18 频闪根因）：冷启动镜（无续接头、全长 ≡2 mod5）
 # 使其后镜头边界相位漂移——全片接力（start==0）必须受控中止并指认镜头。
 with tempfile.TemporaryDirectory() as d2:
+    os.environ["LK_BUNDLE_ROOT"] = d2
     shots_bad = [
         {"index": 0, "carry": "none", "v": 32, "av": 36},
         # 镜2 冷启动（carry=none、全长 37 ≡2）：其后所有边界相位漂移

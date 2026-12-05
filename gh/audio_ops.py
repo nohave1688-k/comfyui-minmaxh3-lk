@@ -1286,6 +1286,9 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
         # 无重跑镜 → 告警回落全片：交付物绝不静默缩水。
         av_latent = _apply_runtime_layout(av_latent, runtime)
         _layout_in = (av_latent.get("lk_layout") if isinstance(av_latent, dict) else None) or {}
+        # 审片切片标记（成片出口卸载的门，2026-12-04）：审片→精修循环频繁，
+        # 切片交付不值得每轮白付 DiT 重载——只有全片交付才在出口卸模型。
+        _is_review_slice = False
         if str(decode_scope or "").startswith(("审片", "Review")):
             _rehashed = [int(n) for n in (_layout_in.get("rehashed") or [])]
             if not _rehashed:
@@ -1300,6 +1303,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                         "[LKH3] 解码范围=审片 但所选镜均无可用跨度——按全片解码出片")
                 else:
                     av_latent = _sliced
+                    _is_review_slice = True
                     _tag = "_".join(str(n) for n in _served[:5])
                     if len(_served) > 5:
                         _tag += f"_等{len(_served)}镜"  # #5：超长镜号表防路径爆
@@ -1561,6 +1565,24 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                 if _save_workflow_png(_wf_png, first_frame_u8, prompt, extra_pnginfo):
                     logging.info("[LKH3] 伴生工作流图：%s（拖入 ComfyUI 可复用工作流）",
                                  os.path.basename(_wf_png))
+            # 成片交付出口卸载（2026-12-04 崩杀根治批）：两例 0xC0000005 进程
+            # 崩杀同签名——重负载精修全片（~1h）完成后，同一进程下一条工作流的
+            # load_unet 重读 19GB DiT 时原生 AV（aimdo 在场/完全缺席各一例
+            # → aimdo 排除；launcher 旗标在场也一样崩 → 旗标也排除）。
+            # 机制=精修全程 ~32GB offload 权重驻留 RAM + 13GB pinned 双流
+            # async offload 锤击 1.5h，下一条大读发生在脏内存态上。整片交付
+            # 完成即卸载全部模型+清缓存：下一条工作流本来就要重读模型，代价
+            # ≈VAE 秒级重载，换下一队列干净内存起步。审片切片不解（
+            # _is_review_slice）——审片→精修循环不值得每轮白付 DiT 重载。
+            if not _is_review_slice and os.environ.get("LK_EXIT_UNLOAD", "").strip() != "0":
+                try:
+                    import comfy.model_management as _mm
+                    _mm.unload_all_models()
+                    _mm.soft_empty_cache()
+                    logging.info(
+                        "[LKH3] 成片交付完成：已卸载全部模型释放显存/内存——下一工作流干净起步（LK_EXIT_UNLOAD=0 关闭）")
+                except Exception as _exc:
+                    logging.info("[LKH3] 成片出口卸载失败（不阻断）: %s", _exc)
         except BaseException:
             handle.abort()
             # 失败取证：保留 encode_path（半截片可定位出错段），只清空文件。

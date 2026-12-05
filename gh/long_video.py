@@ -20,6 +20,7 @@ text encoder.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import logging
 import math
@@ -37,7 +38,7 @@ import comfy.nested_tensor
 import comfy.samplers
 import comfy.utils
 
-from .conditioning import build_conditioning
+from .conditioning import _tensor_fingerprint, assert_hybrid_layout_contract, build_conditioning
 from .core import (
     CARRY_AUDIO_STEPS,
     CARRY_TOKENS,
@@ -267,12 +268,68 @@ def _aimdo_streaming_risk():
     return _aimdo_streaming_enabled() and _torch_version_tuple() >= (2, 13)
 
 
+_AIMDO_GLOBAL_FLIP = {"done": False}
+
+
+def _maybe_disable_aimdo_streaming_global():
+    """进程级翻转：aimdo×torch2.13 高危组合下全局切经典装载。
+
+    2026-12-04 实证：混合模式不可行——aimdo 对 dynamic 模型全局征用显存池
+    （TE/VAE 流式在位时，经典装载的 DiT 只分到 66MB → 20GB 全量离场 + pin
+    注册全败）。本版 comfy 只有全经典/全流式两态，故守卫必须进程级。时机=LK
+    包导入（早于任何模型装载）；三注入点幂等兜底。副作用=同进程非 LK 工作流
+    也走经典（高危组合下那本来就是坏状态），日志大声说明；LK_DYNAMIC_VRAM=1
+    保留流式（重启级）。
+    """
+    if _AIMDO_GLOBAL_FLIP["done"]:
+        return
+    if not _aimdo_streaming_risk():
+        return
+    _AIMDO_GLOBAL_FLIP["done"] = True
+    ver = _torch_version_tuple()
+    logging.warning(
+        "[LKH3] 检测到 aimdo 流式装载×torch%d.%d 已知不兼容（流式分配器显存吃紧"
+        "时 OOM/崩溃、位置漂移）：本进程已全局切换经典 estimate-based 装载"
+        "（= --disable-dynamic-vram 的进程级等价物；非 LK 工作流同样生效，该组合"
+        "下流式本就是坏状态）；设 %s=1 重启可保留流式。",
+        ver[0], ver[1], _DYNAMIC_VRAM_ESCAPE_ENV)
+    try:
+        # importlib.import_module 直读 sys.modules（`import a.b as c` 在 py3.7+
+        # 走 getattr(父包) 会绕过测试注入的假模块）
+        import importlib
+        _mm = importlib.import_module("comfy.memory_management")
+        if bool(getattr(_mm, "aimdo_enabled", False)):
+            _mm.aimdo_enabled = False  # 旗标链终点（11-28 取证），全读方为运行时属性读
+    except Exception:
+        pass
+    try:
+        import importlib
+        _ca = importlib.import_module("comfy.cli_args")
+        _args = getattr(_ca, "args", None)
+        if _args is not None:
+            _args.disable_dynamic_vram = True  # 双保险：动态读 args 的路径一并覆盖
+    except Exception:
+        pass
+    try:
+        # main.py enable 时把 CoreModelPatcher 换成 ModelPatcherDynamic——只翻
+        # 旗标不翻类，装载路径照旧流式（12-04 实证：翻转后 DiT 仍 19995MB
+        # Staged）。换回基类（model_patcher.py:2287 原值）。
+        import importlib
+        _mp = importlib.import_module("comfy.model_patcher")
+        _dyn = getattr(_mp, "ModelPatcherDynamic", None)
+        if _dyn is not None and getattr(_mp, "CoreModelPatcher", None) is _dyn:
+            _mp.CoreModelPatcher = _mp.ModelPatcher
+    except Exception:
+        pass
+
+
 def _model_estimate_loading(obj, label):
     """高危组合下把 obj 切到经典 estimate-based 装载；返回原对象或降级对象。
 
     obj = ModelPatcher（DiT）或带官方 clone(disable_dynamic=) 的包装（CLIP）。
     判动用 probe：对象自身或其 .patcher 的 is_dynamic()。永不抛出、绝不挡队列。
     """
+    _maybe_disable_aimdo_streaming_global()
     if obj is None:
         return obj
     try:
@@ -427,27 +484,18 @@ def _video_soundtrack(frames, soundtrack, muted, duration_seconds):
     return _media()._trim_audio_to_duration(soundtrack, min(duration_seconds, reference_duration))
 
 
-def build_segment_bundle(plan, index, first_frame_override=None, clip=None, connected=None,
-                         extra_ref_images=None, extra_ref_audios=None):
-    """Build one segment's conditioning bundle (also used for the ``>`` preview).
-
-    ``extra_ref_images`` rides AFTER the resolved references (panel or
-    connected sockets) as additional images — the sharpening anchor's
-    non-destructive channel: it can never displace the plan's filename refs
-    the way mutating ``connected["images"] would.
-
-    ``extra_ref_audios`` is the same channel for standalone reference audios
-    (声音锚): the previous shot's voice/ambience sample riding as an extra
-    ``ref_audio_N``, never displacing user-connected audios.
-    """
+def _resolve_segment_media(plan, index, first_frame_override=None, connected=None,
+                           extra_ref_images=None, extra_ref_audios=None):
+    """解析单镜全部参考媒体与音频语义——build_segment_bundle 与条件化缓存
+    探针键（cond_probe_key）的单一事实源：探针直接调用本函数，绝不复刻解析
+    逻辑，键敏感度因此按构造 ⊇ 构建依赖域。纯计划数据 + 媒体文件/socket
+    张量，零模型依赖（不载 TE/VAE）。"""
     segments = plan["segments"]
     segment = segments[index]
     width, height = int(plan["width"]), int(plan["height"])
     length = int(segment.get("length") or _media().calculate_length(segment["duration"]))
     effective_duration = length / 24.0
     loader = _media()
-    if clip is None:
-        clip = plan.get("clip") or _load_clip(plan)
     # Connected media sockets override the panel's same-kind upload for this
     # segment (replace, not append).
     connected = connected or {}
@@ -567,13 +615,49 @@ def build_segment_bundle(plan, index, first_frame_override=None, clip=None, conn
             audios[f"ref_audio_{next_slot}"] = anchor_audio
             logging.info("[LKH3] 镜头%d 注入附加参考音频（声音锚，当前共 %d 条）", index + 1, len(audios))
 
+    return {
+        "segment": segment, "width": width, "height": height,
+        "length": length, "effective_duration": effective_duration,
+        "first": first, "last": last, "refs": refs,
+        "ref_videos": ref_videos, "video_audio": video_audio,
+        "audios": audios, "drive_audio": drive_audio,
+        "final_audio": final_audio, "audio_mode": audio_mode,
+        "add_source_as_reference": add_source_as_reference,
+    }
+
+
+def build_segment_bundle(plan, index, first_frame_override=None, clip=None, connected=None,
+                         extra_ref_images=None, extra_ref_audios=None):
+    """Build one segment's conditioning bundle (also used for the ``>`` preview).
+
+    ``extra_ref_images`` rides AFTER the resolved references (panel or
+    connected sockets) as additional images — the sharpening anchor's
+    non-destructive channel: it can never displace the plan's filename refs
+    the way mutating ``connected["images"] would.
+
+    ``extra_ref_audios`` is the same channel for standalone reference audios
+    (声音锚): the previous shot's voice/ambience sample riding as an extra
+    ``ref_audio_N``, never displacing user-connected audios.
+    """
+    m = _resolve_segment_media(plan, index, first_frame_override=first_frame_override,
+                               connected=connected,
+                               extra_ref_images=extra_ref_images,
+                               extra_ref_audios=extra_ref_audios)
+    segment = m["segment"]
+    width, height = m["width"], m["height"]
+    length = m["length"]
+    refs, ref_videos, video_audio, audios = (m["refs"], m["ref_videos"],
+                                             m["video_audio"], m["audios"])
+    audio_mode = m["audio_mode"]
+    if clip is None:
+        clip = plan.get("clip") or _load_clip(plan)
     result = build_conditioning(
         clip, plan["video_vae"], plan["audio_vae"],
         segment.get("prompt") or "", width, height, length,
-        "auto", audio_mode, 0.0, add_source_as_reference,
+        "auto", audio_mode, 0.0, m["add_source_as_reference"],
         False, plan.get("ref_image_size") or "match",
-        drive_audio, final_audio,
-        first, last, refs, ref_videos, video_audio, audios,
+        m["drive_audio"], m["final_audio"],
+        m["first"], m["last"], refs, ref_videos, video_audio, audios,
     )
     bundle = {
         "positive": result[0], "av_latent": result[1], "mux_audio": result[2],
@@ -600,6 +684,115 @@ def build_segment_bundle(plan, index, first_frame_override=None, clip=None, conn
         audio_mode,
         " | ".join(report.splitlines()[:10]),
     )
+    return bundle
+
+
+def cond_probe_key(plan, index, connected=None) -> str:
+    """条件化落盘缓存键（超集探针）：零模型依赖地枚举 build_segment_bundle
+    条件化的全部输入域。材料经 _resolve_segment_media 单一事实源解析后哈希，
+    键敏感度按构造 ⊇ 构建依赖域 ⇒ 假命中不可能（假失配=多重建一次，无害）。
+    两个进程内指纹（_encode_fingerprint）的已知盲区在此显式补上：
+    ①参考音频内容（ref item 无 data，指纹恒 None）；②frame_count（keyframe
+    索引 / minimax_frame_count 随镜头长度变化）。模型身份三件套（clip/vae
+    名）一并入键：换模型文件=换 conditioning。
+    刻意不含：seed/rehash/take（只进采样 spec 键）与采样调度参数
+    （base/coarse/shift——只进 _refine_spec_hash；entry_sigma/schedule 控件
+    已删除、payload 冻结规范常量）——
+    抽卡换种与改调度全量重跑因此逐位命中，这正是本缓存的收益场景。
+    与 _ENCODE_CACHE 的进程内键互相独立，两套键无耦合。"""
+    m = _resolve_segment_media(plan, index, first_frame_override=None,
+                               connected=connected)
+    segment = m["segment"]
+    # 契约守卫可 raise（comfy 构建变更时 T8 Hybrid 路径禁用）——探针不能比
+    # 构建先死：raise 降级为哨兵进键。契约结果任何变化（值或 raise 与否）都
+    # 翻键 ⇒ 假命中不可能；真混合镜在构建侧照旧 raise（与升级前行为一致）。
+    try:
+        _hybrid_contract = str(assert_hybrid_layout_contract())
+    except Exception:
+        _hybrid_contract = "contract-violated"
+
+    def _fp(t):
+        # 音频走 comfy AUDIO dict 约定 {"waveform", "sample_rate"}（非裸张量）：
+        # 不识别就会指纹成 None——「换参考音频仍命中」的坑①会穿透探针。
+        if isinstance(t, torch.Tensor):
+            return _tensor_fingerprint(t)
+        if isinstance(t, dict) and "waveform" in t:
+            return ("audio", int(t.get("sample_rate") or 0),
+                    _tensor_fingerprint(t["waveform"]))
+        return None
+
+    material = [
+        bundle_mod.COND_CACHE_VERSION,
+        str(plan.get("clip_name") or ""),
+        str(plan.get("video_vae_name") or ""),
+        str(plan.get("audio_vae_name") or ""),
+        int(m["width"]), int(m["height"]), int(m["length"]),
+        float(segment["duration"]),
+        str(plan.get("ref_image_size") or "match"),
+        str(_hybrid_contract),
+        segment.get("prompt") or "",
+        m["audio_mode"],
+        _fp(m["first"]), _fp(m["last"]),
+        tuple(sorted((k, _fp(v)) for k, v in m["refs"].items())),
+        tuple(sorted((k, _fp(v)) for k, v in m["ref_videos"].items())),
+        tuple(sorted((k, _fp(v)) for k, v in m["video_audio"].items())),
+        tuple(sorted((k, _fp(v)) for k, v in m["audios"].items())),
+        _fp(m["drive_audio"]), _fp(m["final_audio"]),
+    ]
+    blob = repr(material)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
+
+
+def _cond_cache_strip(bundle):
+    """落盘前剥除 VAE 对象引用（bundle 顶层 video_vae/audio_vae + 每个
+    keyframe dict 的 video_vae）：torch.save 无法序列化 comfy 模型对象；
+    weights_only=True 读回也会拒绝任意对象。返回浅剥副本，不改原 bundle
+    （写失败时原 bundle 照常交付）。"""
+    out = dict(bundle)
+    out.pop("video_vae", None)
+    out.pop("audio_vae", None)
+    pos = out.get("positive")
+    if isinstance(pos, list):
+        stripped_pos = []
+        for item in pos:
+            if not (isinstance(item, (list, tuple)) and len(item) >= 2):
+                stripped_pos.append(item)
+                continue
+            cond, vals = item[0], item[1]
+            if isinstance(vals, dict):
+                vals = dict(vals)
+                kfs = vals.get("minimax_keyframes")
+                if isinstance(kfs, list):
+                    vals["minimax_keyframes"] = [
+                        {k: v for k, v in kf.items() if k != "video_vae"}
+                        if isinstance(kf, dict) else kf
+                        for kf in kfs
+                    ]
+            stripped_pos.append([cond, vals])
+        out["positive"] = stripped_pos
+    return out
+
+
+def _cond_cache_reinject(bundle, plan):
+    """从 plan 回注 VAE 对象引用：bundle 顶层 video_vae/audio_vae 与每个
+    keyframe dict 的 video_vae（采样端 keyframe conditioning 消费该对象；
+    Phase B 的段 latent 装配也读顶层引用）。原地修改并返回 bundle。"""
+    vv = plan.get("video_vae")
+    av = plan.get("audio_vae")
+    if vv is not None:
+        bundle["video_vae"] = vv
+    if av is not None:
+        bundle["audio_vae"] = av
+    for item in (bundle.get("positive") or []):
+        try:
+            vals = item[1]
+        except Exception:
+            continue
+        if not isinstance(vals, dict):
+            continue
+        for kf in (vals.get("minimax_keyframes") or []):
+            if isinstance(kf, dict) and vv is not None:
+                kf["video_vae"] = vv
     return bundle
 
 
@@ -2473,8 +2666,10 @@ def run_long_video(model, segments, *, steps, shift_video, shift_audio,
                         # 告警不删，防误伤。
                         if _exp_h > 0 and _exp_w > 0:
                             try:
-                                os.remove(bundle_mod.anchor_path(
-                                    bundle_dir, index - 1, film_key=_film_key))
+                                _rm_dir = bundle_mod.guarded_bundle_dir(bundle_dir)
+                                if _rm_dir:
+                                    os.remove(bundle_mod.anchor_path(
+                                        _rm_dir, index - 1, film_key=_film_key))
                             except OSError:
                                 pass
                     # ledger 规则（R1-B 发现3：键在锚点尾哈希与链式整窗哈希间摆动
@@ -3385,8 +3580,7 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
                         audio_policy="keep", clip=None, video_vae=None,
                         audio_vae=None, external_sigmas=None, external_noise=None,
                         external_sampler=None, carry_source="anchor",
-                        context_noise=0.15, refine_entry_sigma=0.30,
-                        refine_schedule="native_tail", carry_blend=0.5,
+                        context_noise=0.15, carry_blend=0.5,
                         model_tag=""):
     """Segmented HD second pass: refine an upscaled whole-film AV latent one
     shot at a time.
@@ -3412,14 +3606,8 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
     plan = dict(plan)  # M1b 防御深度：同一跑（缓存对象不得被 runner 改写污染）
     if not getattr(refined_latent.get("samples", None), "is_nested", False):
         raise ValueError("二跑精修需要放大后的嵌套 AV 潜空间（来自 AV潜空间放大 / 学习型放大器）。")
-    # Combo 值守卫：旧画布按位置回填后 combo 槽可能落到别的类型的值（实测 v14
-    # 存档 refine_schedule=0.5 / context_noise="native_tail"），错误值会静默改写
-    # 精修调度——与浮点输入的 _finite_clamp 同款防御，非法值回退默认并告警。
-    if refine_schedule not in ("native_tail", "absolute_linear"):
-        logging.warning(
-            "[LKH3] 精修调度收到非法值 %r（旧画布控件错位的典型症状），回退 native_tail。"
-            "请在画布上重新选择一次 精修调度 以固化控件值。", refine_schedule)
-        refine_schedule = "native_tail"
+    # Combo 值守卫：旧画布按位置回填后 combo 槽可能落到别的类型的值。与浮点
+    # 输入的 _finite_clamp 同款防御，非法值回退默认并告警。
     if carry_source not in ("anchor", "chained", "hybrid", "none"):
         logging.warning(
             "[LKH3] 接缝来源收到非法值 %r，回退 anchor。"
@@ -3432,11 +3620,9 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
         audio_policy = "keep"
 
     # Stale-canvas guard: misaligned widget slots can deliver NaN/garbage into
-    # these floats (a NaN context_noise poisons carry masks, a NaN/1.0 entry
-    # silently turns the polish into a full regeneration).  Fall back to
+    # these floats (a NaN context_noise poisons carry masks).  Fall back to
     # defaults instead of propagating.
     context_noise = _finite_clamp(context_noise, 0.15, 0.0, 1.0)
-    refine_entry_sigma = _finite_clamp(refine_entry_sigma, 0.30, 0.02, 1.0)
     carry_blend = _finite_clamp(carry_blend, 0.5, 0.0, 1.0)
     carry_desc = (
         f"hybrid(blend={carry_blend:.2f})" if carry_source == "hybrid" else carry_source
@@ -3450,10 +3636,10 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
     else:
         _steps_desc = f"base={int(base_steps)} coarse={int(coarse_steps)}"
     logging.info(
-        "[LKH3] 二跑精修启动: 镜头%d-%d %s denoise=%.2f 续接=%s "
+        "[LKH3] 二跑精修启动: 镜头%d-%d %s 续接=%s "
         "release_clip=%s audio=%s | 潜空间形状=%s",
         int(plan["range"]["start"]), int(plan["range"]["end"]),
-        _steps_desc, float(refine_entry_sigma), carry_desc,
+        _steps_desc, carry_desc,
         bool(release_clip), audio_policy,
         tuple(refined_latent["samples"].shape) if hasattr(refined_latent["samples"], "shape") else "nested",
     )
@@ -3515,6 +3701,9 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
     # 精修端出已过审 take，不推进（抽卡回一跑臂）。
     bundle_dir = plan.get("bundle_dir")
     cache_on = bool(plan.get("cache_enabled")) and bool(bundle_dir)
+    # 条件化落盘缓存总门（2026-12-04）：与采样缓存同域（cache_enabled+束目录），
+    # LK_COND_CACHE=0 一键停用读写。
+    cond_cache_on = cache_on and bundle_mod.cond_cache_enabled()
     # 精修键音频口径（2026-11-24 时间审查 #1）：keep 语义下输出音频=一跑音频
     # 原样拼回，内容/carry 指纹只取视频半——音频治愈/承接降级不再打掉精修键
     # （该窗视频未变就应当命中）。LK_REFINE_AUDIO_KEY=strict 回退旧整窗口径：
@@ -3531,8 +3720,14 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
             plan, index, seg_seed,
             {"base_steps": int(base_steps), "coarse_steps": int(coarse_steps),
              "sampler_name": sampler_name, "scheduler": DEFAULT_SCHEDULER_NAME,
-             "refine_entry_sigma": float(refine_entry_sigma),
-             "refine_schedule": refine_schedule,
+             # 调度精简（2026-12-04）：refine_schedule/refine_entry_sigma 控件已
+             # 删除，重绘幅度唯一由 base_steps/coarse_steps（native_tail 网格截
+             # 尾）决定。payload 两字段冻结为规范常量——native_tail 本就忽略
+             # entry 值，冻结=同输出语义同键：默认 0.30 画布键零失效；非默认
+             # 画布升级首轮全量重采一次（死旋钮值的一次性代价）；absolute_
+             # linear 画布行为真变键应变。字段名保留=哈希输入形状稳定。
+             "refine_entry_sigma": 0.30,
+             "refine_schedule": "native_tail",
              "context_noise": float(context_noise),
              "carry_source": carry_source, "audio_policy": audio_policy,
              # hybrid 的混合比例影响输出，必须进键（其余模式忽略该值）。
@@ -3582,58 +3777,10 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
         if _gate_fatal:
             raise RuntimeError(_gate_fatal)
 
-    # Identity shortcut: at denoise <= 0.05 the refine re-noises ~5% and steps
-    # straight back — indistinguishable from the input while still paying for
-    # model loading, CLIP conditioning and per-shot sampling.  Skip all of it
-    # and hand the (layout-corrected) upscaled latent through unchanged.
-    # Never triggers when external sigmas are wired - a user-owned schedule
-    # (e.g. a T8 ParityPlan tail) must run even at a tiny widget denoise.
-    # 计划自适应再生窗存在时同样不触发（直通会 ship 旧代次内容，与再生使命相悖）。
-    if (external_sigmas is None and refine_schedule != "native_tail"
-            and float(refine_entry_sigma) <= 0.05 and not _regen_shots):
-        _id_segs = [
-            {
-                "segment": start + 1 + i,
-                "video_offset": int(e["video_offset"]),
-                "video_tokens": int(e["video_tokens"]),
-                "audio_offset": int(e["audio_offset"]),
-                "audio_steps": int(e["audio_steps"]),
-                "frames": _pixel_frames_from_latent_t(int(e["video_tokens"])),
-                **({"plan_hash": e["plan_hash"]} if e.get("plan_hash") else {}),
-                # 逐镜帧缓存章：内容与输入张量同物 → 键原样透传（恒等捷径
-                # 返回的就是放大潜空间本身）
-                **({"key": e["key"]} if e.get("key") else {}),
-            }
-            for i, e in enumerate(entries[start:end + 1])
-        ]
-        _id_head_trim = _refine_head_trim_out(layout, start)
-        _id_bundle_dir = ((layout.get("bundle_dir") if isinstance(layout, dict) else None)
-                          or (plan.get("bundle_dir") if isinstance(plan, dict) else None))
-        out = {
-            "samples": refined_latent["samples"],
-            "gh_h3_audio_mode": refined_latent.get("gh_h3_audio_mode")
-            or plan.get("audio_mode") or "native",
-            "lk_layout": {
-                "version": 1,
-                "pass": "second-identity",
-                "latent_continue": bool(plan.get("latent_continue", True)),
-                "range": {"start": start + 1, "end": end + 1},
-                "video_hw": [int(video.shape[3]), int(video.shape[4])],
-                "segments": _id_segs,
-                # 恒等捷径同样盖章（R2 深审：与常规二跑出口一致——resolve 早已
-                # 完成，空表回落语义与常规路径相同）
-                "rehashed": _rehashed_stamp(plan, _id_segs),
-                # 逐镜帧缓存章：束目录透传（同常规出口口径）
-                **({"bundle_dir": _id_bundle_dir} if _id_bundle_dir else {}),
-                # head_trim 透传（2026-11-24 时间审查 #2）：与常规出口同口径。
-                **({"head_trim": _id_head_trim} if _id_head_trim else {}),
-            },
-        }
-        logging.info(
-            "[LKH3] 精修恒等跳过: denoise=%.2f ≤ 0.05 —— 直接返回放大潜空间（布局已校正）",
-            float(refine_entry_sigma),
-        )
-        return out, None
+    # （恒等捷径已随 refine_schedule/refine_entry_sigma 控件删除而移除，
+    # 2026-12-04：旧触发条件为 absolute_linear 且 entry≤0.05——控件删除后
+    # 不可达。native_tail 下「近似直通」由 coarse_steps≈base_steps 的网格
+    # 尾步自然表达，保持网格对齐语义。）
 
     # Per-shot conditioning must be built at the UPSCALED canvas so the
     # reference images re-encode in HD (the HIGH-conditioning equivalent).
@@ -3664,47 +3811,23 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
     _sigmas_user_wired = external_sigmas is not None
     if external_sigmas is None:
         refine_steps = max(1, int(base_steps) - max(1, min(int(coarse_steps), int(base_steps) - 1)))
-        entry = max(0.02, min(1.0, float(refine_entry_sigma)))
-        if refine_schedule == "native_tail":
-            # T8 验收配方（Published LBH schedule 9/4/5）：与一跑同一份 base
-            # 网格从 coarse_steps 截断的尾部——精修全程落在蒸馏 LoRA 的训练
-            # 网格上（网格对齐，无 OOD），入口 σ = 网格第 coarse 步
-            # （9/4 → σ≈0.57 起，重雕预算充足）。此模式忽略 refine_entry_sigma。
-            total_steps = max(int(base_steps), refine_steps + 1)
-            model_sampling = _make_sampling(
-                model, model.get_model_object("model_sampling"),
-                float(shift_video), float(shift_audio), False,
-            )
-            full_grid = comfy.samplers.calculate_sigmas(
-                model_sampling, "simple", total_steps
-            ).float().cpu()
-            split = max(1, min(int(coarse_steps), len(full_grid) - 2))
-            external_sigmas = full_grid[split:]
-            refine_steps = len(external_sigmas) - 1
-        elif entry < 0.999:
-            # entry IS the entrance sigma: an absolute linear ramp entry -> 0.
-            # The T8 "BasicScheduler(simple, N, denoise d)" tail mapping is
-            # grid-dependent — on the pika shift-12 grid a "denoise 0.30" tail
-            # of a 13-step schedule silently enters at sigma ~0.84 (the high
-            # shift packs sigma into the top of the schedule), turning the
-            # second pass into a near-full regeneration.  That regeneration
-            # sits outside a distilled/acceleration LoRA's trained grid, whose
-            # prior then overrides conditioning and washes out reference
-            # identity.  The absolute ramp keeps the entrance exactly where
-            # the widget says (0.30 lands right at the pika grid's own
-            # 0.333 low-sigma step), so the refine stays the gentle polish
-            # the T8 recipe intends regardless of shift.
-            external_sigmas = torch.linspace(entry, 0.0, refine_steps + 1).float().cpu()
-        else:
-            # 1.0 = full regeneration semantics: the legacy truncated shift
-            # schedule (the pre-T8 9/4 behavior, entry at sigma ~0.94).
-            total = max(refine_steps + 1, int(round(refine_steps / entry)))
-            model_sampling = _make_sampling(
-                model, model.get_model_object("model_sampling"),
-                float(shift_video), float(shift_audio), False,
-            )
-            full = comfy.samplers.calculate_sigmas(model_sampling, "simple", total).float().cpu()
-            external_sigmas = full[-(refine_steps + 1):]
+        # native_tail（T8 验收配方，Published LBH schedule 9/4/5）：与一跑同一
+        # 份 base 网格从 coarse_steps 截断的尾部——精修全程落在蒸馏 LoRA 的训
+        # 练网格上（网格对齐，无 OOD），入口 σ = 网格第 coarse 步（9/4 →
+        # σ≈0.57 起，重雕预算充足）。重绘幅度唯一由 base_steps/coarse_steps
+        # 控制——absolute_linear 线性爬坡分支已删除（2026-12-04 用户蒸馏模型
+        # 实测离网格劣化画质）。
+        total_steps = max(int(base_steps), refine_steps + 1)
+        model_sampling = _make_sampling(
+            model, model.get_model_object("model_sampling"),
+            float(shift_video), float(shift_audio), False,
+        )
+        full_grid = comfy.samplers.calculate_sigmas(
+            model_sampling, "simple", total_steps
+        ).float().cpu()
+        split = max(1, min(int(coarse_steps), len(full_grid) - 2))
+        external_sigmas = full_grid[split:]
+        refine_steps = len(external_sigmas) - 1
 
     # 计划自适应再生的调度（2026-11-26）：失配窗需要【全网格】入场（σ≈1.0
     # 满噪 = 完整生成，与普通精修同算力只换起点）；普通窗继续用尾部。内部
@@ -3770,12 +3893,15 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
     # ── 阶段A：单次 TE 常驻，预构建全部镜头条件 ─────────────────────────────
     # 旧循环每镜 TE↔DiT 互相挤出（条件构建把 DiT 挤出显存，采样再把它换回来），
     # 每镜白付一次 20GB+ 级模型重载。两阶段化：TE 只载一次、N 镜条件一次构建
-    # 完，再进入纯采样阶段（DiT 载入后不再被 TE 挤出）。预构建的 bundle 是本
-    # 函数局部变量——任务结束即释放，不存在跨任务缓存。
+    # 完，再进入纯采样阶段（DiT 载入后不再被 TE 挤出）。bundle 本体仍是本函
+    # 数局部变量，但条件化内容自 2026-12-04 起按内容键落盘束目录（cond cache，
+    # 见 cond_probe_key：键不含种子/调度）——抽卡/改调度轮命中即零 TE/VAE
+    # 装载，写读双臂见下方循环。
     prebuilt = {}
     anchor_hits = {}
     anchor_keys = {}
     cond_times = {}
+    cond_hits = 0
     _t_pre = time.perf_counter()
     # TE 懒载（R1 深审 P2，2026-11-24）：键拆分后全命中精修成为常态队列——
     # 无条件预载会让 100% 命中的整片精修也白付 32B TE 装载。改为首个真正要
@@ -3841,16 +3967,38 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
                             anchor_hits[index] = cached_a
                             continue
             tb = time.perf_counter()
+            conn_a = (plan.get("connected_by_segment") or {}).get(index + 1)
+            cond_key_a = None
+            if cond_cache_on:
+                # 条件化落盘缓存读臂（2026-12-04）：键=媒体/prompt/长度超集探针
+                # （cond_probe_key），不含种子/世代/采样调度——抽卡换种、改调度
+                # 全量重跑在此零 TE/VAE 装载交付；chained 镜采样期判定命中导致
+                # 的「白预构建」同样变成廉价盘读。必须在 _load_clip 之前：命中
+                # 轮 TE 永不进场（wiring 钉在 tests/test_cond_cache_wiring.py）。
+                cond_key_a = cond_probe_key(plan, index, conn_a)
+                cached_cond = bundle_mod.load_cond_cache(bundle_dir, index, cond_key_a)
+                if cached_cond is not None:
+                    _cond_cache_reinject(cached_cond, plan)
+                    prebuilt[index] = cached_cond
+                    cond_hits += 1
+                    cond_times[index] = time.perf_counter() - tb
+                    if logging.getLogger().isEnabledFor(logging.INFO):
+                        logging.info("[LKH3] 二跑条件化缓存命中：镜头%d（键 %s…，%.1fs）",
+                                     index + 1, cond_key_a[:8], cond_times[index])
+                    continue
             if clip_obj is None:
                 clip_obj = _load_clip(plan)  # TE 懒载：首个构建镜才付装载
             ledger.begin(f"条件化(镜头{index + 1})")
             bundle = build_segment_bundle(
                 plan, index, first_frame_override=None, clip=clip_obj,
-                connected=(plan.get("connected_by_segment") or {}).get(index + 1),
+                connected=conn_a,
             )
             ledger.end()
             bundle["av_latent"].pop("samples", None)
             prebuilt[index] = bundle
+            if cond_cache_on and cond_key_a is not None:
+                bundle_mod.save_cond_cache(bundle_dir, index, cond_key_a,
+                                           _cond_cache_strip(bundle))
             cond_times[index] = time.perf_counter() - tb
             if logging.getLogger().isEnabledFor(logging.INFO):
                 logging.info("[LKH3] 二跑预构建镜头%d 条件=%.1fs", index + 1, cond_times[index])
@@ -3860,8 +4008,8 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
             clip_obj = None
     if logging.getLogger().isEnabledFor(logging.INFO):
         logging.info(
-            "[LKH3] 二跑预构建完成: %d 镜构建 + %d 镜命中 耗时=%.1fs —— 采样阶段 TE 不再载入",
-            len(prebuilt), len(anchor_hits), time.perf_counter() - _t_pre,
+            "[LKH3] 二跑预构建完成: %d 镜构建 + %d 镜条件缓存命中 + %d 镜锚命中 耗时=%.1fs —— 采样阶段 TE 不再载入",
+            len(prebuilt) - cond_hits, cond_hits, len(anchor_hits), time.perf_counter() - _t_pre,
         )
 
     # ── 阶段B：纯采样（DiT 常驻，无 TE 载入打断）────────────────────────────
@@ -4410,6 +4558,10 @@ def run_refine_segments(model, segments, refined_latent, *, base_steps, coarse_s
             **({"head_trim": _out_head_trim} if _out_head_trim else {}),
         },
     }
+    # 条件化缓存容量清扫（2026-12-04）：成功出口才清（镜像帧缓存的失败路径
+    # 哲学——本轮写失败的 cond 文件留给下轮命中，不因本轮失败而误删）。
+    if cond_cache_on:
+        bundle_mod.gc_cond_cache(bundle_dir)
     ledger.log_summary()
     return out, first_positive
 
@@ -4473,19 +4625,9 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
                     tooltip="Re-noise strength at the continuation head (equivalent to the first pass's Context noise). The refine starts from mid-schedule sigmas; a fully locked head (0) is an out-of-distribution input and flickers from shot 2 on; 0.1-0.2 lets the sampler lightly re-clean the head. The head is cropped and never reaches the final cut — tuning this only affects what the model sees.",
                 ),
                 io.Float.Input(
-                    "refine_entry_sigma", default=0.30, min=0.02, max=1.0, step=0.05,
-                    optional=True,
-                    tooltip="Refine entry sigma (absolute value, applied exactly): the schedule decays linearly from this sigma to 0. 0.30 lands right in the low-noise region of the official pika grid (~0.333), a light polish inside the distilled/accelerated LoRA window; raising it to 0.5+ starts rewriting texture, and 1.0 = the old truncated schedule (near-full regeneration, which washes away reference identity). Noise comes from a film-wide global noise field sliced by position, so neighboring shots' reconstructions are correlated.",
-                ),
-                io.Float.Input(
                     "carry_blend", default=0.5, min=0.0, max=1.0, step=0.05,
                     optional=True,
                     tooltip="Only takes effect when Continuation Source = hybrid: the continuation head = blend × the previous shot's refined output tail + (1-blend) × the first pass's upscaled anchor tail. 1.0 = pure chained (most continuous seams, drift accumulates shot by shot), 0.0 = pure anchor (zero drift), 0.5 balances both.",
-                ),
-                io.Combo.Input(
-                    "refine_schedule", options=["native_tail", "absolute_linear"],
-                    default="native_tail",
-                    tooltip="native_tail = the T8 acceptance recipe (Published LBH 9/4/5): the tail of the same grid as the first pass, truncated at coarse_steps, so the whole refine stays on the distilled LoRA's training grid and the entry sigma is decided by coarse_steps (refine_entry_sigma is ignored). absolute_linear = the old entry-sigma linear split (uses refine_entry_sigma).",
                 ),
                 io.Custom(RUNTIME_TYPE).Input(
                     "runtime", optional=True, display_name="Decode Settings",
@@ -4496,9 +4638,13 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
                 # visible socket invites wiring a vendor's FULL first-pass
                 # schedule (sigma starts at 1.0), silently turning pass 2 into
                 # a full regeneration and discarding the first pass's
-                # continuity.  The denoise widget covers schedule tuning; the
-                # engine-level external_sigmas parameter stays available for a
-                # future guarded UI.
+                # continuity.  Redraw strength is controlled ONLY by
+                # base_steps/coarse_steps (the native_tail grid tail — always
+                # on the distilled LoRA's training grid); the entry-sigma
+                # widget and the schedule combo were removed (2026-12-04:
+                # off-grid linear ramps measurably degrade distilled models).
+                # The engine-level external_sigmas parameter stays available
+                # for a future guarded UI.
                 io.Noise.Input(
                     "noise", optional=True, display_name="Noise",
                     tooltip="An external NOISE primitive (contributes per-shot seeds and noise generation). When not connected, noise is generated internally.",
@@ -4517,7 +4663,6 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
                 base_steps, coarse_steps, sampler_name, audio_policy,
                 release_clip=False, free_between_segments=True,
                 carry_source="anchor", context_noise=0.15,
-                refine_entry_sigma=0.30, refine_schedule="native_tail",
                 carry_blend=0.5,
                 runtime=None, noise=None, model_tag=""):
         clip, video_vae, audio_vae = runtime_parts(runtime)
@@ -4530,8 +4675,7 @@ class MiniMaxH3RefineSegmentsGH(io.ComfyNode):
             seed=0, seed_policy="fixed", cfg=1.0,
             release_clip=release_clip, free_between_segments=free_between_segments,
             audio_policy=audio_policy, carry_source=carry_source,
-            context_noise=context_noise, refine_entry_sigma=refine_entry_sigma,
-            refine_schedule=refine_schedule, carry_blend=carry_blend,
+            context_noise=context_noise, carry_blend=carry_blend,
             model_tag=model_tag,
             clip=clip, video_vae=video_vae, audio_vae=audio_vae,
             external_sigmas=None, external_noise=noise, external_sampler=None,

@@ -337,6 +337,7 @@ check("锚基准：audio_heal_carry 优先（已治愈记账世代）→ 持",
 # 7) 凭证解析辅助：pending 优先、文件回退、双缺 → None
 import tempfile as _tf
 _bd = _tf.mkdtemp(prefix="lkh3_anchor_basis_")
+os.environ["LK_BUNDLE_ROOT"] = _bd
 _pa = {"9": (torch.randn(1, 24, 7, 8, 8), torch.randn(1, 32, 2, 36))}
 check("凭证解析：pending 命中", _anchor_generation_tail(_pa, 10, _bd, "k") is not None)
 check("凭证解析：pending 缺 → 锚文件回退（无文件 → None）",

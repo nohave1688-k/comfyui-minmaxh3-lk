@@ -311,14 +311,8 @@
    "context_noise": {
     "tooltip": "续接头的重加噪强度（等价一采的 Context noise）。精修从中段 σ 起跑，头部若完全锁死（0）属于分布外输入，镜 2 起会闪烁；0.1-0.2 让采样器轻度重净头部。头部会被裁掉、不进成片，调它只影响模型所见。"
    },
-   "refine_entry_sigma": {
-    "tooltip": "精修入口 σ（绝对值，精确生效）：调度从该 σ 线性降到 0。0.30 恰落在 pika 官方网格的低噪区（~0.333），是蒸馏/加速 LoRA 窗口内的轻度润色；调高到 0.5+ 开始改写纹理，1.0 = 旧截断调度（接近全量重生成，会冲掉参考身份）。噪声来自全片共享的全局噪声场按位置切片，邻镜重建相互关联。"
-   },
    "carry_blend": {
     "tooltip": "仅 续接来源=hybrid 生效：续接头 = blend×上一镜精修输出尾部 + (1-blend)×一采放大锚点尾部。1.0 = 纯 chained（接缝最连续，逐镜累积漂移），0.0 = 纯 anchor（零漂移），0.5 兼顾。"
-   },
-   "refine_schedule": {
-    "tooltip": "native_tail = T8 验收配方（Published LBH 9/4/5）：与一跑同一份网格从 coarse_steps 截断的尾部，精修全程在蒸馏 LoRA 训练网格上，入口 σ 由 coarse_steps 决定（忽略 refine_entry_sigma）。absolute_linear = 旧入口 σ 线性均分（用 refine_entry_sigma）。"
    },
    "runtime": {
     "name": "解码设置",

@@ -170,6 +170,52 @@ def calculate_length(duration_seconds: float) -> int:
     return requested_frames + (5 - (requested_frames % 17)) % 17
 
 
+def calculate_length(duration_seconds: float) -> int:
+    requested_frames = max(5, round(float(duration_seconds) * 24))
+    return requested_frames + (5 - (requested_frames % 17)) % 17
+
+
+def _guard_media_file_path(value):
+    """Manager PR #3478 重审#2（媒体文件名路径门）：视频/音频文件名来自工作
+    流输入（shot_json / 上传控件），/prompt 请求可注入任意路径——此前仅有
+    存在性检查，解码或逐字节拷贝（Composer 落盘 temp 后 core /view 可服务）
+    能读账号可读的任何文件。字符串层拒 UNC/盘符/绝对路径/``..``；再经
+    get_annotated_filepath 解析，按注记标签把 realpath+commonpath 钉到对应
+    的 ComfyUI 托管根：裸名与 [input]→input（重审判据），[temp]→temp
+    （Composer 内部媒体落盘通道），[output]→output。返回校验后 realpath，
+    违规返回 None（调用方告警并跳过该槽位）。"""
+    value = str(value or "").strip()
+    if not value or value == "(none)":
+        return None
+    if value.startswith(("\\\\", "//")) or os.path.splitdrive(value)[0]:
+        logging.warning("[LKH3] 媒体文件名非法（网络路径/盘符）——跳过: %r", value)
+        return None
+    if os.path.isabs(value) or ".." in value.replace("\\", "/").split("/"):
+        logging.warning("[LKH3] 媒体文件名非法（绝对路径/父目录上跳）——跳过: %r", value)
+        return None
+    low = value.lower()
+    if low.endswith("[temp]"):
+        root = folder_paths.get_temp_directory()
+    elif low.endswith("[output]"):
+        root = folder_paths.get_output_directory()
+    else:
+        root = folder_paths.get_input_directory()
+    annotated = folder_paths.get_annotated_filepath(value)
+    path = annotated if annotated else os.path.join(root, value)
+    try:
+        resolved = os.path.realpath(path)
+        root_real = os.path.realpath(root)
+        if os.path.commonpath((resolved, root_real)) != root_real:
+            logging.warning("[LKH3] 媒体文件名解析到托管目录之外——跳过: %r", value)
+            return None
+    except (ValueError, OSError) as exc:
+        logging.warning("[LKH3] 媒体文件名解析失败——跳过: %r (%s)", value, exc)
+        return None
+    if not os.path.isfile(resolved):
+        return None
+    return resolved
+
+
 def _load_image_file(value):
     if not value or value == "(none)":
         return None
@@ -179,6 +225,9 @@ def _load_image_file(value):
 
 def _load_audio_file(value):
     if not value or value == "(none)":
+        return None
+    if _guard_media_file_path(value) is None:
+        logging.warning("[LKH3] 参考音频 %s 不在托管目录内或不存在（跳过）", value)
         return None
     try:
         return nodes_audio.LoadAudio.load(value)[0]
@@ -299,7 +348,10 @@ def _sample_video_frames(frames, source_fps, target_frames):
 def _load_video_frames(value, target_frames):
     if not value or value == "(none)":
         return None, None
-    path = folder_paths.get_annotated_filepath(value)
+    path = _guard_media_file_path(value)
+    if path is None:
+        logging.warning("[LKH3] 参考视频 %s 不在托管目录内或不存在（跳过）", value)
+        return None, None
     components = VideoFromFile(path).get_components()
     frames = components.images
     frames = _sample_video_frames(frames, components.frame_rate, target_frames)
@@ -920,11 +972,11 @@ def _load_video_by_name(name, source="分镜组", label=""):
     _load_video_object 兜底告警。"""
     if not name or name == "(none)":
         return None
+    path = _guard_media_file_path(name)
+    if path is None:
+        logging.warning("[LKH3] %s：%s参考视频 %s 不存在或不在托管目录内（跳过）", source, label, name)
+        return None
     try:
-        path = folder_paths.get_annotated_filepath(name)
-        if not os.path.exists(path):
-            logging.warning("[LKH3] %s：%s参考视频 %s 不存在（跳过）", source, label, name)
-            return None
         return VideoFromFile(path)
     except Exception as exc:
         logging.warning("[LKH3] %s：%s参考视频 %s 加载失败（跳过）：%s", source, label, name, exc)
