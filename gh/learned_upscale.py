@@ -214,7 +214,7 @@ def _register_model_folder() -> None:
     try:
         folder_paths.add_folder_path("latent_upscale_models", base, False)
     except Exception as exc:
-        logging.warning("[LKH3] latent_upscale_models 目录注册失败（可能已由其他包注册）: %s", exc)
+        logging.warning("[LKH3] latent_upscale_models folder registration failed (possibly already registered by another pack): %s", exc)
 
 
 _register_model_folder()
@@ -319,7 +319,7 @@ def _forward_chunk_plan(total_t, layout, mode, window):
     """
     total_t = int(total_t)
     if total_t <= 0:
-        raise ValueError(f"潜空间时间长度为 {total_t}，无法分批放大")
+        raise ValueError(f"Latent temporal length is {total_t}; cannot batch-upscale")
     window = max(8, int(window))
     if mode == "whole":
         return [(0, total_t)], "whole"
@@ -530,7 +530,7 @@ def learned_upscale_h3_av_latent(
                     cached = bundle_mod.load_upscale_chunk(bundle_dir, order, key12)
                     if cached is not None:
                         if not torch.isfinite(cached).all():
-                            logging.warning("[LKH3] 放大缓存段%d 含 NaN/Inf，忽略缓存重算", order + 1)
+                            logging.warning("[LKH3] upscale cache segment %d contains NaN/Inf; ignoring cache and recomputing", order + 1)
                         else:
                             chunk = cached
                             cache_hits += 1
@@ -652,7 +652,7 @@ def learned_upscale_h3_av_latent(
         label, len(spans), peak_note, elapsed,
     )
     if cache_up and len(spans):
-        logging.info("[LKH3] 学习型放大缓存：%d/%d 段命中（bundle %s）",
+        logging.info("[LKH3] learned-upscale cache: %d/%d segments hit (bundle %s)",
                      cache_hits, len(spans), os.path.basename(bundle_dir or ""))
     return out, tgt_w, tgt_h, json.dumps(report, ensure_ascii=False, sort_keys=True)
 

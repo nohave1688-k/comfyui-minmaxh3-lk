@@ -74,13 +74,13 @@ try:
     sink2[:, :, 20:30].copy_(part(10, 3))
 except RuntimeError as exc:
     raised = exc
-check("worker 死亡后 copy_ 升格 RuntimeError", raised is not None and "解码交付线程失败" in str(raised))
+check("worker 死亡后 copy_ 升格 RuntimeError", raised is not None and "Decode delivery thread failed" in str(raised))
 r2 = None
 try:
     sink2.finish()
 except RuntimeError as exc:
     r2 = exc
-check("worker 死亡后 finish 必须 raise（不假成功）", r2 is not None and "解码交付线程失败" in str(r2))
+check("worker 死亡后 finish 必须 raise（不假成功）", r2 is not None and "Decode delivery thread failed" in str(r2))
 _ab_err = None
 try:
     sink2.abort()

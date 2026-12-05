@@ -281,7 +281,7 @@ def repair_mute_holes(audio, shot_spans):
         cur_rms = float(torch.sqrt(torch.mean(noise ** 2) + 1e-12))
         noise *= fill_rms / max(cur_rms, 1e-12)
         cleaned[:, s0:s1] = noise.to(device=cleaned.device, dtype=cleaned.dtype)
-    logging.info("[LKH3] 消音谷沿软化：%d 个数字静音谷（%d 边）边缘缓坡+底噪填充（时长不变）",
+    logging.info("[LKH3] mute-valley edge softening: %d digital mute valleys (%d edges) softened + noise-floor fill (duration unchanged)",
                  len(valleys), touched)
     return {**audio, "waveform": cleaned.unsqueeze(0)}
 
@@ -431,7 +431,7 @@ DEFAULT_TENSOR_LIMIT = 2 << 30
 def _av_decode_plan(video_vae, video):
     model = getattr(video_vae, "first_stage_model", None)
     if model is None or not callable(getattr(model, "decode_output_shape", None)):
-        raise ValueError("AV解码需要本包 MiniMax H3 视频 VAE（含 decode_output_shape 协议）。")
+        raise ValueError("AV Decode requires the MiniMax H3 video VAE of this pack (with the decode_output_shape protocol).")
     shape = (1, int(video.shape[1]), int(video.shape[2]), int(video.shape[3]), int(video.shape[4]))
     out = model.decode_output_shape(shape)
     total, out_h, out_w = int(out[2]), int(out[3]), int(out[4])
@@ -472,7 +472,7 @@ def _stall_timeout_default(value=None):
         try:
             return max(30.0, float(raw))
         except ValueError:
-            logging.warning("[LKH3] LKH3_STALL_TIMEOUT=%r 不是数字，回退 300 秒", raw)
+            logging.warning("[LKH3] LKH3_STALL_TIMEOUT=%r is not a number, falling back to 300s", raw)
     return 300.0
 
 
@@ -501,13 +501,13 @@ def _video_encoder_args(ffmpeg: str, encoder: str, crf: int) -> tuple[list[str],
                 )
                 _NVENC_PROBE[ffmpeg] = (probe.returncode == 0)
                 if not _NVENC_PROBE[ffmpeg]:
-                    _reason = "ffmpeg 未编译 nvenc / 驱动缺失 / 会话上限"
+                    _reason = "ffmpeg built without nvenc / driver missing / session limit"
             except Exception as exc:  # noqa: BLE001 — 探测任何异常都按不可用
                 _NVENC_PROBE[ffmpeg] = False
-                _reason = f"探测异常（{exc}）"
+                _reason = f"probe error ({exc})"
             if _reason:
                 logging.warning(
-                    "[LKH3] h264_nvenc 不可用（%s）——回退 libx264 CPU 编码。", _reason
+                    "[LKH3] h264_nvenc unavailable (%s) — falling back to libx264 CPU encoding.", _reason
                 )
         if _NVENC_PROBE[ffmpeg]:
             # -cq 语义近似 x264 的 -crf（同值画质略有差异）；-b:v 0 = 纯质量模式
@@ -566,7 +566,7 @@ def _save_workflow_png(path: str, frame_u8, prompt, extra_pnginfo) -> bool:
         img.save(path, pnginfo=meta)
         return True
     except Exception as exc:  # noqa: BLE001 — 元数据图失败不影响出片
-        logging.warning("[LKH3] 工作流伴生图写入失败（%s）：%s",
+        logging.warning("[LKH3] companion workflow graph write failed (%s): %s",
                         os.path.basename(path), exc)
         return False
 
@@ -653,9 +653,9 @@ class _DecodeSink:
         stall_since = time.time()
         while True:
             if self._worker_error is not None:
-                raise RuntimeError(f"解码交付线程失败：{self._worker_error}")
+                raise RuntimeError(f"Decode delivery thread failed: {self._worker_error}")
             if self._aborted:
-                raise RuntimeError("DecodeSink 已中止，拒绝继续交付")
+                raise RuntimeError("DecodeSink was aborted; refusing to deliver further")
             try:
                 self._queue.put(item, timeout=0.5)
                 return
@@ -673,7 +673,7 @@ class _DecodeSink:
         deadline = time.time() + self._stall_timeout
         while True:
             if self._worker_error is not None:
-                raise RuntimeError(f"解码交付线程失败：{self._worker_error}")
+                raise RuntimeError(f"Decode delivery thread failed: {self._worker_error}")
             try:
                 self._queue.put(self._FEED_DONE, timeout=1.0)
                 break
@@ -692,7 +692,7 @@ class _DecodeSink:
                     f"解码交付线程停滞超过 {int(self._stall_timeout)} 秒（下游消费者停止取帧？）"
                 )
         if self._worker_error is not None:
-            raise RuntimeError(f"解码交付线程失败：{self._worker_error}")
+            raise RuntimeError(f"Decode delivery thread failed: {self._worker_error}")
 
     def abort(self):
         self._aborted = True
@@ -717,11 +717,11 @@ class _DecodeSink:
         elif isinstance(item, slice):
             t = item
         if t is None or t.step is not None:
-            raise RuntimeError("DecodeSink: 未预期的缓冲访问形态（decode 协议外）")
+            raise RuntimeError("DecodeSink: unexpected buffer access shape (outside the decode protocol)")
         start = 0 if t.start is None else int(t.start)
         stop = self._total if t.stop is None else int(t.stop)
         if start < 0 or stop < start:
-            raise RuntimeError(f"DecodeSink: 不支持的缓冲切片 [{start}:{stop}]")
+            raise RuntimeError(f"DecodeSink: unsupported buffer slice [{start}:{stop}]")
         return _DecodeSinkView(self, start, max(0, min(stop, self._total) - start))
 
     def copy_(self, dec, non_blocking=False):
@@ -755,7 +755,7 @@ def _decode_streaming(video, video_vae, on_frames, health=None):
     「队列填满后 ≤3 块」收紧到 ≤1 块（2026-11-21 残余#2）。"""
     model = getattr(video_vae, "first_stage_model", None)
     if model is None or not callable(getattr(model, "decode", None)):
-        raise ValueError("流式解码需要本包 MiniMax H3 视频 VAE。")
+        raise ValueError("Streaming decode requires the MiniMax H3 video VAE of this pack.")
     if getattr(model, "noncausal", False):
         # Sol 系非因果解码器的缓冲访问形态（单 slice / 3 元组）不在替身协议内，
         # 且整 clip 一次前向的语义本就不该切——受控报错引导走张量路径。
@@ -952,7 +952,7 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
             finally:
                 ledger.end()
         _v_secs = time.perf_counter() - _t_stage
-        logging.info("[LKH3] 解码计时：视频 VAE %.1fs（%d 帧，%.1f 帧/s）",
+        logging.info("[LKH3] decode timing: video VAE %.1fs (%d frames, %.1f fps)",
                      _v_secs, _n_frames, (_n_frames / _v_secs) if _v_secs > 0 else 0.0)
 
         # ── 音频解码：分块（限峰）+ 内容缓存（去重）─────────────────────────
@@ -972,7 +972,7 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
                     "waveform": _AUDIO_DECODE_CACHE["waveform"].clone(),
                     "sample_rate": _AUDIO_DECODE_CACHE["sample_rate"],
                 }
-                logging.info("[LKH3] 音频解码缓存命中（复用一跑解码结果）")
+                logging.info("[LKH3] audio decode cache hit (reusing the first-pass decode)")
             else:
                 if audio_steps > _AUDIO_CHUNK_THRESHOLD:
                     # 长音频：分块解码限峰（整段 BigVGAN 前向的激活随时长线性
@@ -992,7 +992,7 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
                     )
         finally:
             ledger.end()
-        logging.info("[LKH3] 解码计时：音频 VAE %.1fs（%d 步）",
+        logging.info("[LKH3] decode timing: audio VAE %.1fs (%d steps)",
                      time.perf_counter() - _t_audio, audio_steps)
         if av_latent.get("gh_h3_audio_mode") in {"native", "reference_only"}:
             _t_clean = time.perf_counter()
@@ -1011,7 +1011,7 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
                     if _b > _a:
                         _spans.append((_a, _b))
                 decoded_audio = repair_mute_holes(decoded_audio, _spans)
-            logging.info("[LKH3] 解码计时：音频起始清理 %.1fs",
+            logging.info("[LKH3] decode timing: audio head trim %.1fs",
                          time.perf_counter() - _t_clean)
 
         video_latent = {key: value for key, value in av_latent.items() if key not in {"samples", "noise_mask"}}
@@ -1080,7 +1080,7 @@ def _slice_review_latent(av_latent, rehashed):
     for n in sorted(int(x) for x in rehashed):
         e = entries.get(n)
         if e is None:
-            logging.warning("[LKH3] 草稿审片：镜%d 无 layout 跨度（跳过）", n)
+            logging.warning("[LKH3] draft review: shot %d has no layout span (skipped)", n)
             continue
         vo, vt = int(e["video_offset"]), int(e["video_tokens"])
         ao, at = int(e["audio_offset"]), int(e["audio_steps"])
@@ -1306,9 +1306,9 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                     _is_review_slice = True
                     _tag = "_".join(str(n) for n in _served[:5])
                     if len(_served) > 5:
-                        _tag += f"_等{len(_served)}镜"  # #5：超长镜号表防路径爆
-                    filename_prefix = filename_prefix + "_审片_" + _tag
-                    logging.info("[LKH3] 审片解码：重跑镜 %s → %s", _served, filename_prefix)
+                        _tag += f"_plus{len(_served)}shots"  # #5：超长镜号表防路径爆
+                    filename_prefix = filename_prefix + "_review_" + _tag
+                    logging.info("[LKH3] review decode: rerolled shots %s -> %s", _served, filename_prefix)
         video, _audio_probe = nested_av_parts(av_latent)
         total, out_h, out_w, buffer_bytes = _av_decode_plan(video_vae, video)
         branch = _choose_decode_mode(decode_mode, buffer_bytes)
@@ -1384,22 +1384,22 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             try:
                 _t_mux = time.perf_counter()
                 _encode_and_mux()
-                logging.info("[LKH3] 解码计时：张量路径编码+封装 %.1fs", time.perf_counter() - _t_mux)
+                logging.info("[LKH3] decode timing: tensor path encode+mux %.1fs", time.perf_counter() - _t_mux)
             except BaseException:
                 # 失败取证：保留非空 encode_path，只清空文件（同落盘分支）。
                 with contextlib.suppress(OSError):
                     if os.path.isfile(encode_path) and os.path.getsize(encode_path) == 0:
                         os.remove(encode_path)
                 raise
-            logging.info("[LKH3] AV解码：整片 %d 帧（缓冲 %.2f GiB）张量路径出片 %s（编码器 %s）",
+            logging.info("[LKH3] AV decode: %d frames whole film (buffer %.2f GiB), tensor-path output %s (encoder %s)",
                          total, buffer_bytes / (1 << 30), os.path.basename(final_path), _enc_used)
-            logging.info("[LKH3] 解码计时：本节点总耗时 %.1fs", time.perf_counter() - _t_node)
+            logging.info("[LKH3] decode timing: node total %.1fs", time.perf_counter() - _t_node)
             # 伴生工作流图（首帧 + 嵌 prompt/workflow）：拖入 ComfyUI 即恢复
             # 该视频的生成工作流。与成片同目录同名 + _workflow 后缀。
             frame0 = frames[0].clamp(0.0, 1.0).mul(255.0).round().to(torch.uint8).cpu().numpy()
             _wf_png = os.path.join(full_output_folder, f"{base_name}_workflow.png")
             if _save_workflow_png(_wf_png, frame0, prompt, extra_pnginfo):
-                logging.info("[LKH3] 伴生工作流图：%s（拖入 ComfyUI 可复用工作流）",
+                logging.info("[LKH3] companion workflow graph: %s (drag into ComfyUI to reuse the workflow)",
                              os.path.basename(_wf_png))
             return io.NodeOutput(
                 frames, audio,
@@ -1421,7 +1421,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
         progress = comfy.utils.ProgressBar(total)
         _t_node = time.perf_counter()
         _codec_args, _enc_used = _video_encoder_args(ffmpeg, video_encoder, crf)
-        logging.info("[LKH3] 落盘编码器：%s（CRF/cq=%d，%d 帧）", _enc_used, int(crf), total)
+        logging.info("[LKH3] disk encoder: %s (CRF/cq=%d, %d frames)", _enc_used, int(crf), total)
         handle = _BackgroundEncode([
             ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
             "-f", "rawvideo", "-pix_fmt", "rgb24",
@@ -1461,7 +1461,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             _sp_bundle = _span_plan["bundle_dir"]
             _sp_total = sum(sp["span_frames"] for sp in _span_plan["spans"])
             progress = comfy.utils.ProgressBar(_sp_total)
-            logging.info("[LKH3] 帧缓存臂：%d 镜计划（交付 %d 帧，束 %s）",
+            logging.info("[LKH3] frame-cache arm: plan for %d shots (delivering %d frames, bundle %s)",
                          len(_span_plan["spans"]), _sp_total, os.path.basename(_sp_bundle))
 
             def _span_consumer(frames_u8, _start):
@@ -1482,7 +1482,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                 for sp in _span_plan["spans"]:
                     frames = bundle_mod.load_frame_cache(_sp_bundle, sp["order"], sp["key12"])
                     if frames is None:
-                        logging.info("[LKH3] 帧缓存未命中 → 协议解码镜头%d（键 %s…）",
+                        logging.info("[LKH3] frame-cache miss -> protocol decode shot %d (key %s...)",
                                      sp["order"] + 1, sp["key12"])
                         parts = []
                         _decode_streaming(
@@ -1498,7 +1498,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                         frames = full[sp["head_cut"]:sp["head_cut"] + sp["span_frames"]]
                         bundle_mod.save_frame_cache(_sp_bundle, sp["order"], sp["key12"], frames)
                     else:
-                        logging.info("[LKH3] 帧缓存命中：镜头%d（键 %s…，%d 帧）",
+                        logging.info("[LKH3] frame-cache hit: shot %d (key %s..., %d frames)",
                                      sp["order"] + 1, sp["key12"], int(frames.shape[0]))
                     on_frames(frames.numpy(), delivered)
                     delivered += int(frames.shape[0])
@@ -1523,7 +1523,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             # ——mp4 的 moov atom 在收尾时才写，不等完成就 mux 必报
             # "moov atom not found"（R1-A 发现1）。
             handle.finish("AV解码 落盘")
-            logging.info("[LKH3] 解码计时：编码收尾等待 %.1fs（编码与解码并行，此处只等尾部）",
+            logging.info("[LKH3] decode timing: waited %.1fs for encoding to finish (encode and decode run in parallel; only the tail wait shows here)",
                          time.perf_counter() - _t_decoded)
             wave, sample_rate = validate_audio(audio, "decoded_audio")
             if ht_a > 0:
@@ -1545,8 +1545,8 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                 ],
                 feed=_pcm_bytes(wave),
             )
-            logging.info("[LKH3] 解码计时：音视频封装 %.1fs", time.perf_counter() - _t_mux)
-            logging.info("[LKH3] 解码计时：本节点总耗时 %.1fs（%d 帧，编码器 %s）",
+            logging.info("[LKH3] decode timing: A/V mux %.1fs", time.perf_counter() - _t_mux)
+            logging.info("[LKH3] decode timing: node total %.1fs (%d frames, encoder %s)",
                          time.perf_counter() - _t_node, total, _enc_used)
             if _span_plan is not None:
                 # 容量上限 LRU（2026-12-04 深审改版）：多解码链共存下按当前
@@ -1555,7 +1555,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                 # 下轮照常命中。
                 _removed = bundle_mod.gc_frame_cache(_sp_bundle)
                 if _removed:
-                    logging.info("[LKH3] 帧缓存 GC：超上限清理 %d 个最旧帧缓存文件", _removed)
+                    logging.info("[LKH3] frame-cache GC: removed %d oldest frame-cache files over the cap", _removed)
             with contextlib.suppress(OSError):
                 os.remove(encode_path)
             # 伴生工作流图（首帧 + 嵌 prompt/workflow）：拖入 ComfyUI 即恢复
@@ -1563,7 +1563,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             if first_frame_u8 is not None:
                 _wf_png = os.path.join(full_output_folder, f"{base_name}_workflow.png")
                 if _save_workflow_png(_wf_png, first_frame_u8, prompt, extra_pnginfo):
-                    logging.info("[LKH3] 伴生工作流图：%s（拖入 ComfyUI 可复用工作流）",
+                    logging.info("[LKH3] companion workflow graph: %s (drag into ComfyUI to reuse the workflow)",
                                  os.path.basename(_wf_png))
             # 成片交付出口卸载（2026-12-04 崩杀根治批）：两例 0xC0000005 进程
             # 崩杀同签名——重负载精修全片（~1h）完成后，同一进程下一条工作流的
@@ -1582,7 +1582,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                     logging.info(
                         "[LKH3] 成片交付完成：已卸载全部模型释放显存/内存——下一工作流干净起步（LK_EXIT_UNLOAD=0 关闭）")
                 except Exception as _exc:
-                    logging.info("[LKH3] 成片出口卸载失败（不阻断）: %s", _exc)
+                    logging.info("[LKH3] final-output unload failed (non-blocking): %s", _exc)
         except BaseException:
             handle.abort()
             # 失败取证：保留 encode_path（半截片可定位出错段），只清空文件。
@@ -1681,7 +1681,7 @@ def _run_ffmpeg(command, feed=None):
         reader.join(timeout=5)
     if code != 0:
         details = b"".join(error_chunks).decode("utf-8", errors="replace").strip()[-1200:]
-        raise RuntimeError(f"ffmpeg 失败（code {code}）：{details or '无错误输出'}")
+        raise RuntimeError(f"ffmpeg failed (code {code}): {details or 'no error output'}")
 
 
 def _pcm_bytes(wave, chunk_samples=1 << 20):
@@ -1760,7 +1760,7 @@ class _BackgroundEncode:
         details = bytes(self._error).decode("utf-8", errors="replace").strip()[-1200:]
         code = self._process.poll()
         return RuntimeError(
-            f"ffmpeg 失败（code {code if code is not None else '?'}，{label}）：{details or '无错误输出'}"
+            f"ffmpeg failed (code {code if code is not None else '?'}, {label}): {details or 'no error output'}"
         )
 
     def put(self, block):
@@ -1773,7 +1773,7 @@ class _BackgroundEncode:
             if self._process.poll() is not None:
                 # The encoder died mid-segment; feeding further would block
                 # forever on a full queue that nobody drains.
-                raise self._failure(f"编码进程中断，剩余帧未写入")
+                raise self._failure(f"encoder process interrupted; remaining frames not written")
             try:
                 self._queue.put(block, timeout=0.5)
                 return
@@ -1808,7 +1808,7 @@ class _BackgroundEncode:
     def check_alive(self):
         """健康探针：进程已死即升格（供 _DecodeSink 每块调用，收紧失败检测）。"""
         if self.is_dead():
-            raise self._failure("编码进程中断（探针）")
+            raise self._failure("encoder process interrupted (probe)")
 
     def finish(self, label):
         self.close()
@@ -1834,7 +1834,7 @@ class _BackgroundEncode:
         if self._feed_error is not None:
             # Bytes were dropped without a nonzero exit — the segment would
             # quietly come out short.
-            raise RuntimeError(f"ffmpeg 编码线程异常（{label}）：{self._feed_error!r}")
+            raise RuntimeError(f"ffmpeg encode thread error ({label}): {self._feed_error!r}")
 
     def abort(self):
         # Kill FIRST: close()'s sentinel would block on a full queue whose

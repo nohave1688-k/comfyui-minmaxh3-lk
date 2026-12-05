@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory() as d:
         long_video.LKH3LoadFirstPassGH.execute(segments=plan_bad)
         check("缺镜抛错", False)
     except RuntimeError as e:
-        check("缺镜抛错且提示先跑草稿", "先跑一次草稿" in str(e))
+        check("缺镜抛错且提示先跑草稿", "run the draft (first pass) once first" in str(e))
 
     # 无缓存束报错可行动
     plan_nocache = dict(plan, bundle_dir=None, cache_enabled=False)
@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory() as d:
         long_video.LKH3LoadFirstPassGH.execute(segments=plan_nocache)
         check("无缓存抛错", False)
     except ValueError as e:
-        check("无缓存抛错且提示开启缓存", "项目束缓存" in str(e))
+        check("无缓存抛错且提示开启缓存", "needs the project bundle cache" in str(e))
 
 # 解码网格不变量（2026-11-18 频闪根因）：冷启动镜（无续接头、全长 ≡2 mod5）
 # 使其后镜头边界相位漂移——全片接力（start==0）必须受控中止并指认镜头。
@@ -149,7 +149,7 @@ with tempfile.TemporaryDirectory() as d2:
         check("错位束全片接力抛错", False)
     except RuntimeError as e:
         check("错位束全片接力抛错且指认镜头/给 remedy",
-              "解码网格对齐" in str(e) and "镜2" in str(e) and "重跑一次草稿臂" in str(e))
+              "decode grid alignment" in str(e) and "shot2" in str(e) and "Rerun the draft arm" in str(e))
     # 同一错位束按片段接力（start>0）：告警放行，不抛错
     plan_frag = dict(plan_bad, range={"start": 2, "end": 3})
     out_frag = long_video.LKH3LoadFirstPassGH.execute(segments=plan_frag)[0]

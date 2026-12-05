@@ -80,6 +80,222 @@ const DOM_TRANSLATIONS = {
     "Latent continuation is OFF: segments are joined with a hard cut and no seam blending.": "潜空间续接关闭：各段直接硬切，不做接缝融合。",
     "Shots 1-4": "镜头组 1–4",
     "Shots 5-8": "镜头组 5–8",
+
+    // ── 英文默认化改造（Manager 重审③）：表键=代码内联英文，值=原中文文案 ──
+    "Adaptive": "自适应",
+    " (linked)": "（连线）",
+    "Follow composer": "跟随编排",
+    "Lock source audio": "锁定原声",
+    "Reference only": "仅参考",
+    "Native generation": "原生生成",
+    "Audio mode": "音频模式",
+    "strength": "强度",
+    "— (empty, not queued)": "—（空行不参与）",
+    "Shot": "分镜",
+    " (unwired)": "（未接编排）",
+    "Drag the badge onto another shot card to swap order": "拖拽徽章可与其它分镜卡换序",
+    "Main": "主",
+    "Audio reference mode: how this shot's generated audio treats the reference audio (Follow composer = use the composer node's global setting)":
+        "音频参考模式：本镜生成的音频如何对待参考音频（跟随编排 = 沿用编排节点的全局设置）",
+    "Audio reference mode": "音频参考模式",
+    "Inherit main shot": "继承主分镜",
+    "Standalone": "独立",
+    "Reference media: whether this shot's ref images/videos/audio follow the main shot (Inherit main shot) or use the standalone references uploaded via buttons (Standalone)":
+        "参考内容：本镜的参考图/视频/音频沿用主分镜（继承主分镜）还是用按钮上传的独立参考（独立）",
+    "Segment prompt (appended after the film-wide prompt)…": "分段提示词（叠加在全片提示词之后）…",
+    "Remove": "移除",
+    "+ LoRA": "＋LoRA",
+    "Drag to reorder, click × to remove": "拖拽可排序，点击 × 移除",
+    "+ Picture": "＋图片",
+    "+ Video": "＋视频",
+    "+ Audio": "＋音频",
+    "+ First frame": "＋首帧",
+    "+ Last frame": "＋尾帧",
+    "Refs: follow the upstream chain context (default). Click a card then press Ctrl+V on empty space to paste a screenshot into refs (pasting inside the prompt box = text). Standalone refs take priority over inheritance.":
+        "参考：跟随上游链上下文（默认）。点击卡片后在空白处 Ctrl+V 粘贴截图进参考（提示词框内粘贴 = 文字），独立参考优先于继承。",
+    "Refs: inherit from the main shot (same as main). Click a card then press Ctrl+V on empty space to paste a screenshot into refs (pasting inside the prompt box = text). Standalone refs take priority over inheritance.":
+        "参考：继承主分镜（与主分镜相同）。点击卡片后在空白处 Ctrl+V 粘贴截图进参考（提示词框内粘贴 = 文字），独立参考优先于继承。",
+    "+ Add shot": "＋ 添加分镜",
+    "3-shot limit reached (a shot group holds at most 3 shots per project bundle; for more, drop another shot group and butt the ranges together).":
+        "已达 3 镜上限（一个项目束分镜组最多 3 镜；需要更多请再拖一个分镜组首尾相接）。",
+    "Delete": "删除",
+    "Preview failed to load: ": "预览加载失败：",
+    "Reference": "参考",
+    "Ref · video": "参考·视频",
+    "Inherited from": "继承自分镜",
+    "Previous image": "上一张",
+    "Next image": "下一张",
+    "Shot in this board": "本台分镜",
+    "Muted": "已静音",
+    "Previous shot": "上一镜",
+    "Next shot": "下一镜",
+    "Close (Esc)": "关闭（Esc）",
+    "(no prompt)": "（无提示词）",
+    "·muted": "·静音",
+    "Duration (seconds, 1-15)": "时长（秒，1-15）",
+    "Audio reference mode (Follow composer = use the composer node's global setting)": "音频参考模式（跟随编排 = 沿用编排节点的全局设置）",
+    "Follow nearest": "跟随就近",
+    "Reference inheritance: Follow nearest = when this shot has no refs of its own, automatically reuse the nearest shot on the chain that declares refs (incl. upstream shot groups / standalone); Standalone = only this shot's own uploads. Old canvases default to Standalone (upgrade keeps existing output); switching to \u201cFollow nearest\u201d turns it on explicitly.":
+        "参考继承：跟随就近 = 本镜未上传参考时自动沿用链上最近声明参考的镜（含上游分镜组/散点）；独立 = 只用本镜自己上传的参考。旧画布的行缺省为独立（升级不改动既有出片），切到「跟随就近」即显式开启。",
+    "Reference inheritance": "参考继承",
+    "This shot's prompt (appended after the film-wide prompt)…": "本镜提示词（叠加在全片提示词之后）…",
+    "LoRA list not loaded yet (becomes available automatically)": "LoRA 列表未加载（稍后自动可用）",
+    "Click to preview": "点击预览",
+    " (plays)": "（播放）",
+    "Click anywhere outside a tile to finish editing (changes apply immediately). Press Ctrl+V on empty space to paste a screenshot into refs (pasting inside the prompt box = text).":
+        "点击 tile 外任意处即完成编辑（改动即时生效）。在空白处 Ctrl+V 可粘贴截图进参考（提示词框内粘贴 = 文字）。",
+    " Wheel layers: scrolling inside an edit box scrolls its content, anywhere else (incl. panel edges) zooms the canvas, Ctrl+wheel forces zoom.":
+        "滚轮分层：编辑框内滚动内容，其余（含面板到边）缩放画布，Ctrl+滚轮强制缩放。",
+    "Muted rows are read-only. Unmuting restores the original prompt/media/LoRAs as they were.": "静音行只读。解除静音后原提示词/媒体/LoRA 原样回来。",
+    "Restore this shot": "恢复此镜",
+    "Unmute: this shot regains its original content (this shot resamples once; with anchor continuation other shots' caches are untouched)":
+        "解除静音：本镜恢复原内容（本镜重采一次；锚点续接下其余镜缓存不动）",
+    "Done": "完成",
+    "Click to open the edit modal · drag a card onto another to swap order (relocated shots resample)": "点击打开编辑弹窗 · 拖动卡片可与其它分镜换序（涉及位置的分镜会重采）",
+    "Empty row, not queued": "空行不参与",
+    "drag the card onto another to swap order": "拖动卡片可与其它分镜换序",
+    "unwired — numbering is local order": "未接编排——编号为本地序",
+    "Muted rows queue as a 1s stub; this shows the restored duration": "静音行队列时以 1s stub 占位；此处显示恢复后的时长",
+    "Duration (seconds, adjust with ◀ ▶)": "时长（秒，◀ ▶ 直接调整）",
+    "Muted row duration locked (adjustable after restore)": "静音行时长锁定（恢复后可调）",
+    "Duration -1s (this shot resamples once)": "时长 -1s（本镜重采一次）",
+    "Duration +1s (this shot resamples once)": "时长 +1s（本镜重采一次）",
+    "(empty shot — fill a prompt or upload refs to join the queue)": "（空镜——填提示词或上传参考后参与队列）",
+    "(no own refs · follow nearest)": "（无自有参考 · 跟随就近）",
+    "(no reference media)": "（无参考媒体）",
+    "Mute (soft delete): queued as a 1-second empty shot, original content kept. With anchor continuation only this shot's cache changes; with chained continuation later shots cascade-resample":
+        "静音（软删除）：队列时以 1 秒空镜占位，原内容保留。锚点续接下缓存只在本镜变；链式续接下其后镜级联重采",
+    "Click a tile to edit · hover for the full prompt · top-right 🔇 mute (cache-safe) / × delete (whole film re-bundles)":
+        "点击 tile 编辑 · 悬停看提示词全文 · 右上角 🔇 静音（缓存安全）/ × 删除（整片换束）",
+    "Inside the modal ‹› moves between shots with previous-shot-tail / next-shot-head context strips. Mute = soft delete: 1-second empty shot placeholder, original content kept, cache-safe under anchor continuation, restorable; delete = the whole film re-bundles and resamples.":
+        "弹窗内 ‹› 翻镜带上一镜尾/下一镜头上下文条。静音 = 软删除：1 秒空镜占位、原内容保留、锚点续接下缓存安全，可恢复；删除 = 整片换束重采。",
+    "Matrix storyboard": "矩阵分镜台",
+    "shots": "镜",
+    "muted": "静音",
+    "Target matrix storyboard no longer exists (deleted from canvas?)": "目标矩阵分镜台已不存在（从画布删除？）",
+    "Matrix panel unreachable (node not rendered)": "矩阵面板不可达（节点未渲染）",
+    "Document exceeds the": "文档超过",
+    "size limit": "上限",
+    "Parsing…": "解析中…",
+    "Parse failed": "解析失败",
+    "Parsed": "已解析",
+    "blocks": "块",
+    "errors": "项错误",
+    "warnings": "项警告",
+    "validation clean": "校验干净",
+    "Parse request failed: ": "解析请求失败：",
+    "row count": "行数",
+    "Select and parse a document first": "先选择并解析文档",
+    "There are": "存在",
+    "error-level diagnostics (see the list below); fix the document before importing": "项 error 级诊断（见下方列表），修正文档后再导入",
+    "The remembered target board (#": "记忆的目标矩阵台（#",
+    ") no longer exists and the canvas has multiple matrix boards — re-pick in the dropdown below": "）已不存在且画布有多台矩阵——请在下方下拉重选",
+    "Bind a target matrix storyboard first: connect the \u201cbind matrix board\u201d wire, or pick in the dropdown below":
+        "先绑定目标矩阵分镜台：连「绑定矩阵台」线，或在下方下拉选择",
+    "Document has no valid shot blocks — import refused (to clear the board, delete rows manually)": "文档没有有效分镜块——拒绝导入（要清空台面请手动删行）",
+    "Matrix panel unreachable — import aborted": "矩阵面板不可达——导入中止",
+    "Target matrix storyboard no longer exists": "目标矩阵分镜台已不存在",
+    "Will import: current": "将导入：当前",
+    "shots -> document": "镜 → 文档",
+    "shots · total duration": "镜 · 总时长",
+    "document wins": "文档为准",
+    "⚠⚠ Shell changed — after import the WHOLE FILM resamples (the shell is spliced into every shot's prompt and into cache keys, ":
+        "⚠⚠ 外壳已变更——导入后【全片】所有镜头将重采（外壳拼接进每镜提示词并进缓存键，",
+    "shots without an orange frame in the matrix resample too). To change only individual shots = change the document's shell section back to match the current one.":
+        "矩阵里没亮橙框的镜也会重采）。只想改个别镜头 = 把文档外壳段落改回与当前一致。",
+    "Current shell": "当前外壳",
+    "chars": "字符",
+    "Document shell": "文档外壳",
+    "Of these": "其中",
+    "shots' content will update (orange frame highlight)": "镜内容将更新（橙框高亮）",
+    "will be deleted": "将删除",
+    " (their refs go away with the rows)": "（其参考随行删除）",
+    "⚠ Existing rows' reference media / LoRAs / mute marks will be cleared too": "⚠ 现有行的参考媒体 / LoRA / 静音标记将一并清除",
+    "Reference media / LoRAs / mute kept by same row number (": "参考媒体 / LoRA / 静音按同序号保留（",
+    "rows carry assets": "行带资产）",
+    "Composer film-wide prompt will be replaced by the document shell": "Composer 全片提示词将替换为文档外壳",
+    " (see the warning above)": "（见顶部警告）",
+    "Shell matches current — cache generations unaffected by the shell": "外壳与当前一致——缓存世代不受外壳影响",
+    "⚠ The wired composer node no longer exists — shell write skipped": "⚠ 绑定的编排节点已不存在——外壳写入跳过",
+    "⚠ Another": "⚠ 另有",
+    "doc-import node(s) also bind this matrix board": "个文档导入节点也绑定此矩阵台",
+    "the later import overwrites the earlier one": "后导入者覆盖先导入者",
+    "Shot row count": "分镜行数",
+    "change -> segment_count changes -> the whole film re-bundles and fully resamples": "变化 → segment_count 变化 → 整片换束全重采",
+    "Confirm import?": "确定导入？",
+    "Matrix board write failed": "矩阵台写入失败",
+    "Post-import verification mismatch (": "导入后核对不一致（",
+    ") — matrix rows rolled back": "）——矩阵行已回滚",
+    "Imported:": "已导入：",
+    "blocks verified verbatim": "块逐字核对一致",
+    "shell not written": "外壳未写入",
+    "Shot block": "分镜块",
+    "Block": "块",
+    "(not on canvas)": "（画布上没有）",
+    "(please select)": "（请选择）",
+    "Document import shots": "文档导入分镜",
+    "Change document": "换文档",
+    "Select document": "选择文档",
+    "Download failed (restart ComfyUI so the backend is ready, then retry): ": "下载失败（重启 ComfyUI 后端就绪后再试）：",
+    "Template": "范本",
+    "Download the script template: it is itself a zero-error document you can import directly; the header notes section teaches how to edit it (the notes section is ignored on import)":
+        "下载台本范本：本身就是一份零错误可直接导入的文档，头部说明节教你怎么改（说明节导入时忽略）",
+    "Template downloaded: replace the intro/shell/shot blocks and it's ready to import": "范本已下载：替换简介/外壳/分镜块内容后即可导入",
+    "Skill pack": "技能包",
+    "Download the script skill pack (zip): install into Doubao/Qianwen-style AI assistants so they write scripts to spec; on platforms that can't install skills, paste the bundled SKILL.md text as the preamble":
+        "下载台本技能包（zip）：装进豆包/千问等 AI 助手，让它按规范写台本；不支持装技能的平台，把包内 SKILL.md 正文贴为前置指令即可",
+    "Skill pack downloaded: install it into a Doubao/Qianwen-style AI assistant to write scripts to spec": "技能包已下载：装进豆包/千问等 AI 助手即可按规范写台本",
+    "Matrix board": "矩阵台",
+    "The target is decided by the \u201cbind matrix board\u201d wire (disconnect it to use the dropdown)": "目标由「绑定矩阵台」连线决定（断开连线后可改用下拉）",
+    "wired": "绑定线",
+    "Composer": "编排",
+    "Import": "导入",
+    "First \u201cSelect document\u201d to parse it (parse state clears on restart — pick the file again)": "先「选择文档」解析文档（重启后解析状态会清空，需重新选择一次）",
+    "Bind a target matrix board first: connect the \u201cbind matrix board\u201d wire, or pick in the dropdown below": "先绑定目标矩阵台：连「绑定矩阵台」线，或在下方下拉选择",
+    "There are error-level diagnostics (see the error list); fix the document before importing": "存在 error 级诊断（见错误列表），修正文档后再导入",
+    "Import = result: the document overwrites the board as-is (a confirmation summary shows before writing)": "导入即结果：以文档为准覆盖台面（写入前有确认摘要）",
+    "Import = result: the document overwrites the board — row count/prompts/durations/shell all follow the document": "导入即结果：文档为准覆盖台面——行数/提示词/时长/外壳以文档为准",
+    " (a confirmation summary shows before writing). Existing rows' reference media/LoRAs/mute are cleared by default; ": "（写入前有确认摘要）。默认清空现有行的参考媒体/LoRA/静音；",
+    "when revising the same film, switch the node's \u201cclear shot refs\u201d to No = rows keep their refs by matching number. ": "修订同一部片时把节点上的「清空分镜参考」切到否 = 同序号行保留参考。",
+    "Queueing never writes the panel; every write is an explicit action here.": "队列不写面板；一切写入都是这里的显式动作。",
+    "Imported": "已导入",
+    "blocks · source": "块 · 来源",
+    "Not imported": "未导入",
+    "Delete selected": "删除选中",
+    "Selected": "已选",
+    "bundle(s)": "个束",
+    "The queue is running/pending — clear the queue before deleting bundles (deleting a running bundle wrecks this run's cache).":
+        "队列正在运行/排队——先清空队列再删束（运行中的束被删会炸本轮缓存）。",
+    "Batch delete": "批量删除",
+    "All sampling caches of these films will be wiped; next run resamples everything (irreversible).": "这些片子的全部采样缓存将被清空，下次跑片全部重采（不可恢复）。",
+    "Batch delete finished:": "批量删除完成：",
+    "succeeded": "成功",
+    "failed": "失败",
+    "Loading…": "读取中…",
+    "Failed to read: ": "读取失败：",
+    "No project bundles yet (they appear here after you run a film).": "还没有任何项目束（跑一次片子后这里会出现）。",
+    "first-pass cache": "一采缓存",
+    "segments / refine": "段 / 精修",
+    "segments": "段",
+    "last activity": "最近活动",
+    "Delete whole bundle": "删除整束",
+    "This film has": "该片有",
+    "cached sampling segments; after deletion everything resamples": "段采样缓存，删除后全部重采",
+    "After deletion the next run starts from zero": "删除后下次跑片从零开始",
+    "Delete the whole bundle (irreversible)?": "整束删除（不可恢复）？",
+    "Delete failed: ": "删除失败：",
+    "Project bundle manager": "项目束管理",
+    "A bundle = a film's segment cache directory; after deletion that film fully resamples on its next run.": "束 = 片子的分段缓存目录；删除后该片下次跑全部重采。",
+    " When prompts changed but the head still carries old-film content, deleting the matching bundle cleans it up.": "改过提示词后头部带旧片内容时，删对应束即可清干净。",
+    "Close": "关闭",
+    "Select all": "全选",
+    "🗂 Bundle manager…": "🗂 项目束管理…",
+    "Shots": "镜",
+    "shell": "外壳",
+    "Deleting changes the film identity (shot count changes -> new cache bundle), the whole film resamples. To keep the cache, mute instead.":
+        "删除会改变片身份（镜数变化 → 换缓存束），整片全部重采。想保缓存请改用「静音」。",
+    "Muted: queued as a 1-second empty shot (original content kept, restored on unmute). With anchor continuation other shots' caches are unaffected; with chained continuation later shots cascade-resample. If the muted shot was sampled before, its empty-shot tail is pinned as an anchor — to get a real continuation after unmuting, delete the matching segN_anchor.safetensors in the project bundle.":
+        "已静音：队列时以 1 秒空镜占位（原内容保留，解除静音即恢复）。锚点续接下其余镜缓存不受影响；链式续接下其后镜会级联重采。若静音镜先被采样过，其空镜尾会固化为锚点——解除静音后如需真实续接，删除项目束里对应 segN_anchor.safetensors。",
 };
 
 function currentLocale() {
@@ -174,7 +390,7 @@ function drawAspectDisplayOverlay(node, ctx) {
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = `${Math.max(12, Math.round(height * 0.55))}px Arial,sans-serif`;
-    ctx.fillText("自适应", (left + right) / 2, y + height / 2);
+    ctx.fillText(t("Adaptive"), (left + right) / 2, y + height / 2);
     ctx.restore();
 }
 
@@ -287,7 +503,7 @@ function createPanel(node) {
         {
             const durRaw = Math.round(Number(raw?.duration));
             if (Number.isFinite(durRaw) && (durRaw < 1 || durRaw > 15)) {
-                console.warn(`[MiniMax H3 Integration] 分镜组时长 ${durRaw}s 超出新范围 1-15s，已钳制（该镜规格变化 → 重采一代）`);
+                console.warn(`[MiniMax H3 Integration] Segment-group duration ${durRaw}s out of range 1-15s, clamped (this shot's spec changes -> one resample generation)`);
             }
         }
         const segment = {
@@ -715,24 +931,24 @@ function createPanel(node) {
         function chipItems() {
             const items = [];
             if (seg.first_frame) items.push({ kind: "first_frame", label: t("First frame"), tagKind: "first_frame", value: seg.first_frame, thumb: true });
-            else items.push({ kind: "add", label: `＋${t("First frame")}`, act: { type: "upload", arg: "first_frame" } });
+            else items.push({ kind: "add", label: `+${t("First frame")}`, act: { type: "upload", arg: "first_frame" } });
             if (seg.last_frame) items.push({ kind: "last_frame", label: t("Last frame"), tagKind: "last_frame", value: seg.last_frame, thumb: true });
-            else items.push({ kind: "add", label: `＋${t("Last frame")}`, act: { type: "upload", arg: "last_frame" } });
+            else items.push({ kind: "add", label: `+${t("Last frame")}`, act: { type: "upload", arg: "last_frame" } });
             (seg.images || []).forEach((name, i) => items.push({
                 kind: "chip", label: `${t("Picture")} ${segmentKeyframeCount(index) + i + 1}`, tagKind: "image",
                 value: name, thumb: true, draggable: true, list: "images", idx: i,
             }));
-            items.push({ kind: "add", label: `＋${t("Picture")}`, act: { type: "upload", arg: "image" }, disabled: (seg.images || []).length >= MAX_SEG_IMAGES });
+            items.push({ kind: "add", label: `+${t("Picture")}`, act: { type: "upload", arg: "image" }, disabled: (seg.images || []).length >= MAX_SEG_IMAGES });
             (seg.videos || []).forEach((item, i) => items.push({
                 kind: "video", label: `${t("Video")} ${i + 1}`, tagKind: "video",
                 value: item.name, muted: !!item.muted, draggable: true, list: "videos", idx: i,
             }));
-            items.push({ kind: "add", label: `＋${t("Video")}`, act: { type: "upload", arg: "video" }, disabled: (seg.videos || []).length >= MAX_SEG_VIDEOS });
+            items.push({ kind: "add", label: `+${t("Video")}`, act: { type: "upload", arg: "video" }, disabled: (seg.videos || []).length >= MAX_SEG_VIDEOS });
             (seg.audios || []).forEach((item, i) => items.push({
                 kind: "chip", label: `${t("Audio")} ${segmentUnmutedVideos(seg) + i + 1}`, tagKind: "audio",
                 value: item.name, draggable: true, list: "audios", idx: i,
             }));
-            items.push({ kind: "add", label: `＋${t("Audio")}`, act: { type: "upload", arg: "audio" }, disabled: (seg.audios || []).length >= MAX_SEG_AUDIOS });
+            items.push({ kind: "add", label: `+${t("Audio")}`, act: { type: "upload", arg: "audio" }, disabled: (seg.audios || []).length >= MAX_SEG_AUDIOS });
             return items;
         }
 
@@ -1247,7 +1463,7 @@ function createPanel(node) {
             ctx.font = "9px Arial,sans-serif";
             ctx.textAlign = "left";
             ctx.textBaseline = "middle";
-            ctx.fillText(`└ ${label}（连线）`, 26, 12);
+            ctx.fillText(`└ ${label}${t(" (linked)")}`, 26, 12);
             ctx.restore();
             ctx.globalAlpha = 1;
         };
@@ -1272,7 +1488,7 @@ function createPanel(node) {
                 }
                 node.inputs.splice(insertAt, 0, {
                     name,
-                    label: `${label} ${i + 1}（连线）`,
+                    label: `${label} ${i + 1}${t(" (linked)")}`,
                     type,
                     optional: true,
                     widget: { name: `${group}_row_${i}` },
@@ -1628,13 +1844,13 @@ function createShotPanel(node) {
         clearPanelWidgets();
         // ── per-shot audio mode (empty = follow the composer's global mode) ──
         const AUDIO_MODES = [
-            ["", "跟随编排"],
-            ["lock_source", "锁定原声"],
-            ["reference_only", "仅参考"],
-            ["native", "原生生成"],
+            ["", t("Follow composer")],
+            ["lock_source", t("Lock source audio")],
+            ["reference_only", t("Reference only")],
+            ["native", t("Native generation")],
         ];
         const audioLabel = (key) => (AUDIO_MODES.find(m => m[0] === key) || AUDIO_MODES[0])[1];
-        addRow("combo", "音频模式", audioLabel(audioMode), v => {
+        addRow("combo", t("Audio mode"), audioLabel(audioMode), v => {
             if (restoring) return;
             audioMode = (AUDIO_MODES.find(m => m[1] === v) || AUDIO_MODES[0])[0];
             scheduleSync();
@@ -1649,12 +1865,12 @@ function createShotPanel(node) {
                 if (!name) { loras.splice(i, 1); scheduleSync(); rebuildRows(); }
                 else { entry.name = name; scheduleSync(); }
             }, { values });
-            addRow("number", `LoRA ${i + 1} 强度`, entry.strength_model ?? 1, v => {
+            addRow("number", `LoRA ${i + 1} ${t("strength")}`, entry.strength_model ?? 1, v => {
                 entry.strength_model = Math.max(-10, Math.min(10, Number(v) || 0));
                 scheduleSync();
             }, { min: -10, max: 10, step: 0.05, precision: 2 });
         });
-        if (loras.length < MAX_SEG_LORAS) addButtonRow("＋ LoRA", () => {
+        if (loras.length < MAX_SEG_LORAS) addButtonRow(t("Add LoRA"), () => {
             if (loras.length >= MAX_SEG_LORAS) return;
             loras.push({ name: "", strength_model: 1 });
             scheduleSync();
@@ -1701,7 +1917,7 @@ function createShotPanel(node) {
             rebuildRows();
             // 同一场 store 重建也会把 schema widget 重置回默认渲染——
             // 顺路把它们的显示值拉回序列化真值。
-            resyncSchemaWidgets(node, "分镜面板重建");
+            resyncSchemaWidgets(node, "segment panel rebuild");
         }
         // 队列时刻强制 flush（防抖窗口内的编辑必须落进本次 payload）；
         // store 重建会换 shot_json 对象，幂等重挂（与矩阵/分镜组面板同规）。
@@ -2060,10 +2276,10 @@ app.registerExtension({
 // 状态仍双镜像（properties + group_json），后端语义不变。
 
 const GROUP_AUDIO_MODES = [
-    ["", "跟随编排"],
-    ["lock_source", "锁定原声"],
-    ["reference_only", "仅参考"],
-    ["native", "原生生成"],
+    ["", "Follow composer"],
+    ["lock_source", "Lock source audio"],
+    ["reference_only", "Reference only"],
+    ["native", "Native generation"],
 ];
 const GROUP_MAX_LORAS = 4;
 // 粘贴仲裁：同页多个分镜组面板时，一次粘贴只由最近活跃的面板响应
@@ -2095,7 +2311,7 @@ async function fetchGroupLoras(force = false) {
             const data = response.ok ? await response.json() : {};
             if (Array.isArray(data.loras)) names = data.loras;
         } catch (error) {
-            console.warn("[MiniMax H3 Integration] LoRA 列表不可用:", error);
+            console.warn("[MiniMax H3 Integration] LoRA list unavailable:", error);
         }
     }
     groupLorasCache = [...new Set(names)].sort((a, b) => a.localeCompare(b));
@@ -2451,7 +2667,7 @@ function createGroupPanel(node) {
             shot.images.push(name);
             scheduleSync(); render();
         } catch (error) {
-            console.warn("[MiniMax H3 Integration] 粘贴上传失败:", error);
+            console.warn("[MiniMax H3 Integration] Paste upload failed:", error);
         }
     };
     document.addEventListener("paste", handlePasteImage, true);
@@ -2468,13 +2684,13 @@ function createGroupPanel(node) {
         const head = el("div", "lkgrp-head");
         const badge = el("span", "lkgrp-badge",
             globalActive
-                ? (globalNo == null ? "—（空行不参与）" : `分镜 ${globalNo}`)
-                : (globalNo == null ? "—（空行不参与）" : `分镜 ${globalNo}（未接编排）`));
+                ? (globalNo == null ? t("— (empty, not queued)") : `${t("Shot")} ${globalNo}`)
+                : (globalNo == null ? t("— (empty, not queued)") : `${t("Shot")} ${globalNo}${t(" (unwired)")}`));
         if (!globalActive || globalNo == null) badge.style.color = "#8298a9";
         badge.draggable = true;
-        badge.title = "拖拽徽章可与其它分镜卡换序";
+        badge.title = t("Drag the badge onto another shot card to swap order");
         if (main) {
-            const tag = el("span", "lkgrp-main-tag", "主");
+            const tag = el("span", "lkgrp-main-tag", t("Main"));
             badge.appendChild(tag);
         }
         // 卡序拖拽：徽章拖起，落到目标卡上换序（shots 数组 splice）
@@ -2509,7 +2725,7 @@ function createGroupPanel(node) {
         const duration = el("input");
         duration.type = "number"; duration.min = "1"; duration.max = "15"; duration.step = "1";
         duration.value = shot.duration;
-        duration.title = "时长（秒）";
+        duration.title = t("Duration (seconds)");
         duration.addEventListener("change", () => {
             shot.duration = Math.max(1, Math.min(15, Math.round(Number(duration.value) || 5)));
             duration.value = shot.duration;
@@ -2519,7 +2735,7 @@ function createGroupPanel(node) {
         duration.style.display = "none";
         // 步进器（沿用旧操作台 number 控件的结构）：◀ 值 ▶
         const durWrap = el("div", "lkgrp-number");
-        durWrap.title = "时长（秒）";
+        durWrap.title = t("Duration (seconds)");
         const durInput = el("input");
         durInput.type = "number"; durInput.min = "1"; durInput.max = "15";
         durInput.value = shot.duration;
@@ -2537,24 +2753,24 @@ function createGroupPanel(node) {
         head.insertBefore(durWrap, head.querySelector("select"));
         const audioSel = el("select");
         for (const [key, text] of GROUP_AUDIO_MODES) {
-            const opt = el("option", undefined, text); opt.value = key;
+            const opt = el("option", undefined, t(text)); opt.value = key;
             audioSel.appendChild(opt);
         }
         audioSel.value = shot.audio_mode || "";
-        audioSel.title = "音频参考模式：本镜生成的音频如何对待参考音频（跟随编排 = 沿用编排节点的全局设置）";
-        head.appendChild(el("span", "lkgrp-label", "音频参考模式"));
+        audioSel.title = t("Audio reference mode: how this shot's generated audio treats the reference audio (Follow composer = use the composer node's global setting)");
+        head.appendChild(el("span", "lkgrp-label", t("Audio reference mode")));
         audioSel.addEventListener("change", () => { shot.audio_mode = audioSel.value; scheduleSync(); });
         head.appendChild(audioSel);
         head.appendChild(el("span", "lkgrp-spacer"));
         if (!main) {
             const inheritSel = el("select");
-            for (const [value, text] of [["inherit", "继承主分镜"], ["own", "独立"]]) {
+            for (const [value, text] of [["inherit", t("Inherit main shot")], ["own", t("Standalone")]]) {
                 const opt = el("option", undefined, text); opt.value = value;
                 inheritSel.appendChild(opt);
             }
             inheritSel.value = shot.inherit_refs ? "inherit" : "own";
-            inheritSel.title = "参考内容：本镜的参考图/视频/音频沿用主分镜（继承主分镜）还是用按钮上传的独立参考（独立）";
-            head.appendChild(el("span", "lkgrp-label", "参考内容"));
+            inheritSel.title = t("Reference media: whether this shot's ref images/videos/audio follow the main shot (Inherit main shot) or use the standalone references uploaded via buttons (Standalone)");
+            head.appendChild(el("span", "lkgrp-label", t("Reference media")));
             inheritSel.addEventListener("change", () => {
                 shot.inherit_refs = inheritSel.value === "inherit";
                 scheduleSync();
@@ -2574,7 +2790,7 @@ function createGroupPanel(node) {
         if (shot.expanded) {
             const body = el("div", "lkgrp-body");
             const prompt = el("textarea", "lkgrp-prompt");
-            prompt.placeholder = "分段提示词（叠加在全片提示词之后）…";
+            prompt.placeholder = t("Segment prompt (appended after the film-wide prompt)…");
             prompt.value = shot.prompt;
             prompt.addEventListener("focus", () => {
                 activeCardIndex = index;
@@ -2598,19 +2814,19 @@ function createGroupPanel(node) {
                 row.appendChild(sel);
                 const strength = el("input");
                 strength.type = "number"; strength.min = "-10"; strength.max = "10"; strength.step = "0.05";
-                strength.value = lora.strength_model; strength.title = "强度";
+                strength.value = lora.strength_model; strength.title = t("strength");
                 strength.addEventListener("change", () => {
                     lora.strength_model = Math.max(-10, Math.min(10, Number(strength.value) || 0));
                     scheduleSync();
                 });
                 row.appendChild(strength);
-                const x = el("button", "lkgrp-x", "×"); x.title = "移除";
+                const x = el("button", "lkgrp-x", "×"); x.title = t("Remove");
                 x.addEventListener("click", () => { shot.loras.splice(li, 1); scheduleSync(); render(); });
                 row.appendChild(x);
                 loraBox.appendChild(row);
             });
             if (shot.loras.length < GROUP_MAX_LORAS) {
-                const addLora = el("button", "lkgrp-chip", "＋LoRA");
+                const addLora = el("button", "lkgrp-chip", t("+ LoRA"));
                 addLora.addEventListener("click", () => {
                     shot.loras.push({ name: loras[0] || "", strength_model: 1.0 });
                     scheduleSync(); render();
@@ -2666,27 +2882,27 @@ function createGroupPanel(node) {
                 };
                 shot.images.forEach((name, idx) => {
                     const chip = el("button", "lkgrp-chip lkgrp-mchip", "🖼 " + name.split("/").pop());
-                    chip.title = "拖拽可排序，点击 × 移除";
+                    chip.title = t("Drag to reorder, click × to remove");
                     chipRemove(chip, shot.images, idx);
                     wireMediaDrag(chip, "images", idx);
                     mediaChips.appendChild(chip);
                 });
                 shot.videos.forEach((name, idx) => {
                     const chip = el("button", "lkgrp-chip lkgrp-mchip", "🎬 " + name.split("/").pop());
-                    chip.title = "拖拽可排序，点击 × 移除";
+                    chip.title = t("Drag to reorder, click × to remove");
                     chipRemove(chip, shot.videos, idx);
                     wireMediaDrag(chip, "videos", idx);
                     mediaChips.appendChild(chip);
                 });
                 shot.audios.forEach((name, idx) => {
                     const chip = el("button", "lkgrp-chip lkgrp-mchip", "🔊 " + name.split("/").pop());
-                    chip.title = "拖拽可排序，点击 × 移除";
+                    chip.title = t("Drag to reorder, click × to remove");
                     chipRemove(chip, shot.audios, idx);
                     wireMediaDrag(chip, "audios", idx);
                     mediaChips.appendChild(chip);
                 });
                 if (shot.first_frame) {
-                    const chip = el("button", "lkgrp-chip", "首帧 " + shot.first_frame.split("/").pop());
+                    const chip = el("button", "lkgrp-chip", t("First frame") + " " + shot.first_frame.split("/").pop());
                     chip.style.color = "#ffb0b0";
                     chip.addEventListener("click", ev => {
                         ev.stopPropagation();
@@ -2696,7 +2912,7 @@ function createGroupPanel(node) {
                     mediaChips.appendChild(chip);
                 }
                 if (shot.last_frame) {
-                    const chip = el("button", "lkgrp-chip", "尾帧 " + shot.last_frame.split("/").pop());
+                    const chip = el("button", "lkgrp-chip", t("Last frame") + " " + shot.last_frame.split("/").pop());
                     chip.addEventListener("click", ev => {
                         ev.stopPropagation();
                         shot.last_frame = "";
@@ -2707,11 +2923,11 @@ function createGroupPanel(node) {
                 }
                 if (mediaChips.childElementCount) body.appendChild(mediaChips);
                 const pickers = [
-                    ["＋图片", "image/*", "images"],
-                    ["＋视频", "video/*", "videos"],
-                    ["＋音频", "audio/*", "audios"],
-                    ["＋首帧", "image/*", "first"],
-                    ["＋尾帧", "image/*", "last"],
+                    [t("+ Picture"), "image/*", "images"],
+                    [t("+ Video"), "video/*", "videos"],
+                    [t("+ Audio"), "audio/*", "audios"],
+                    [t("+ First frame"), "image/*", "first"],
+                    [t("+ Last frame"), "image/*", "last"],
                 ];
                 const pickerRow = el("div", "lkgrp-chips");
                 for (const [label, accept, target] of pickers) {
@@ -2729,7 +2945,7 @@ function createGroupPanel(node) {
                                 else shot[target].push(name);
                                 scheduleSync(); render();
                             } catch (error) {
-                                console.warn("[MiniMax H3 Integration] 上传失败:", error);
+                                console.warn("[MiniMax H3 Integration] Upload failed:", error);
                             }
                         });
                         input.click();
@@ -2739,8 +2955,8 @@ function createGroupPanel(node) {
                 mediaBox.appendChild(pickerRow);
                 body.appendChild(mediaBox);
                 body.appendChild(el("div", "lkgrp-hint", main
-                    ? "参考：跟随上游链上下文（默认）。点击卡片后在空白处 Ctrl+V 粘贴截图进参考（提示词框内粘贴 = 文字），独立参考优先于继承。"
-                    : "参考：继承主分镜（与主分镜相同）。点击卡片后在空白处 Ctrl+V 粘贴截图进参考（提示词框内粘贴 = 文字），独立参考优先于继承。"));
+                    ? t("Refs: follow the upstream chain context (default). Click a card then press Ctrl+V on empty space to paste a screenshot into refs (pasting inside the prompt box = text). Standalone refs take priority over inheritance.")
+                    : t("Refs: inherit from the main shot (same as main). Click a card then press Ctrl+V on empty space to paste a screenshot into refs (pasting inside the prompt box = text). Standalone refs take priority over inheritance.")));
             }
             card.appendChild(body);
         }
@@ -2773,7 +2989,7 @@ function createGroupPanel(node) {
         )));
         const nextDisabled = shots.findIndex((shot, i) => i > 0 && !shot.enabled);
         if (nextDisabled > 0) {
-            const add = el("button", "lkgrp-add", "＋ 添加分镜");
+            const add = el("button", "lkgrp-add", t("+ Add shot"));
             add.addEventListener("click", () => {
                 const shot = shots[nextDisabled];
                 shot.enabled = true;
@@ -2783,12 +2999,12 @@ function createGroupPanel(node) {
             });
             rootEl.appendChild(add);
         } else {
-            rootEl.appendChild(el("div", "lkgrp-hint", "已达 3 镜上限（一个项目束分镜组最多 3 镜；需要更多请再拖一个分镜组首尾相接）。"));
+            rootEl.appendChild(el("div", "lkgrp-hint", t("3-shot limit reached (a shot group holds at most 3 shots per project bundle; for more, drop another shot group and butt the ranges together).")));
         }
         measure();
     };
 
-    const PANEL_WIDGET_NAME = "分镜组面板";
+    const PANEL_WIDGET_NAME = "Shot group panel";
     const ensureWidget = () => {
         // widget-store 重建会产生同名副本/拆下根节点：按名复用 + 清理副本。
         const byName = (node.widgets || []).filter(w => w.name === PANEL_WIDGET_NAME);
@@ -2893,7 +3109,7 @@ function createGroupPanel(node) {
         if (restoring) return;
         // 判活必须验根节点在位（widget-store 重建会留下同名无根壳/拆下
         // rootEl，按名 some() 恒真 → 永不自愈）——与矩阵面板同规。
-        const widgetAlive = (node.widgets || []).some(w => w.name === "分镜组面板"
+        const widgetAlive = (node.widgets || []).some(w => w.name === "Shot group panel"
             && w._lkgrpRoot && w._lkgrpRoot.isConnected);
         if (!widgetAlive) ensureWidget();
         // 重建后的 group_json 是新对象：幂等重挂 flush 钩子（自愈 tick 也不跳过，
@@ -2957,9 +3173,9 @@ const MATRIX_TILE_COLS = 4;   // 初始列数（460 宽节点）
 const MATRIX_TILE_W = 104;    // 卡固定像素宽（节点宽高按「列×卡」整数吸附）
 const MATRIX_TILE_H = 114; // thumb 50 + 镜号行 17 + 两行段落预览 28 + 信息行 14 + 余量
 const MATRIX_MAX_LORAS = 4;
-const MATRIX_DELETE_WARN = "删除会改变片身份（镜数变化 → 换缓存束），整片全部重采。想保缓存请改用「静音」。";
-const matrixDeleteConfirm = (label) => `${MATRIX_DELETE_WARN}\n\n确定删除${label}？`;
-const MATRIX_MUTE_HINT = "已静音：队列时以 1 秒空镜占位（原内容保留，解除静音即恢复）。锚点续接下其余镜缓存不受影响；链式续接下其后镜会级联重采。若静音镜先被采样过，其空镜尾会固化为锚点——解除静音后如需真实续接，删除项目束里对应 segN_anchor.safetensors。";
+const MATRIX_DELETE_WARN = "Deleting changes the film identity (shot count changes -> new cache bundle), the whole film resamples. To keep the cache, mute instead.";
+const matrixDeleteConfirm = (label) => `${t(MATRIX_DELETE_WARN)}\n\n${t("Delete")} ${label}?`;
+const MATRIX_MUTE_HINT = "Muted: queued as a 1-second empty shot (original content kept, restored on unmute). With anchor continuation other shots' caches are unaffected; with chained continuation later shots cascade-resample. If the muted shot was sampled before, its empty-shot tail is pinned as an anchor — to get a real continuation after unmuting, delete the matching segN_anchor.safetensors in the project bundle.";
 
 // 首帧缩略图 URL（按文件名缓存；URL 构造复用共享的 fileUrl——含 (none)
 // 哨兵与空段过滤，避免自造解析漏掉双斜杠等防御）。
@@ -3145,7 +3361,7 @@ function lkmtxOpenPreview(name, kind) {
     box.className = "lkmtx-pvbox";
     const head = document.createElement("div");
     head.className = "lkmtx-pvhead";
-    head.textContent = `${kind === "video" ? "🎬 视频" : kind === "audio" ? "🔊 音频" : "🖼 图片"} · ${name.split("/").pop()}`;
+    head.textContent = `${kind === "video" ? "🎬 " + t("Video") : kind === "audio" ? "🔊 " + t("Audio") : "🖼 " + t("Picture")} · ${name.split("/").pop()}`;
     head.title = name;
     const closeB = document.createElement("button");
     closeB.className = "lkdoc-btn";
@@ -3166,7 +3382,7 @@ function lkmtxOpenPreview(name, kind) {
         media.src = url;
         media.alt = name;
     }
-    media.addEventListener("error", () => { media.replaceWith(Object.assign(document.createElement("div"), { className: "lkdoc-note", textContent: "预览加载失败：" + name })); });
+    media.addEventListener("error", () => { media.replaceWith(Object.assign(document.createElement("div"), { className: "lkdoc-note", textContent: t("Preview failed to load: ") + name })); });
     box.appendChild(media);
     lkmtxPreviewEl.appendChild(box);
     lkmtxPreviewEl.addEventListener("pointerdown", ev => {
@@ -3279,7 +3495,7 @@ function createMatrixPanel(node) {
         if (Number.isFinite(durRaw) && (durRaw < 1 || durRaw > 15)) {
             // 旧画布 16-30s 镜载入即钳 15（R1 深审：静默变更用户已存数据——
             // 至少留痕；钳后值回写，此后不再告警）
-            console.warn(`[MiniMax H3 Integration] 时长 ${durRaw}s 超出新范围 1-15s，已钳制（该镜规格变化 → 重采一代）`);
+            console.warn(`[MiniMax H3 Integration] Duration ${durRaw}s out of new range 1-15s, clamped (this shot's spec changes -> one resample generation)`);
         }
         return {
             duration: clamp(row.duration, 1, 15, 5),
@@ -3393,7 +3609,7 @@ function createMatrixPanel(node) {
         // 面板内无声明者：回落上游链解析（render 时沿 group_in 递归所得；
         // 上游散点的链接张量声明文件名不可见 → 空 images → 占位）。
         if (upstreamDeclared && upstreamDeclared.images.length) {
-            return { images: upstreamDeclared.images, from: "上游" };
+            return { images: upstreamDeclared.images, from: "upstream" };
         }
         return null;
     };
@@ -3456,7 +3672,7 @@ function createMatrixPanel(node) {
             scheduleSync(); render();
             if (editorEl) renderEditor();
         } catch (error) {
-            console.warn("[MiniMax H3 Integration] 粘贴上传失败:", error);
+            console.warn("[MiniMax H3 Integration] Paste upload failed:", error);
         }
     };
     document.addEventListener("paste", handlePasteImage, true);
@@ -3480,12 +3696,12 @@ function createMatrixPanel(node) {
         // 参考图（层叠 + ‹› 翻页 + N/M 角标）> 跟随就近行显示继承参考 >
         // 🎞 占位。参考缩略自底部条上移至此，多张一眼可见。
         const items = [];
-        if (shot.first_frame) items.push({ name: shot.first_frame, tag: "首帧", kind: "image" });
+        if (shot.first_frame) items.push({ name: shot.first_frame, tag: t("First frame"), kind: "image" });
         if ((shot.images || []).length) {
-            (shot.images || []).forEach(name => items.push({ name, tag: "参考", kind: "image" }));
+            (shot.images || []).forEach(name => items.push({ name, tag: t("Reference"), kind: "image" }));
         }
         if ((shot.videos || []).length) {
-            (shot.videos || []).forEach(name => items.push({ name, tag: "参考·视频", kind: "video" }));
+            (shot.videos || []).forEach(name => items.push({ name, tag: t("Ref · video"), kind: "video" }));
         }
         // 跟随就近行（无自有图片且无自有视频——自有视频已上墙）：预解析面板
         // 内声明指针，把继承到的参考图直接上墙（静音声明行也在源里——与后端
@@ -3495,7 +3711,7 @@ function createMatrixPanel(node) {
             && !shot.muted && shot.inherit_refs === true) {
             const inh = nearestDeclaredImages(index);
             if (inh && inh.images.length) {
-                inh.images.forEach(name => items.push({ name, tag: `继承自分镜 ${inh.from}`, kind: "image" }));
+                inh.images.forEach(name => items.push({ name, tag: `${t("Inherited from")} ${inh.from}`, kind: "image" }));
             }
         }
         const box = el("div", "lkmtx-thumb lkmtx-mview");
@@ -3511,7 +3727,7 @@ function createMatrixPanel(node) {
                 const layer = el("div", "lkmtx-mimg" + (li === 0 ? " lkmtx-mtop" : ""));
                 layer.style.transform = `translateX(${li * 5}px)`;
                 layer.title = `${items[offset + li].tag} ${items[offset + li].name.split("/").pop()}`
-                    + (items.length > 1 ? `（${offset + li + 1}/${items.length}）` : "");
+                    + (items.length > 1 ? ` (${offset + li + 1}/${items.length})` : "");
                 if (items[offset + li].kind === "video") {
                     const vid = document.createElement("video");
                     vid.src = lkmtxThumbUrl(items[offset + li].name);
@@ -3528,14 +3744,14 @@ function createMatrixPanel(node) {
             }
             if (items.length > 1) {
                 const left = el("button", "lkmtx-pg lkmtx-pg-l", "‹");
-                left.title = "上一张";
+                left.title = t("Previous image");
                 left.addEventListener("click", ev => {
                     ev.stopPropagation();
                     offset = Math.max(0, offset - 1);
                     paint();
                 });
                 const right = el("button", "lkmtx-pg lkmtx-pg-r", "›");
-                right.title = "下一张";
+                right.title = t("Next image");
                 right.addEventListener("click", ev => {
                     ev.stopPropagation();
                     offset = Math.min(items.length - 1, offset + 1);
@@ -3571,17 +3787,17 @@ function createMatrixPanel(node) {
         const head = el("div", "lkmtx-edt-head");
         // 「本台分镜」= 台内序（idx+1）；tile 徽章在接编排时显示全片全局号，
         // 两套口径并存——弹窗标题注明台内，避免与队列日志的全局号混淆。
-        head.appendChild(el("span", "lkmtx-edt-title", `本台分镜 ${idx + 1}`));
-        if (muted) head.appendChild(el("span", "lkmtx-muted-badge", "已静音"));
+        head.appendChild(el("span", "lkmtx-edt-title", `${t("Shot in this board")} ${idx + 1}`));
+        if (muted) head.appendChild(el("span", "lkmtx-muted-badge", t("Muted")));
         head.appendChild(el("span", "lkmtx-pos", `${idx + 1} / ${shots.length}`));
-        const prevB = el("button", "lkmtx-nav", "‹ 上一镜");
+        const prevB = el("button", "lkmtx-nav", `‹ ${t("Previous shot")}`);
         prevB.disabled = idx <= 0;
         prevB.addEventListener("click", () => { editorIndex = Math.max(0, idx - 1); renderEditor(); });
-        const nextB = el("button", "lkmtx-nav", "下一镜 ›");
+        const nextB = el("button", "lkmtx-nav", `${t("Next shot")} ›`);
         nextB.disabled = idx >= shots.length - 1;
         nextB.addEventListener("click", () => { editorIndex = Math.min(shots.length - 1, idx + 1); renderEditor(); });
         const closeB = el("button", "lkmtx-nav", "✕");
-        closeB.title = "关闭（Esc）";
+        closeB.title = t("Close (Esc)");
         closeB.addEventListener("click", closeEditor);
         head.append(prevB, nextB, closeB);
         panel.appendChild(head);
@@ -3589,24 +3805,24 @@ function createMatrixPanel(node) {
         // 静音邻镜显示 stub 实际时长 1s（=后端 MIN_DURATION，与头部 stats、
         // 队列行为同口径；旧值 2s 是时长下限收紧前的残留）。
         const tail = (s, n) => {
-            const text = String(s.prompt || "").trim() || "（无提示词）";
+            const text = String(s.prompt || "").trim() || t("(no prompt)");
             const clip = text.length > 66 ? "…" + text.slice(-64) : text;
-            return `上一镜 ${n}（${s.muted ? 1 : s.duration}s${s.muted ? "·静音" : ""}）：${clip}`;
+            return `${t("Previous shot")} ${n} (${s.muted ? 1 : s.duration}s${s.muted ? t("·muted") : ""}): ${clip}`;
         };
         const headOf = (s, n) => {
-            const text = String(s.prompt || "").trim() || "（无提示词）";
+            const text = String(s.prompt || "").trim() || t("(no prompt)");
             const clip = text.length > 66 ? text.slice(0, 64) + "…" : text;
-            return `下一镜 ${n}（${s.muted ? 1 : s.duration}s${s.muted ? "·静音" : ""}）：${clip}`;
+            return `${t("Next shot")} ${n} (${s.muted ? 1 : s.duration}s${s.muted ? t("·muted") : ""}): ${clip}`;
         };
         if (idx > 0) panel.appendChild(el("div", "lkmtx-ctx", tail(shots[idx - 1], idx)));
         if (idx < shots.length - 1) panel.appendChild(el("div", "lkmtx-ctx", headOf(shots[idx + 1], idx + 2)));
 
         const body = el("div", "lkmtx-edt-body");
-        if (muted) panel.appendChild(el("div", "lkmtx-banner", MATRIX_MUTE_HINT));
+        if (muted) panel.appendChild(el("div", "lkmtx-banner", t(MATRIX_MUTE_HINT)));
 
         const knobs = el("div", "lkmtx-row");
         const durWrap = el("div", "lkmtx-number");
-        durWrap.title = "时长（秒，1-15）";
+        durWrap.title = t("Duration (seconds, 1-15)");
         const durInput = el("input");
         durInput.type = "number"; durInput.min = "1"; durInput.max = "15";
         durInput.value = shot.duration;
@@ -3627,33 +3843,33 @@ function createMatrixPanel(node) {
         knobs.appendChild(durWrap);
         const audioSel = el("select", "lkmtx-select");
         for (const [key, text] of GROUP_AUDIO_MODES) {
-            const opt = el("option", undefined, text); opt.value = key;
+            const opt = el("option", undefined, t(text)); opt.value = key;
             audioSel.appendChild(opt);
         }
         audioSel.value = shot.audio_mode || "";
-        audioSel.title = "音频参考模式（跟随编排 = 沿用编排节点的全局设置）";
+        audioSel.title = t("Audio reference mode (Follow composer = use the composer node's global setting)");
         audioSel.disabled = muted;
         audioSel.addEventListener("change", () => { shot.audio_mode = audioSel.value; scheduleSync(); });
-        knobs.appendChild(el("span", "lkmtx-label", "音频参考模式"));
+        knobs.appendChild(el("span", "lkmtx-label", t("Audio reference mode")));
         knobs.appendChild(audioSel);
         const refSel = el("select", "lkmtx-select");
-        for (const [value, text] of [["inherit", "跟随就近"], ["own", "独立"]]) {
+        for (const [value, text] of [["inherit", t("Follow nearest")], ["own", t("Standalone")]]) {
             const opt = el("option", undefined, text); opt.value = value;
             refSel.appendChild(opt);
         }
         refSel.value = shot.inherit_refs === true ? "inherit" : "own";
-        refSel.title = "参考继承：跟随就近 = 本镜未上传参考时自动沿用链上最近声明参考的镜（含上游分镜组/散点）；独立 = 只用本镜自己上传的参考。旧画布的行缺省为独立（升级不改动既有出片），切到「跟随就近」即显式开启。";
+        refSel.title = t("Reference inheritance: Follow nearest = when this shot has no refs of its own, automatically reuse the nearest shot on the chain that declares refs (incl. upstream shot groups / standalone); Standalone = only this shot's own uploads. Old canvases default to Standalone (upgrade keeps existing output); switching to \u201cFollow nearest\u201d turns it on explicitly.");
         refSel.disabled = muted;
         refSel.addEventListener("change", () => {
             shot.inherit_refs = refSel.value === "inherit";
             scheduleSync(); render();
         });
-        knobs.appendChild(el("span", "lkmtx-label", "参考继承"));
+        knobs.appendChild(el("span", "lkmtx-label", t("Reference inheritance")));
         knobs.appendChild(refSel);
         body.appendChild(knobs);
 
         const prompt = el("textarea", "lkmtx-prompt");
-        prompt.placeholder = "本镜提示词（叠加在全片提示词之后）…";
+        prompt.placeholder = t("This shot's prompt (appended after the film-wide prompt)…");
         prompt.wrap = "soft"; // 显式软换行：段落式阅读（配合 CSS pre-wrap/anywhere）
         prompt.value = shot.prompt;
         prompt.readOnly = muted;
@@ -3680,20 +3896,20 @@ function createMatrixPanel(node) {
                 row.appendChild(sel);
                 const strength = el("input");
                 strength.type = "number"; strength.min = "-10"; strength.max = "10"; strength.step = "0.05";
-                strength.value = lora.strength_model; strength.title = "强度";
+                strength.value = lora.strength_model; strength.title = t("strength");
                 strength.addEventListener("change", () => {
                     lora.strength_model = Math.max(-10, Math.min(10, Number(strength.value) || 0));
                     scheduleSync();
                 });
                 row.appendChild(strength);
-                const x = el("button", "lkmtx-chip", "×"); x.title = "移除";
+                const x = el("button", "lkmtx-chip", "×"); x.title = t("Remove");
                 x.addEventListener("click", () => { shot.loras.splice(li, 1); scheduleSync(); renderEditor(); render(); });
                 row.appendChild(x);
                 loraBox.appendChild(row);
             });
             if (shot.loras.length < MATRIX_MAX_LORAS) {
-                const addLora = el("button", "lkmtx-chip", "＋LoRA");
-                if (!loras.length) addLora.title = "LoRA 列表未加载（稍后自动可用）";
+                const addLora = el("button", "lkmtx-chip", t("+ LoRA"));
+                if (!loras.length) addLora.title = t("LoRA list not loaded yet (becomes available automatically)");
                 addLora.addEventListener("click", () => {
                     if (!loras.length) return; // 空库新增 = 死行，拦下
                     shot.loras.push({ name: loras[0], strength_model: 1.0 });
@@ -3709,13 +3925,13 @@ function createMatrixPanel(node) {
             const mkMediaChip = (name, kind, prefix, onRemove) => {
                 const chip = el("span", "lkmtx-chip lkmtx-mchip");
                 const play = el("span", "lkmtx-chipname", prefix + " " + name.split("/").pop());
-                play.title = "点击预览" + (kind === "video" ? "（播放）" : kind === "audio" ? "（播放）" : "");
+                play.title = t("Click to preview") + (kind === "video" ? t(" (plays)") : kind === "audio" ? t(" (plays)") : "");
                 play.addEventListener("click", ev => {
                     ev.stopPropagation();
                     lkmtxOpenPreview(name, kind);
                 });
                 const x = el("button", "lkmtx-x2", "×");
-                x.title = "移除";
+                x.title = t("Remove");
                 x.addEventListener("click", ev => {
                     ev.stopPropagation();
                     onRemove();
@@ -3727,15 +3943,15 @@ function createMatrixPanel(node) {
             shot.images.forEach((name, idx2) => mediaChips.appendChild(mkMediaChip(name, "image", "🖼", () => { shot.images.splice(idx2, 1); })));
             shot.videos.forEach((name, idx2) => mediaChips.appendChild(mkMediaChip(name, "video", "🎬", () => { shot.videos.splice(idx2, 1); })));
             shot.audios.forEach((name, idx2) => mediaChips.appendChild(mkMediaChip(name, "audio", "🔊", () => { shot.audios.splice(idx2, 1); })));
-            if (shot.first_frame) mediaChips.appendChild(mkMediaChip(shot.first_frame, "image", "首帧", () => { shot.first_frame = ""; }));
-            if (shot.last_frame) mediaChips.appendChild(mkMediaChip(shot.last_frame, "image", "尾帧", () => { shot.last_frame = ""; }));
+            if (shot.first_frame) mediaChips.appendChild(mkMediaChip(shot.first_frame, "image", t("First frame"), () => { shot.first_frame = ""; }));
+            if (shot.last_frame) mediaChips.appendChild(mkMediaChip(shot.last_frame, "image", t("Last frame"), () => { shot.last_frame = ""; }));
             if (mediaChips.childElementCount) body.appendChild(mediaChips);
             const pickers = [
-                ["＋图片", "image/*", "images"],
-                ["＋视频", "video/*", "videos"],
-                ["＋音频", "audio/*", "audios"],
-                ["＋首帧", "image/*", "first"],
-                ["＋尾帧", "image/*", "last"],
+                [t("+ Picture"), "image/*", "images"],
+                [t("+ Video"), "video/*", "videos"],
+                [t("+ Audio"), "audio/*", "audios"],
+                [t("+ First frame"), "image/*", "first"],
+                [t("+ Last frame"), "image/*", "last"],
             ];
             const pickerRow = el("div", "lkmtx-chips");
             for (const [label, accept, target] of pickers) {
@@ -3753,7 +3969,7 @@ function createMatrixPanel(node) {
                             else shot[target].push(name);
                             scheduleSync(); renderEditor(); render();
                         } catch (error) {
-                            console.warn("[MiniMax H3 Integration] 上传失败:", error);
+                            console.warn("[MiniMax H3 Integration] Upload failed:", error);
                         }
                     });
                     input.click();
@@ -3762,24 +3978,24 @@ function createMatrixPanel(node) {
             }
             body.appendChild(pickerRow);
             body.appendChild(el("div", "lkmtx-hint",
-                "点击 tile 外任意处即完成编辑（改动即时生效）。在空白处 Ctrl+V 可粘贴截图进参考（提示词框内粘贴 = 文字）。"
-                + "滚轮分层：编辑框内滚动内容，其余（含面板到边）缩放画布，Ctrl+滚轮强制缩放。"));
+                t("Click anywhere outside a tile to finish editing (changes apply immediately). Press Ctrl+V on empty space to paste a screenshot into refs (pasting inside the prompt box = text).")
+                + t(" Wheel layers: scrolling inside an edit box scrolls its content, anywhere else (incl. panel edges) zooms the canvas, Ctrl+wheel forces zoom.")));
         } else {
-            body.appendChild(el("div", "lkmtx-hint", "静音行只读。解除静音后原提示词/媒体/LoRA 原样回来。"));
+            body.appendChild(el("div", "lkmtx-hint", t("Muted rows are read-only. Unmuting restores the original prompt/media/LoRAs as they were.")));
         }
         panel.appendChild(body);
 
         const foot = el("div", "lkmtx-foot");
         if (muted) {
-            const restore = el("button", "lkmtx-restore", "恢复此镜");
-            restore.title = "解除静音：本镜恢复原内容（本镜重采一次；锚点续接下其余镜缓存不动）";
+            const restore = el("button", "lkmtx-restore", t("Restore this shot"));
+            restore.title = t("Unmute: this shot regains its original content (this shot resamples once; with anchor continuation other shots' caches are untouched)");
             restore.addEventListener("click", () => {
                 shot.muted = false;
                 scheduleSync(); render(); renderEditor();
             });
             foot.appendChild(restore);
         }
-        const done = el("button", "lkmtx-done", "完成");
+        const done = el("button", "lkmtx-done", t("Done"));
         done.addEventListener("click", closeEditor);
         foot.appendChild(done);
         panel.appendChild(foot);
@@ -3821,7 +4037,7 @@ function createMatrixPanel(node) {
         const tile = el("div", "lkmtx-tile"
             + (shot.muted ? " lkmtx-muted" : "")
             + (editedThisRound ? " lkmtx-edited" : ""));
-        tile.title = "点击打开编辑弹窗 · 拖动卡片可与其它分镜换序（涉及位置的分镜会重采）";
+        tile.title = t("Click to open the edit modal · drag a card onto another to swap order (relocated shots resample)");
         tile.draggable = true; // 整卡拖动换序（拖徽章/卡体都行）
         tile.addEventListener("pointerdown", () => {
             activeShotIndex = index;
@@ -3864,15 +4080,15 @@ function createMatrixPanel(node) {
                 ? (globalNo == null ? "—" : String(globalNo))
                 : String(globalNo ?? index + 1));
         noSpan.title = globalActive
-            ? (globalNo == null ? "空行不参与" : `分镜 ${globalNo}（拖动卡片可与其它分镜换序）`)
-            : `分镜 ${globalNo ?? index + 1}（未接编排——编号为本地序）`;
+            ? (globalNo == null ? t("Empty row, not queued") : `${t("Shot")} ${globalNo} (${t("drag the card onto another to swap order")})`)
+            : `${t("Shot")} ${globalNo ?? index + 1} (${t("unwired — numbering is local order")})`;
         noSpan.classList.toggle("lkmtx-no-ghost", !globalActive || globalNo == null);
         tile.appendChild(noSpan);
         const line1 = el("div", "lkmtx-line1");
         // 时长步进器（弹窗步进同款上墙）：不进弹窗直接调时长 = 本镜重采一次。
         const durWrap = el("span", "lkmtx-durwrap");
         const durBadge = el("span", "lkmtx-dur", `${shot.duration}s`);
-        durBadge.title = shot.muted ? "静音行队列时以 1s stub 占位；此处显示恢复后的时长" : "时长（秒，◀ ▶ 直接调整）";
+        durBadge.title = shot.muted ? t("Muted rows queue as a 1s stub; this shows the restored duration") : t("Duration (seconds, adjust with ◀ ▶)");
         const setTileDuration = value => {
             shot.duration = Math.max(1, Math.min(15, Math.round(Number(value)) || 5));
             durBadge.textContent = `${shot.duration}s`;
@@ -3880,14 +4096,14 @@ function createMatrixPanel(node) {
             render();
         };
         const decB = el("button", "lkmtx-durb", "\u25C0");
-        decB.title = shot.muted ? "静音行时长锁定（恢复后可调）" : "时长 -1s（本镜重采一次）";
+        decB.title = shot.muted ? t("Muted row duration locked (adjustable after restore)") : t("Duration -1s (this shot resamples once)");
         decB.disabled = !!shot.muted;
         decB.addEventListener("click", ev => {
             ev.stopPropagation();
             setTileDuration(Number(shot.duration) - 1);
         });
         const incB = el("button", "lkmtx-durb", "\u25B6");
-        incB.title = shot.muted ? "静音行时长锁定（恢复后可调）" : "时长 +1s（本镜重采一次）";
+        incB.title = shot.muted ? t("Muted row duration locked (adjustable after restore)") : t("Duration +1s (this shot resamples once)");
         incB.disabled = !!shot.muted;
         incB.addEventListener("click", ev => {
             ev.stopPropagation();
@@ -3899,7 +4115,7 @@ function createMatrixPanel(node) {
         const promptText = String(shot.prompt || "").trim();
         const pwrap = el("div", "lkmtx-pwrap");
         pwrap.appendChild(el("div", "lkmtx-tprompt",
-            promptText || "（空镜——填提示词或上传参考后参与队列）"));
+            promptText || t("(empty shot — fill a prompt or upload refs to join the queue)")));
         tile.appendChild(pwrap);
         if (promptText) {
             // 悬停浮窗全文（内容寻镜）：挂在 tile 底边之下（tile:hover 显隐，
@@ -3923,23 +4139,23 @@ function createMatrixPanel(node) {
         // 参考全为本行自己的上传。
         const strip = el("div", "lkmtx-strip");
         const metaBits = [];
-        if (shot.inherit_refs !== true) metaBits.push("独立"); // 缺省+显式关均按有效语义标注
+        if (shot.inherit_refs !== true) metaBits.push(t("Standalone")); // 缺省+显式关均按有效语义标注
         if ((shot.videos || []).length) metaBits.push(`🎬${shot.videos.length}`);
         if ((shot.audios || []).length) metaBits.push(`🔊${shot.audios.length}`);
-        if (shot.last_frame) metaBits.push("尾帧");
+        if (shot.last_frame) metaBits.push(t("Last frame"));
         if (shot.loras.length) metaBits.push(`L${shot.loras.length}`);
         const hasPreview = Boolean(shot.first_frame) || (shot.images || []).length;
         strip.appendChild(el("div", "lkmtx-stripmeta",
-            metaBits.join("　") || (hasPreview ? "" : (shot.inherit_refs === true
-                ? "（无自有参考 · 跟随就近）" : "（无参考媒体）"))));
+            metaBits.join(" ") || (hasPreview ? "" : (shot.inherit_refs === true
+                ? t("(no own refs · follow nearest)") : t("(no reference media)")))));
         tile.appendChild(strip);
-        if (shot.muted) tile.appendChild(el("span", "lkmtx-muted-badge", "已静音"));
+        if (shot.muted) tile.appendChild(el("span", "lkmtx-muted-badge", t("Muted")));
 
         const corner = el("div", "lkmtx-corner");
         const muteBtn = el("button", undefined, shot.muted ? "🔈" : "🔇");
         muteBtn.title = shot.muted
-            ? "解除静音：本镜恢复原内容（本镜重采一次；锚点续接下其余镜缓存不动）"
-            : "静音（软删除）：队列时以 1 秒空镜占位，原内容保留。锚点续接下缓存只在本镜变；链式续接下其后镜级联重采";
+            ? t("Unmute: this shot regains its original content (this shot resamples once; with anchor continuation other shots' caches are untouched)")
+            : t("Mute (soft delete): queued as a 1-second empty shot, original content kept. With anchor continuation only this shot's cache changes; with chained continuation later shots cascade-resample");
         muteBtn.addEventListener("click", ev => {
             ev.stopPropagation();
             shot.muted = !shot.muted;
@@ -3947,10 +4163,10 @@ function createMatrixPanel(node) {
         });
         corner.appendChild(muteBtn);
         const delBtn = el("button", "lkmtx-del", "×");
-        delBtn.title = MATRIX_DELETE_WARN;
+        delBtn.title = t(MATRIX_DELETE_WARN);
         delBtn.addEventListener("click", ev => {
             ev.stopPropagation();
-            if (!window.confirm(matrixDeleteConfirm(`分镜 ${index + 1}`))) return;
+            if (!window.confirm(matrixDeleteConfirm(`${t("Shot")} ${index + 1}`))) return;
             shots.splice(index, 1);
             if (!shots.length) shots = [defaultShot()];
             // 粘贴目标跟随收敛（R1 深审）：删行后 activeShotIndex 仍指原位，
@@ -3974,8 +4190,8 @@ function createMatrixPanel(node) {
         upstreamDeclared = lkmtxUpstreamDeclared(node); // 上游声明漂移（组卡编辑/连线变化）随渲染收敛
         // 说明条放面板最顶（DOM 面板紧贴「前序分镜」插槽下方——用户指定位置）。
         const note = el("div", "lkmtx-empty-note",
-            "点击 tile 编辑 · 悬停看提示词全文 · 右上角 🔇 静音（缓存安全）/ × 删除（整片换束）");
-        note.title = "弹窗内 ‹› 翻镜带上一镜尾/下一镜头上下文条。静音 = 软删除：1 秒空镜占位、原内容保留、锚点续接下缓存安全，可恢复；删除 = 整片换束重采。";
+            t("Click a tile to edit · hover for the full prompt · top-right 🔇 mute (cache-safe) / × delete (whole film re-bundles)"));
+        note.title = t("Inside the modal ‹› moves between shots with previous-shot-tail / next-shot-head context strips. Mute = soft delete: 1-second empty shot placeholder, original content kept, cache-safe under anchor continuation, restorable; delete = the whole film re-bundles and resamples.");
         rootEl.appendChild(note);
         // 全局序号：Composer 权威编号引擎（与分镜组共用），参与口径与后端一致。
         const globalActive = lkgrpNumbering.activeNodes.has(node.id);
@@ -3989,13 +4205,13 @@ function createMatrixPanel(node) {
             return null;
         });
         const head = el("div", "lkmtx-head");
-        head.appendChild(el("span", "lkmtx-title", "矩阵分镜台"));
+        head.appendChild(el("span", "lkmtx-title", t("Matrix storyboard")));
         const mutedCount = shots.filter(s => s.muted && rowHasContent(s)).length;
         const totalDur = shots.reduce((acc, s) => acc + (rowHasContent(s) ? (s.muted ? 1 : s.duration) : 0), 0);
         head.appendChild(el("span", "lkmtx-stats",
-            `${shots.length} 镜${mutedCount ? ` · ${mutedCount} 静音` : ""} · 约 ${Math.round(totalDur)}s`));
+            `${shots.length} ${t("shots")}${mutedCount ? ` · ${mutedCount} ${t("muted")}` : ""} · ~${Math.round(totalDur)}s`));
         head.appendChild(el("span", "lkmtx-spacer")); // 添加按钮贴容器右缘
-        const add = el("button", "lkmtx-add", "＋ 添加分镜");
+        const add = el("button", "lkmtx-add", t("+ Add shot"));
         add.addEventListener("click", () => {
             shots.push(defaultShot());
             scheduleSync(); render();
@@ -4018,7 +4234,7 @@ function createMatrixPanel(node) {
         measure();
     };
 
-    const PANEL_WIDGET_NAME = "矩阵分镜台面板";
+    const PANEL_WIDGET_NAME = "Matrix storyboard panel";
     const ensureWidget = () => {
         // widget-store 重建会产生同名副本/拆下根节点：按名复用 + 清理副本。
         const byName = (node.widgets || []).filter(w => w.name === PANEL_WIDGET_NAME);
@@ -4123,7 +4339,7 @@ function createMatrixPanel(node) {
         if (restoring) return;
         // 判活必须验根节点在位：widget-store 重建会留下「同名无根」壳或拆下
         // rootEl（按名 some() 恒真 → 永不自愈）。
-        const widgetAlive = (node.widgets || []).some(w => w.name === "矩阵分镜台面板"
+        const widgetAlive = (node.widgets || []).some(w => w.name === "Matrix storyboard panel"
             && w._lkmtxRoot && w._lkmtxRoot.isConnected);
         if (!widgetAlive) ensureWidget();
         // 重建后的 matrix_json 是新对象：幂等重挂 flush 钩子（自愈 tick 也不跳过）
@@ -4210,7 +4426,7 @@ const DOC_STATE_KEY = "gh_h3_doc_import_state";
 const DOC_PANEL_WIDTH = 460;
 const DOC_PARSE_ROUTE = "/lk/minimax_h3/doc_import/parse";
 const DOC_TEMPLATE_ROUTE = "/lk/minimax_h3/doc_import/template";
-const DOC_TEMPLATE_FILENAME = "LK3_台本范本.md";
+const DOC_TEMPLATE_FILENAME = "LK3_script_template.md";
 const DOC_SKILL_ROUTE = "/lk/minimax_h3/doc_import/skill";
 const DOC_SKILL_FILENAME = "lk3-script-doc.zip";
 const DOC_MAX_BYTES = 8 * 1024 * 1024;
@@ -4302,7 +4518,7 @@ function createDocImportPanel(node, nodeData) {
     let ledger = null;          // 上次导入记录 {version, source{name,sha}, target{matrix_id,composer_id}, row_count, baseline_shell, imported_at}
     let parsed = null;          // 最近一次解析的 canonical（含 diagnostics/shots/shell_text）
     let parsedSource = null;    // {name, sha}
-    let status = "未导入";
+    let status = t("Not imported");
     let statusTone = "idle";    // idle | ok | warn | err
     let targetMatrixId = null;
     let targetComposerId = null;
@@ -4386,13 +4602,13 @@ function createDocImportPanel(node, nodeData) {
             ledger.target[kind === "matrix" ? "matrix_id" : "composer_id"] = healed;
             syncLedger();
         }
-        console.info(`[MiniMax H3 Integration] 文档导入：目标自愈（旧画布 id ${storedId} → 当前画布 #${healed}），账本 target 已重指`);
+        console.info(`[MiniMax H3 Integration] doc import: target healed (old canvas id ${storedId} -> current canvas #${healed}), ledger target re-pointed`);
         return healed;
     };
 
     const readMatrixRows = (matrixId) => {
         const target = findNodeById(matrixId);
-        if (!target) return { rows: null, reason: "目标矩阵分镜台已不存在（从画布删除？）" };
+        if (!target) return { rows: null, reason: t("Target matrix storyboard no longer exists (deleted from canvas?)") };
         const panelApi = lkmtxPanelApi.get(target);
         if (panelApi && typeof panelApi.getShots === "function") return { rows: panelApi.getShots() };
         const w = (target.widgets || []).find(x => x.name === "matrix_json");
@@ -4402,7 +4618,7 @@ function createDocImportPanel(node, nodeData) {
                 if (Array.isArray(obj?.shots)) return { rows: obj.shots };
             } catch { /* 落到失败 */ }
         }
-        return { rows: null, reason: "矩阵面板不可达（节点未渲染）" };
+        return { rows: null, reason: t("Matrix panel unreachable (node not rendered)") };
     };
 
     const writeMatrixRows = (matrixNode, rows) => {
@@ -4417,7 +4633,7 @@ function createDocImportPanel(node, nodeData) {
         w.value = JSON.stringify({ shots: rows });
         matrixNode.properties = matrixNode.properties || {};
         matrixNode.properties[MATRIX_STATE_KEY] = { shots: rows };
-        console.warn("[MiniMax H3 Integration] 文档导入：矩阵面板 API 不可达，已走 widget 直写兜底并触发面板恢复采纳");
+        console.warn("[MiniMax H3 Integration] doc import: matrix panel API unreachable, fell back to direct widget write and triggered panel restore adoption");
         try { matrixNode.onConfigure?.(matrixNode.serialize?.()); } catch { /* 恢复路径可选 */ }
         return true;
     };
@@ -4427,11 +4643,11 @@ function createDocImportPanel(node, nodeData) {
     const handleFile = async (file) => {
         if (!file) return;
         if (file.size > DOC_MAX_BYTES) {
-            setStatus(`文档超过 ${DOC_MAX_BYTES / 1024 / 1024}MB 上限`, "err");
+            setStatus(`${t("Document exceeds the")} ${DOC_MAX_BYTES / 1024 / 1024}MB ${t("size limit")}`, "err");
             render();
             return;
         }
-        setStatus("解析中…");
+        setStatus(t("Parsing…"));
         render();
         try {
             const buf = await file.arrayBuffer();
@@ -4449,7 +4665,7 @@ function createDocImportPanel(node, nodeData) {
             const data = await resp.json();
             if (!data?.ok) {
                 parsed = null; parsedSource = null;
-                setStatus(data?.error || "解析失败", "err");
+                setStatus(data?.error || t("Parse failed"), "err");
                 render();
                 return;
             }
@@ -4457,12 +4673,12 @@ function createDocImportPanel(node, nodeData) {
             parsedSource = { name: file.name, sha };
             const errs = (parsed.diagnostics || []).filter(d => d.severity === "error").length;
             const warns = (parsed.diagnostics || []).filter(d => d.severity === "warning").length;
-            setStatus(`已解析 ${file.name}：${parsed.shots.length} 块`
-                + (errs ? ` · ${errs} 项错误` : "") + (warns ? ` · ${warns} 项警告` : errs + warns ? "" : " · 校验干净"),
+            setStatus(`${t("Parsed")} ${file.name}: ${parsed.shots.length} ${t("blocks")}`
+                + (errs ? ` · ${errs} ${t("errors")}` : "") + (warns ? ` · ${warns} ${t("warnings")}` : errs + warns ? "" : ` · ${t("validation clean")}`),
                 errs ? "err" : warns ? "warn" : "ok");
             render();
         } catch (err) {
-            setStatus("解析请求失败：" + err, "err");
+            setStatus(t("Parse request failed: ") + err, "err");
             render();
         }
     };
@@ -4473,7 +4689,7 @@ function createDocImportPanel(node, nodeData) {
         const read = readMatrixRows(matrixId);
         const rows = (read.rows || []).map(lkdocNormRow);
         const bad = [];
-        if (rows.length !== incomingRows.length) bad.push(`行数 ${rows.length}≠${incomingRows.length}`);
+        if (rows.length !== incomingRows.length) bad.push(`${t("row count")} ${rows.length}≠${incomingRows.length}`);
         incomingRows.forEach((raw, i) => {
             // 来料也过同一把归一尺（R1 深审：raw 20s 被面板钳成 15 后，拿
             // 原值 20 比对读值 15 = 永久假失败）。
@@ -4517,17 +4733,17 @@ function createDocImportPanel(node, nodeData) {
 
     let actionBusy = false;
     const runImport = async () => {
-        if (!parsed) { setStatus("先选择并解析文档", "warn"); render(); return; }
+        if (!parsed) { setStatus(t("Select and parse a document first"), "warn"); render(); return; }
         const errs = (parsed.diagnostics || []).filter(d => d.severity === "error");
-        if (errs.length) { setStatus(`存在 ${errs.length} 项 error 级诊断（见下方列表），修正文档后再导入`, "err"); render(); return; }
+        if (errs.length) { setStatus(`${t("There are")} ${errs.length} ${t("error-level diagnostics (see the list below); fix the document before importing")}`, "err"); render(); return; }
         // 动作开始时定死目标：绑定线优先，无连线回落下拉/账本值——再过目标
         // 自愈（复制工作流到新画布后 id 全部重排，账本记忆的 id 多半已不存在）。
         let matrixId = effMatrixId();
         if (matrixId != null) matrixId = resolveTargetId("matrix", matrixId);
         if (matrixId == null) {
             setStatus(matrixCandidates().length > 1
-                ? `记忆的目标矩阵台（#${effMatrixId() ?? "?"}）已不存在且画布有多台矩阵——请在下方下拉重选`
-                : "先绑定目标矩阵分镜台：连「绑定矩阵台」线，或在下方下拉选择", "warn");
+                ? `${t("The remembered target board (#")}${effMatrixId() ?? "?"}${t(") no longer exists and the canvas has multiple matrix boards — re-pick in the dropdown below")}`
+                : t("Bind a target matrix storyboard first: connect the \u201cbind matrix board\u201d wire, or pick in the dropdown below"), "warn");
             render();
             return;
         }
@@ -4537,20 +4753,20 @@ function createDocImportPanel(node, nodeData) {
         const incomingRows = parsed.shots.map(s => ({ prompt: s.prompt, duration: s.duration }));
         if (!incomingRows.length) {
             // 0 块文档 = 确认框也无从警示的静默清场——直接拒。
-            setStatus("文档没有有效分镜块——拒绝导入（要清空台面请手动删行）", "err");
+            setStatus(t("Document has no valid shot blocks — import refused (to clear the board, delete rows manually)"), "err");
             render();
             return;
         }
         // 面板不可达 ≠ 空台：按空台走会跳过确认直接清场——必须中止。
         const curRead = readMatrixRows(matrixId);
         if (!curRead || curRead.rows == null) {
-            setStatus(curRead?.reason || "矩阵面板不可达——导入中止", "err");
+            setStatus(curRead?.reason || t("Matrix panel unreachable — import aborted"), "err");
             render();
             return;
         }
         const curRows = curRead.rows;
         const matrixNode = findNodeById(matrixId);
-        if (!matrixNode) { setStatus("目标矩阵分镜台已不存在", "err"); render(); return; }
+        if (!matrixNode) { setStatus(t("Target matrix storyboard no longer exists"), "err"); render(); return; }
         const shellText = parsed.shell_text || "";
         const composerWidget = composerPromptWidget();
         const composerGone = targetComposerId != null && !composerWidget
@@ -4580,28 +4796,28 @@ function createDocImportPanel(node, nodeData) {
         const shellClip = (s) => (s.length > 60 ? s.slice(0, 60) + "…" : s);
         // 总时长补位（2026-12-02 定案：范本不再教总表，人看总长改由确认框给）。
         const totalDur = incomingRows.reduce((a, r) => a + (Math.round(Number(r.duration)) || 0), 0);
-        const lines = [`将导入：当前 ${curRows.length} 镜 → 文档 ${incomingRows.length} 镜 · 总时长 ${totalDur}s（文档为准）`];
+        const lines = [`${t("Will import: current")} ${curRows.length} ${t("shots -> document")} ${incomingRows.length} ${t("shots · total duration")} ${totalDur}s (${t("document wins")})`];
         if (shellChanged) {
-            lines.push("⚠⚠ 外壳已变更——导入后【全片】所有镜头将重采（外壳拼接进每镜提示词并进缓存键，"
-                + `矩阵里没亮橙框的镜也会重采）。只想改个别镜头 = 把文档外壳段落改回与当前一致。`);
-            lines.push(`　当前外壳（${curShell.length} 字符）：${shellClip(curShell)}`);
-            lines.push(`　文档外壳（${shellText.length} 字符）：${shellClip(shellText)}`);
+            lines.push(`${t("⚠⚠ Shell changed — after import the WHOLE FILM resamples (the shell is spliced into every shot's prompt and into cache keys, ")
+                + t("shots without an orange frame in the matrix resample too). To change only individual shots = change the document's shell section back to match the current one.")}`);
+            lines.push(`   ${t("Current shell")} (${curShell.length} ${t("chars")}): ${shellClip(curShell)}`);
+            lines.push(`   ${t("Document shell")} (${shellText.length} ${t("chars")}): ${shellClip(shellText)}`);
         }
-        if (changed) lines.push(`其中 ${changed} 镜内容将更新（橙框高亮）`);
-        if (curRows.length > incomingRows.length) lines.push(`镜 ${incomingRows.length + 1}-${curRows.length} 将删除`
-            + (clearRefs ? "" : "（其参考随行删除）"));
+        if (changed) lines.push(`${t("Of these")} ${changed} ${t("shots' content will update (orange frame highlight)")}`);
+        if (curRows.length > incomingRows.length) lines.push(`${t("Shots")} ${incomingRows.length + 1}-${curRows.length} ${t("will be deleted")}`
+            + (clearRefs ? "" : t(" (their refs go away with the rows)")));
         if (clearRefs) {
-            if (hasAssets) lines.push("⚠ 现有行的参考媒体 / LoRA / 静音标记将一并清除");
+            if (hasAssets) lines.push(t("⚠ Existing rows' reference media / LoRAs / mute marks will be cleared too"));
         } else if (carryCount) {
-            lines.push(`参考媒体 / LoRA / 静音按同序号保留（${carryCount} 行带资产）`);
+            lines.push(`${t("Reference media / LoRAs / mute kept by same row number (")} ${carryCount} ${t("rows carry assets")})`);
         }
         if (composerWidget != null && String(composerWidget.value ?? "") !== shellText) {
-            lines.push("Composer 全片提示词将替换为文档外壳" + (shellChanged ? "（见顶部警告）" : ""));
+            lines.push(t("Composer film-wide prompt will be replaced by the document shell") + (shellChanged ? t(" (see the warning above)") : ""));
         }
         if (!shellChanged && composerWidget != null && shellText) {
-            lines.push("外壳与当前一致——缓存世代不受外壳影响");
+            lines.push(t("Shell matches current — cache generations unaffected by the shell"));
         }
-        if (composerGone) lines.push("⚠ 绑定的编排节点已不存在——外壳写入跳过");
+        if (composerGone) lines.push(t("⚠ The wired composer node no longer exists — shell write skipped"));
         // 多导入节点同目标：后导入者直接覆盖前者的结果——显式提醒一句。
         // 对手的记忆 id 用【纯探针】解析（R2-N1/N2）：从未绑定的对手不是对手
         // （resolveTargetId(undefined) 曾采纳唯一候选 → 误报），有绑定的死 id
@@ -4619,16 +4835,16 @@ function createDocImportPanel(node, nodeData) {
                 } catch { return false; }
             });
         if (rivals.length) {
-            lines.push(`⚠ 另有 ${rivals.length} 个文档导入节点也绑定此矩阵台`
-                + `（${rivals.map(r => "#" + r.id).join("、")}）——后导入者覆盖先导入者`);
+            lines.push(`${t("⚠ Another")} ${rivals.length} ${t("doc-import node(s) also bind this matrix board")} `
+                + `(${rivals.map(r => "#" + r.id).join(", ")}) — ${t("the later import overwrites the earlier one")}`);
         }
         if (incomingRows.length !== curRows.length) {
-            lines.push(`⚠ 分镜行数 ${curRows.length} → ${incomingRows.length}`
-                + `（变化 → segment_count 变化 → 整片换束全重采）`);
+            lines.push(`⚠ ${t("Shot row count")} ${curRows.length} → ${incomingRows.length}`
+                + ` (${t("change -> segment_count changes -> the whole film re-bundles and fully resamples")})`);
         }
         // 台面有内容才确认；空台首导免确认（没有可失去的东西）。
         if (curRows.some(lkdocHasContent)) {
-            if (!confirm(lines.join("\n") + "\n\n确定导入？")) { render(); return; }
+            if (!confirm(lines.join("\n") + `\n\n${t("Confirm import?")}`)) { render(); return; }
         }
         // 写前快照：写后核对失败回滚矩阵行（写先于核，失败不能留半提交态）。
         const rowsSnapshot = curRows.map(r => ({ ...r }));
@@ -4655,7 +4871,7 @@ function createDocImportPanel(node, nodeData) {
             return base;
         });
         if (!writeMatrixRows(matrixNode, rowsOut)) {
-            setStatus("矩阵台写入失败", "err");
+            setStatus(t("Matrix board write failed"), "err");
             render();
             return;
         }
@@ -4667,14 +4883,14 @@ function createDocImportPanel(node, nodeData) {
         const verify = verifyWritten(matrixId, incomingRows, expectedShell, expectComposer);
         if (!verify.ok) {
             try { writeMatrixRows(matrixNode, rowsSnapshot); } catch { /* 回滚尽力而为 */ }
-            setStatus(`导入后核对不一致（${verify.bad.join("、")}${verify.composerOk ? "" : " · 外壳"}）——矩阵行已回滚`, "err");
+            setStatus(`${t("Post-import verification mismatch (")}${verify.bad.join(", ")}${verify.composerOk ? "" : " · " + t("shell")}${t(") — matrix rows rolled back")}`, "err");
             render();
             return;
         }
         ledger = buildLedger(matrixId, shellText);
         syncLedger();
-        setStatus(`已导入：${incomingRows.length} 块逐字核对一致`
-            + (targetComposerId != null && !composerGone && !shellWritten ? " · 外壳未写入" : ""), "ok");
+        setStatus(`${t("Imported:")} ${incomingRows.length} ${t("blocks verified verbatim")}`
+            + (targetComposerId != null && !composerGone && !shellWritten ? " · " + t("shell not written") : ""), "ok");
         render();
     };
 
@@ -4704,7 +4920,7 @@ function createDocImportPanel(node, nodeData) {
         diags.forEach(d => {
             const row = el("div", "lkdoc-" + d.severity);
             row.textContent = (d.severity === "error" ? "✗ " : "⚠ ")
-                + (d.block ? `分镜块 ${d.block}：` : "") + d.message;
+                + (d.block ? `${t("Shot block")} ${d.block}: ` : "") + d.message;
             box.appendChild(row);
         });
         root.appendChild(box);
@@ -4715,7 +4931,7 @@ function createDocImportPanel(node, nodeData) {
         const box = el("div", "lkdoc-preview");
         parsed.shots.forEach(s => {
             const row = el("div", "lkdoc-prow");
-            row.appendChild(el("span", "lkdoc-pno", `块 ${s.index}`));
+            row.appendChild(el("span", "lkdoc-pno", `${t("Block")} ${s.index}`));
             row.appendChild(el("span", "lkdoc-pdur", `${s.duration}s`));
             const diag = diagForBlock(s.index);
             const text = el("span", "lkdoc-ptext",
@@ -4734,13 +4950,13 @@ function createDocImportPanel(node, nodeData) {
         select.className = "lkdoc-select";
         if (!candidates.length) {
             const opt = document.createElement("option");
-            opt.textContent = "（画布上没有）";
+            opt.textContent = t("(not on canvas)");
             opt.value = "";
             select.appendChild(opt);
             select.disabled = true;
         } else {
             const none = document.createElement("option");
-            none.textContent = candidates.length === 1 ? "" : "（请选择）";
+            none.textContent = candidates.length === 1 ? "" : t("(please select)");
             none.value = "";
             if (selectedId == null) select.appendChild(none);
             candidates.forEach(c => {
@@ -4799,7 +5015,7 @@ function createDocImportPanel(node, nodeData) {
         rootEl.replaceChildren();
 
         const head = el("div", "lkdoc-head");
-        head.appendChild(el("span", "lkdoc-title", "文档导入分镜"));
+        head.appendChild(el("span", "lkdoc-title", t("Document import shots")));
         const statusEl = el("span", "lkdoc-status" + (statusTone !== "idle" ? ` lkdoc-${statusTone}` : ""), status);
         statusEl.title = status;
         head.appendChild(statusEl);
@@ -4815,7 +5031,7 @@ function createDocImportPanel(node, nodeData) {
             fileInput.value = ""; // 允许重复选同一文件
             handleFile(file);
         });
-        const pickBtn = el("button", "lkdoc-btn", parsedSource ? "换文档" : "选择文档");
+        const pickBtn = el("button", "lkdoc-btn", parsedSource ? t("Change document") : t("Select document"));
         pickBtn.addEventListener("click", () => fileInput.click());
         fileRow.appendChild(pickBtn);
         fileRow.appendChild(fileInput);
@@ -4837,28 +5053,28 @@ function createDocImportPanel(node, nodeData) {
                 setTimeout(() => URL.revokeObjectURL(url), 5000);
                 setStatus(okMsg, "ok");
             } catch (err) {
-                setStatus("下载失败（重启 ComfyUI 后端就绪后再试）：" + err, "err");
+                setStatus(t("Download failed (restart ComfyUI so the backend is ready, then retry): ") + err, "err");
             } finally {
                 btn.disabled = false;
                 render();
             }
         };
         // 范本：本身就是一份零 error 可直接导入的文档，头部说明节教改法。
-        const tplBtn = el("button", "lkdoc-btn", "范本");
-        tplBtn.title = "下载台本范本：本身就是一份零错误可直接导入的文档，头部说明节教你怎么改（说明节导入时忽略）";
+        const tplBtn = el("button", "lkdoc-btn", t("Template"));
+        tplBtn.title = t("Download the script template: it is itself a zero-error document you can import directly; the header notes section teaches how to edit it (the notes section is ignored on import)");
         tplBtn.addEventListener("click", () => downloadAttachment(tplBtn,
             DOC_TEMPLATE_ROUTE, DOC_TEMPLATE_FILENAME,
-            "范本已下载：替换简介/外壳/分镜块内容后即可导入"));
+            t("Template downloaded: replace the intro/shell/shot blocks and it's ready to import")));
         fileRow.appendChild(tplBtn);
         // 技能包：装进豆包/千问等 AI 助手，让它按范本规范写台本。
-        const skillBtn = el("button", "lkdoc-btn", "技能包");
-        skillBtn.title = "下载台本技能包（zip）：装进豆包/千问等 AI 助手，让它按规范写台本；不支持装技能的平台，把包内 SKILL.md 正文贴为前置指令即可";
+        const skillBtn = el("button", "lkdoc-btn", t("Skill pack"));
+        skillBtn.title = t("Download the script skill pack (zip): install into Doubao/Qianwen-style AI assistants so they write scripts to spec; on platforms that can't install skills, paste the bundled SKILL.md text as the preamble");
         skillBtn.addEventListener("click", () => downloadAttachment(skillBtn,
             DOC_SKILL_ROUTE, DOC_SKILL_FILENAME,
-            "技能包已下载：装进豆包/千问等 AI 助手即可按规范写台本"));
+            t("Skill pack downloaded: install it into a Doubao/Qianwen-style AI assistant to write scripts to spec")));
         fileRow.appendChild(skillBtn);
         if (parsedSource) {
-            const src = el("span", "lkdoc-file", `${parsedSource.name}（${parsedSource.sha.slice(0, 8)}）`);
+            const src = el("span", "lkdoc-file", `${parsedSource.name} (${parsedSource.sha.slice(0, 8)})`);
             src.title = parsedSource.name;
             fileRow.appendChild(src);
         }
@@ -4871,18 +5087,18 @@ function createDocImportPanel(node, nodeData) {
         const wiredId = wiredMatrixIdFor(node);
         if (wiredId != null) {
             // 绑定线接管矩阵台目标：下拉钉死为线所指节点（禁用）。
-            matrixRow.appendChild(el("span", "lkdoc-label", "矩阵台"));
+            matrixRow.appendChild(el("span", "lkdoc-label", t("Matrix board")));
             const sel = document.createElement("select");
             sel.className = "lkdoc-select";
             sel.disabled = true;
-            sel.title = "目标由「绑定矩阵台」连线决定（断开连线后可改用下拉）";
+            sel.title = t("The target is decided by the \u201cbind matrix board\u201d wire (disconnect it to use the dropdown)");
             const opt = document.createElement("option");
             const wn = findNodeById(wiredId);
-            opt.textContent = `#${wiredId} ${String(wn?.title || "").slice(0, 24)}（绑定线）`;
+            opt.textContent = `#${wiredId} ${String(wn?.title || "").slice(0, 24)} (${t("wired")})`;
             sel.appendChild(opt);
             matrixRow.appendChild(sel);
         } else {
-            renderSelect(matrixRow, "矩阵台", matrixCandidates(), targetMatrixId,
+            renderSelect(matrixRow, t("Matrix board"), matrixCandidates(), targetMatrixId,
                 // 自愈走 resolveTargetId（R2 F-2：裸 onPick 只写变量不重指账本，
                 // 粘贴画布场景账本 target 恒指死 id → 目标记忆失效）
                 id => { targetMatrixId = resolveTargetId("matrix", id) ?? id; });
@@ -4890,41 +5106,41 @@ function createDocImportPanel(node, nodeData) {
         rootEl.appendChild(matrixRow);
 
         const composerRow = el("div", "lkdoc-row");
-        renderSelect(composerRow, "编排", composerCandidates(), targetComposerId,
+        renderSelect(composerRow, t("Composer"), composerCandidates(), targetComposerId,
             id => { targetComposerId = resolveTargetId("composer", id) ?? id; });
         rootEl.appendChild(composerRow);
 
         const actionRow = el("div", "lkdoc-row");
-        const btn = el("button", "lkdoc-btn lkdoc-primary", "导入");
+        const btn = el("button", "lkdoc-btn lkdoc-primary", t("Import"));
         const hasErrors = (parsed?.diagnostics || []).some(d => d.severity === "error");
         if (!parsed) {
             btn.disabled = true;
-            btn.title = "先「选择文档」解析文档（重启后解析状态会清空，需重新选择一次）";
+            btn.title = t("First \u201cSelect document\u201d to parse it (parse state clears on restart — pick the file again)");
         } else if (!resolveTargetId("matrix", effMatrixId())) {
             // 使能判定也过自愈（R1-JS F-11）：死 id 是真值，跳过自愈会出现
             // 「下拉显示（画布上没有）、按钮却可点」的不一致（点了也能恢复，
             // 纯一致性）。
             btn.disabled = true;
-            btn.title = "先绑定目标矩阵台：连「绑定矩阵台」线，或在下方下拉选择";
+            btn.title = t("Bind a target matrix board first: connect the \u201cbind matrix board\u201d wire, or pick in the dropdown below");
         } else if (hasErrors) {
             btn.disabled = true;
-            btn.title = "存在 error 级诊断（见错误列表），修正文档后再导入";
+            btn.title = t("There are error-level diagnostics (see the error list); fix the document before importing");
         } else {
-            btn.title = "导入即结果：以文档为准覆盖台面（写入前有确认摘要）";
+            btn.title = t("Import = result: the document overwrites the board as-is (a confirmation summary shows before writing)");
             btn.addEventListener("click", () => runAction());
         }
         actionRow.appendChild(btn);
         rootEl.appendChild(actionRow);
 
         rootEl.appendChild(el("div", "lkdoc-note",
-            "导入即结果：文档为准覆盖台面——行数/提示词/时长/外壳以文档为准"
-            + "（写入前有确认摘要）。默认清空现有行的参考媒体/LoRA/静音；"
-            + "修订同一部片时把节点上的「清空分镜参考」切到否 = 同序号行保留参考。"
-            + "队列不写面板；一切写入都是这里的显式动作。"));
+            t("Import = result: the document overwrites the board — row count/prompts/durations/shell all follow the document")
+            + t(" (a confirmation summary shows before writing). Existing rows' reference media/LoRAs/mute are cleared by default; ")
+            + t("when revising the same film, switch the node's \u201cclear shot refs\u201d to No = rows keep their refs by matching number. ")
+            + t("Queueing never writes the panel; every write is an explicit action here.")));
         fit();
     };
 
-    const PANEL_WIDGET_NAME = "文档导入面板";
+    const PANEL_WIDGET_NAME = "Document import panel";
     const ensureWidget = () => {
         const byName = (node.widgets || []).filter(w => w.name === PANEL_WIDGET_NAME);
         for (let i = byName.length - 1; i >= 1; i--) {
@@ -4980,11 +5196,11 @@ function createDocImportPanel(node, nodeData) {
         if (ledger) {
             targetMatrixId = ledger.target?.matrix_id ?? null;
             targetComposerId = ledger.target?.composer_id ?? null;
-            status = `已导入 ${ledger.row_count ?? ledger.baseline_rows?.length ?? 0} 块 · 来源 ${ledger.source?.name || "?"}`
-                + `（${String(ledger.source?.sha || "").slice(0, 8)}）· ${String(ledger.imported_at || "").slice(0, 10)}`;
+            status = `${t("Imported")} ${ledger.row_count ?? ledger.baseline_rows?.length ?? 0} ${t("blocks · source")} ${ledger.source?.name || "?"}`
+                + ` (${String(ledger.source?.sha || "").slice(0, 8)}) · ${String(ledger.imported_at || "").slice(0, 10)}`;
             statusTone = "ok";
         } else {
-            status = "未导入";
+            status = t("Not imported");
             statusTone = "idle";
         }
     };
@@ -5060,8 +5276,8 @@ function resyncSchemaWidgets(node, why) {
             const parsed = parseFloat(widget.value);
             const fixed = Number.isFinite(parsed) ? parsed : 0;
             console.warn(
-                `[MiniMax H3 Integration] "${widget.name}" 收到非数值 ${JSON.stringify(widget.value)}`
-                + `（旧画布控件错位残留，${why}）— 已重置 ${fixed}（后端将钳回语义默认）`,
+                `[MiniMax H3 Integration] "${widget.name}" got a non-numeric value ${JSON.stringify(widget.value)}`
+                + ` (stale widget drift from an old canvas, ${why}) — reset to ${fixed} (the backend clamps back to semantic defaults)`,
             );
             widget.value = fixed;
             healed += 1;
@@ -5074,8 +5290,8 @@ function resyncSchemaWidgets(node, why) {
         if (JSON.stringify(widget.value) === JSON.stringify(truth)) return;
         if (widget._lkSchemaResynced) return; // 单次纠偏：之后用户的合法编辑不再回退
         console.warn(
-            `[MiniMax H3 Integration] "${widget.name}" 显示=${JSON.stringify(widget.value)} `
-            + `≠ 序列化=${JSON.stringify(truth)}（${why}）— 已向序列化值纠偏`,
+            `[MiniMax H3 Integration] "${widget.name}" display=${JSON.stringify(widget.value)} `
+            + `!= serialized=${JSON.stringify(truth)} (${why}) — corrected toward the serialized value`,
         );
         widget.value = truth;
         widget._lkSchemaResynced = true;
@@ -5136,13 +5352,13 @@ app.registerExtension({
             setTimeout(retitle, 100);
             // Widget-store 重建风暴窗口：加载后多次纠偏，把重建造成的
             // "显示=schema默认 / 数组=用户真值" 脱钩压回去。
-            scheduleSchemaResync(this, "工作流配置");
+            scheduleSchemaResync(this, "workflow configure");
             return result;
         };
         const previousGraphConfigured = nodeType.prototype.onGraphConfigured;
         nodeType.prototype.onGraphConfigured = function(...args) {
             const result = previousGraphConfigured?.apply(this, args);
-            scheduleSchemaResync(this, "画布加载");
+            scheduleSchemaResync(this, "canvas load");
             return result;
         };
     },
@@ -5167,10 +5383,10 @@ app.registerExtension({
             if (Array.isArray(wv) && wv.length === 11 && typeof wv[9] === "boolean") {
                 wv.splice(9, 1);
                 console.info(
-                    "[LKH3] 旧画布迁移：分段引导的 锐度锚 槽位已摘除"
-                    + "（该开关已上移到 长视频编排，默认开）。"
+                    "[LKH3] old-canvas migration: removed the sharpness-anchor slot from Segment Guider"
+                    + " (the switch moved up to the Composer, default on)."
                 );
-                scheduleSchemaResync(this, "锐度锚迁移");
+                scheduleSchemaResync(this, "sharpness-anchor migration");
             }
             return result;
         };
@@ -5204,10 +5420,10 @@ app.registerExtension({
                 && typeof wv[11] === "string" && !isCarrySource) {
                 wv.splice(11, 1);
                 console.info(
-                    "[LKH3] 旧画布迁移：编排的 项目目录 槽位已摘除"
-                    + "（束目录已全自动：output/LK_H3_projects/按片子目录）。"
+                    "[LKH3] old-canvas migration: removed the Composer's project_dir slot"
+                    + " (bundle dirs are fully automatic: output/LK_H3_projects/<film identity>)."
                 );
-                scheduleSchemaResync(this, "project_dir 迁移");
+                scheduleSchemaResync(this, "project_dir migration");
             }
             return result;
         };
@@ -5253,9 +5469,9 @@ app.registerExtension({
                 }
             }
             if (hit) {
-                console.info("[LKH3] 旧画布迁移：" + hit
-                    + " 个中文 combo 值已映射为英文正名（保存后画布即干净）。");
-                scheduleSchemaResync(this, "combo 英文迁移");
+                console.info("[LKH3] old-canvas migration: " + hit
+                    + " Chinese combo value(s) mapped to their canonical English names (saving the canvas cleans it up).");
+                scheduleSchemaResync(this, "combo English migration");
             }
             return result;
         };
@@ -5287,11 +5503,11 @@ app.registerExtension({
                     && (wv[12] === "native_tail" || wv[12] === "absolute_linear")) {
                 wv.splice(10, 1);
                 console.info(
-                    "[LKH3] 旧画布迁移：精修节点的 精修调度/重绘入口σ 槽位已摘除"
-                    + "（重绘幅度改由 步数+粗采步数 唯一控制，absolute_linear 已移除——"
-                    + "蒸馏模型实测离网格劣化）。"
+                    "[LKH3] old-canvas migration: removed the Refine node's refine_schedule / refine-entry-sigma slots"
+                    + " (redraw strength is now controlled solely by steps + coarse steps; absolute_linear removed —"
+                    + " measured to degrade quality off the distillation grid)."
                 );
-                scheduleSchemaResync(this, "精修调度迁移");
+                scheduleSchemaResync(this, "refine schedule migration");
             }
             return result;
         };
@@ -5322,10 +5538,10 @@ function lkBundleUpdateToolbar() {
     for (const b of lkBundleUi.bundles) {
         if (lkBundleSelected.has(b.film_key)) bytes += b.size || 0;
     }
-    lkBundleUi.selBtn.textContent = `删除选中（${n}）`;
+    lkBundleUi.selBtn.textContent = `${t("Delete selected")} (${n})`;
     lkBundleUi.selBtn.disabled = n === 0;
     lkBundleUi.countEl.textContent = n > 0
-        ? `已选 ${n} 个束 · ${lkFormatBundleSize(bytes)}` : "";
+        ? `${t("Selected")} ${n} ${t("bundle(s)")} · ${lkFormatBundleSize(bytes)}` : "";
     const all = lkBundleUi.bundles.length;
     lkBundleUi.selectAllCb.checked = all > 0 && n === all;
     lkBundleUi.selectAllCb.indeterminate = n > 0 && n < all;
@@ -5335,7 +5551,7 @@ async function lkBundleGuardQueue() {
     let queue = null;
     try { queue = await (await fetch("/queue")).json(); } catch (e) { /* 查不到就不拦 */ }
     if (queue && ((queue.queue_running || []).length > 0 || (queue.queue_pending || []).length > 0)) {
-        alert("队列正在运行/排队——先清空队列再删束（运行中的束被删会炸本轮缓存）。");
+        alert(t("The queue is running/pending — clear the queue before deleting bundles (deleting a running bundle wrecks this run's cache)."));
         return false;
     }
     return true;
@@ -5346,8 +5562,8 @@ async function lkBundleDeleteSelected() {
     if (!keys.length || !(await lkBundleGuardQueue())) return;
     const chosen = lkBundleUi.bundles.filter(b => lkBundleSelected.has(b.film_key));
     const bytes = chosen.reduce((s, b) => s + (b.size || 0), 0);
-    if (!confirm(`批量删除 ${keys.length} 个束（共 ${lkFormatBundleSize(bytes)}）？\n\n`
-        + "这些片子的全部采样缓存将被清空，下次跑片全部重采（不可恢复）。")) return;
+    if (!confirm(`${t("Batch delete")} ${keys.length} ${t("bundle(s)")} (${lkFormatBundleSize(bytes)})?\n\n`
+        + t("All sampling caches of these films will be wiped; next run resamples everything (irreversible)."))) return;
     const resp = await fetch("/lk/minimax_h3/bundles/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -5356,7 +5572,7 @@ async function lkBundleDeleteSelected() {
     const result = await resp.json().catch(() => ({}));
     const failed = (result.results || []).filter(r => !r.deleted);
     if (failed.length) {
-        alert(`批量删除完成：成功 ${result.deleted || 0}，失败 ${failed.length}。\n`
+        alert(`${t("Batch delete finished:")} ${t("succeeded")} ${result.deleted || 0} · ${t("failed")} ${failed.length}.\n`
             + failed.map(r => `${r.film_key}: ${r.reason || "HTTP " + resp.status}`).join("\n"));
     }
     lkBundlePanelRefresh();
@@ -5364,16 +5580,16 @@ async function lkBundleDeleteSelected() {
 
 function lkBundlePanelRefresh() {
     const listEl = lkBundleUi.listEl;
-    listEl.textContent = "读取中…";
+    listEl.textContent = t("Loading…");
     lkBundleSelected.clear();
     fetch("/lk/minimax_h3/bundles").then(r => r.json()).then(data => {
-        if (data.error) { listEl.textContent = "读取失败：" + data.error; return; }
+        if (data.error) { listEl.textContent = t("Failed to read: ") + data.error; return; }
         const bundles = data.bundles || [];
         lkBundleUi.bundles = bundles;
         listEl.textContent = "";
         lkBundleUpdateToolbar();
         if (!bundles.length) {
-            listEl.textContent = "还没有任何项目束（跑一次片子后这里会出现）。";
+            listEl.textContent = t("No project bundles yet (they appear here after you run a film).");
             return;
         }
         for (const b of bundles) {
@@ -5394,19 +5610,19 @@ function lkBundlePanelRefresh() {
             info.style.flex = "1";
             info.style.minWidth = "0";
             info.innerHTML =
-                `<div><b>${b.width}×${b.height}</b> · ${b.segments} 镜 · `
-                + `一采缓存 ${b.first} 段 / 精修 ${b.second} 段 · ${lkFormatBundleSize(b.size)}</div>`
-                + `<div style="color:#888;font-size:11px;">${b.film_key} · 最近活动 ${b.updated || "?"} · ${b.path}</div>`;
+                `<div><b>${b.width}×${b.height}</b> · ${b.segments} ${t("shots")} · `
+                + `${t("first-pass cache")} ${b.first} ${t("segments / refine")} ${b.second} ${t("segments")} · ${lkFormatBundleSize(b.size)}</div>`
+                + `<div style="color:#888;font-size:11px;">${b.film_key} · ${t("last activity")} ${b.updated || "?"} · ${b.path}</div>`;
             const del = document.createElement("button");
-            del.textContent = "删除整束";
+            del.textContent = t("Delete whole bundle");
             Object.assign(del.style, { flex: "none" });
             del.onclick = async () => {
                 if (!(await lkBundleGuardQueue())) return;
                 const why = b.first + b.second > 0
-                    ? `该片有 ${b.first + b.second} 段采样缓存，删除后全部重采`
-                    : "删除后下次跑片从零开始";
-                if (!confirm(`整束删除（不可恢复）？\n\n${b.path}\n\n`
-                    + `${b.width}×${b.height} · ${b.segments} 镜 · ${lkFormatBundleSize(b.size)}\n${why}。`)) return;
+                    ? `${t("This film has")} ${b.first + b.second} ${t("cached sampling segments; after deletion everything resamples")}`
+                    : t("After deletion the next run starts from zero");
+                if (!confirm(`${t("Delete the whole bundle (irreversible)?")}\n\n${b.path}\n\n`
+                    + `${b.width}×${b.height} · ${b.segments} ${t("shots")} · ${lkFormatBundleSize(b.size)}\n${why}.`)) return;
                 const resp = await fetch("/lk/minimax_h3/bundles/delete", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
@@ -5414,7 +5630,7 @@ function lkBundlePanelRefresh() {
                 });
                 const result = await resp.json().catch(() => ({}));
                 if (!resp.ok || !result.deleted) {
-                    alert("删除失败：" + (result.reason || `HTTP ${resp.status}`));
+                    alert(t("Delete failed: ") + (result.reason || `HTTP ${resp.status}`));
                     return;
                 }
                 lkBundlePanelRefresh();
@@ -5424,7 +5640,7 @@ function lkBundlePanelRefresh() {
             row.appendChild(del);
             listEl.appendChild(row);
         }
-    }).catch(err => { listEl.textContent = "读取失败：" + err; });
+    }).catch(err => { listEl.textContent = t("Failed to read: ") + err; });
 }
 
 function lkOpenBundleManager() {
@@ -5448,11 +5664,11 @@ function lkOpenBundleManager() {
     panel.onclick = (e) => e.stopPropagation();
     const head = document.createElement("div");
     Object.assign(head.style, { display: "flex", alignItems: "baseline", gap: "12px", marginBottom: "8px" });
-    head.innerHTML = "<b style='font-size:15px;'>项目束管理</b>"
-        + "<span style='color:#888;'>束 = 片子的分段缓存目录；删除后该片下次跑全部重采。"
-        + "改过提示词后头部带旧片内容时，删对应束即可清干净。</span>";
+    head.innerHTML = `<b style='font-size:15px;'>${t("Project bundle manager")}</b>`
+        + `<span style='color:#888;'>${t("A bundle = a film's segment cache directory; after deletion that film fully resamples on its next run.")
+        + t(" When prompts changed but the head still carries old-film content, deleting the matching bundle cleans it up.")}</span>`;
     const close = document.createElement("button");
-    close.textContent = "关闭";
+    close.textContent = t("Close");
     close.style.marginLeft = "auto";
     close.onclick = () => overlay.remove();
     head.appendChild(close);
@@ -5472,7 +5688,7 @@ function lkOpenBundleManager() {
         lkBundleUpdateToolbar();
     };
     selAllLabel.appendChild(selectAllCb);
-    selAllLabel.appendChild(document.createTextNode("全选"));
+    selAllLabel.appendChild(document.createTextNode(t("Select all")));
     const countEl = document.createElement("span");
     countEl.style.color = "#aaa";
     const selBtn = document.createElement("button");
@@ -5503,7 +5719,7 @@ app.registerExtension({
         nodeType.prototype.onNodeCreated = function() {
             const result = previousCreated?.apply(this, arguments);
             // JS-only 按钮（serialize:false）：不进 widgets_values，不动槽位。
-            const w = this.addWidget("button", "🗂 项目束管理…", null, () => lkOpenBundleManager());
+            const w = this.addWidget("button", t("🗂 Bundle manager…"), null, () => lkOpenBundleManager());
             w.serialize = false;
             w.options = { ...(w.options || {}), serialize: false };
             return result;

@@ -271,7 +271,7 @@ def write_index(index: dict) -> None:
         with open(os.path.join(root, "index.json"), "w", encoding="utf-8") as handle:
             json.dump(index, handle, ensure_ascii=False, indent=1)
     except OSError as exc:
-        logging.info("[LKH3] 项目索引写入失败（不影响束）：%s", exc)
+        logging.info("[LKH3] project index write failed (bundles unaffected): %s", exc)
 
 
 # ------------------------------------------------------- whole-bundle sweep
@@ -322,7 +322,7 @@ def sweep_latent_caches(active_dir: str | None = None) -> None:
     changed = bool(stale_keys)
     for film_key in stale_keys:
         index.pop(film_key, None)
-        logging.info("[LKH3] 缓存清理：索引条目失效，剔除 %s", film_key)
+        logging.info("[LKH3] cache sweep: index entry stale, dropping %s", film_key)
 
     def _bundle_size(path: str) -> int:
         total = 0
@@ -343,10 +343,10 @@ def sweep_latent_caches(active_dir: str | None = None) -> None:
             index.pop(film_key, None)
             changed = True
             freed += size
-            logging.info("[LKH3] 缓存清理：整束删除 %s（%.1f MB，%s）",
+            logging.info("[LKH3] cache sweep: whole bundle deleted %s (%.1f MB, %s)",
                          path, size / (1 << 20), why)
         except OSError as exc:
-            logging.info("[LKH3] 缓存清理跳过 %s：%s", path, exc)
+            logging.info("[LKH3] cache sweep skipped %s: %s", path, exc)
 
     if max_age_days > 0:
         deadline = time.time() - max_age_days * 86400
@@ -389,7 +389,7 @@ def sweep_latent_caches(active_dir: str | None = None) -> None:
     if changed:
         write_index(index)
     if freed:
-        logging.info("[LKH3] 缓存清理完成：本次释放 %.2f GB", freed / (1 << 30))
+        logging.info("[LKH3] cache sweep finished: %.2f GB freed this run", freed / (1 << 30))
 
 
 # ------------------------------------------------- 束管理（前端面板，2026-11-20）
@@ -457,20 +457,20 @@ def delete_bundle(film_key: str) -> dict:
     path = str((item or {}).get("path") or "")
     if not path:
         return {"deleted": False,
-                "reason": "索引中没有这个束（可能已被自动清理），刷新列表再试"}
+                "reason": "This bundle is not in the index (possibly auto-swept already); refresh the list and retry"}
     if not is_bundle(path):
         index.pop(film_key, None)
         write_index(index)
         return {"deleted": False,
-                "reason": "目录不是束（无 manifest.json）——已剔除失效索引条目"}
+                "reason": "Directory is not a bundle (no manifest.json) — stale index entry dropped"}
     size = _dir_size(path)
     try:
         shutil.rmtree(path)
     except OSError as exc:
-        return {"deleted": False, "reason": f"删除失败：{exc}"}
+        return {"deleted": False, "reason": f"Delete failed: {exc}"}
     index.pop(film_key, None)
     write_index(index)
-    logging.info("[LKH3] 束管理：整束删除 %s（%.1f MB，用户手动）", path, size / (1 << 20))
+    logging.info("[LKH3] bundle manager: whole bundle deleted %s (%.1f MB, manual)", path, size / (1 << 20))
     return {"deleted": True, "path": path, "size": size}
 
 
@@ -488,7 +488,7 @@ def delete_bundles(film_keys) -> dict:
             deleted += 1
             freed += int(result.get("size") or 0)
     if deleted:
-        logging.info("[LKH3] 束管理：批量删除 %d/%d 个束，释放 %.2f GB",
+        logging.info("[LKH3] bundle manager: batch deleted %d/%d bundles, %.2f GB freed",
                      deleted, len(results), freed / (1 << 30))
     return {"results": results, "deleted": deleted, "freed": freed}
 
@@ -609,7 +609,7 @@ def shot_media_digests(shots) -> dict:
                 if digest:
                     digests.setdefault(shot_str, {})[slot] = digest
             except Exception as exc:
-                logging.info("[LKH3] 参考媒体 hash 失败（跳过 %s）：%s", name, exc)
+                logging.info("[LKH3] reference media hash failed (skipping %s): %s", name, exc)
     return digests
 
 
@@ -723,7 +723,7 @@ def save_segment(bundle_dir: str, pass_name: str, index: int, video, audio,
         os.replace(tmp, path)
         return True
     except Exception as exc:
-        logging.info("[LKH3] 分段缓存写入失败（镜头%d %s）：%s", index + 1, pass_name, exc)
+        logging.info("[LKH3] segment cache write failed (shot %d %s): %s", index + 1, pass_name, exc)
         try:
             os.remove(tmp)
         except OSError:
@@ -746,7 +746,7 @@ def load_segment(bundle_dir: str, pass_name: str, index: int, key: str | None = 
             return None
         return {"video": video, "audio": audio}
     except Exception as exc:
-        logging.info("[LKH3] 分段缓存读取失败（镜头%d %s）：%s", index + 1, pass_name, exc)
+        logging.info("[LKH3] segment cache read failed (shot %d %s): %s", index + 1, pass_name, exc)
         return None
 
 
@@ -791,7 +791,7 @@ def load_anchor_tail(bundle_dir: str, index: int, film_key: str | None = None):
         data = load_file(path, device="cpu")
         video, audio = data.get("video"), data.get("audio")
         if not isinstance(video, torch.Tensor) or not isinstance(audio, torch.Tensor):
-            raise ValueError("缺少 video/audio 张量")
+            raise ValueError("Missing video/audio tensors")
         return (video, audio)
     except Exception as exc:
         logging.warning(
@@ -835,10 +835,10 @@ def save_anchor_tail(bundle_dir: str, index: int, video, audio,
             tmp,
         )
         os.replace(tmp, path)
-        logging.info("[LKH3] 锚点已落盘：镜头%d（后续镜续接固定上文）", index + 1)
+        logging.info("[LKH3] anchor persisted: shot %d (later shots continue from pinned context)", index + 1)
         return True
     except Exception as exc:
-        logging.info("[LKH3] 锚点写入失败（镜头%d %s）：%s", index + 1, os.path.basename(path), exc)
+        logging.info("[LKH3] anchor write failed (shot %d %s): %s", index + 1, os.path.basename(path), exc)
         try:
             os.remove(tmp)
         except OSError:
@@ -870,11 +870,11 @@ def load_upscale_chunk(bundle_dir: str, order: int, key12: str):
         data = load_file(path, device="cpu")
         video = data.get("video")
         if not isinstance(video, torch.Tensor):
-            raise ValueError("缺少 video 张量")
+            raise ValueError("Missing video tensor")
         return video
     except Exception as exc:
         # 损坏自愈：删除坏文件，本次重算、下次正常写（R1-C 发现4）
-        logging.warning("[LKH3] 放大缓存损坏（段%d %s）：%s——已删除，本段重算",
+        logging.warning("[LKH3] upscale cache corrupted (segment %d %s): %s — deleted, recomputing this segment",
                         order + 1, os.path.basename(path), exc)
         try:
             os.remove(path)
@@ -897,7 +897,7 @@ def save_upscale_chunk(bundle_dir: str, order: int, key12: str, video) -> bool:
         os.replace(tmp, path)
         return True
     except Exception as exc:
-        logging.info("[LKH3] 放大缓存写入失败（段%d %s）：%s", order + 1, os.path.basename(path), exc)
+        logging.info("[LKH3] upscale cache write failed (segment %d %s): %s", order + 1, os.path.basename(path), exc)
         try:
             os.remove(tmp)
         except OSError:
@@ -961,11 +961,11 @@ def load_frame_cache(bundle_dir: str, order: int, key12: str):
         data = load_file(path, device="cpu")
         video = data.get("video")
         if not isinstance(video, torch.Tensor) or video.dtype != torch.uint8:
-            raise ValueError("缺少 uint8 video 张量")
+            raise ValueError("Missing uint8 video tensor")
         os.utime(path, None)  # LRU touch：命中=活跃，容量清扫先出清真陈旧代次
         return video
     except Exception as exc:
-        logging.warning("[LKH3] 帧缓存损坏（镜头%d %s）：%s——已删除，本镜重解码",
+        logging.warning("[LKH3] frame cache corrupted (shot %d %s): %s — deleted, re-decoding this shot",
                         order + 1, os.path.basename(path), exc)
         try:
             os.remove(path)
@@ -991,7 +991,7 @@ def save_frame_cache(bundle_dir: str, order: int, key12: str, frames) -> bool:
         os.replace(tmp, path)
         return True
     except Exception as exc:
-        logging.info("[LKH3] 帧缓存写入失败（镜头%d %s）：%s",
+        logging.info("[LKH3] frame cache write failed (shot %d %s): %s",
                      order + 1, os.path.basename(path), exc)
         try:
             os.remove(tmp)
@@ -1119,11 +1119,11 @@ def load_cond_cache(bundle_dir: str, order: int, key12: str):
         payload = torch.load(path, map_location="cpu", weights_only=True)
         bundle = payload.get("bundle") if isinstance(payload, dict) else None
         if payload.get("v") != COND_CACHE_VERSION or not isinstance(bundle, dict):
-            raise ValueError("payload 形状不符")
+            raise ValueError("Payload shape mismatch")
         os.utime(path, None)  # LRU touch：命中=活跃，容量清扫先出清真陈旧代次
         return bundle
     except Exception as exc:
-        logging.warning("[LKH3] 条件化缓存损坏（镜头%d %s）：%s——已删除，本镜重建",
+        logging.warning("[LKH3] conditioning cache corrupted (shot %d %s): %s — deleted, rebuilding this shot",
                         order + 1, os.path.basename(path), exc)
         try:
             os.remove(path)
@@ -1151,7 +1151,7 @@ def save_cond_cache(bundle_dir: str, order: int, key12: str, payload: dict) -> b
         os.replace(tmp, path)
         return True
     except Exception as exc:
-        logging.info("[LKH3] 条件化缓存写入失败（镜头%d %s）：%s",
+        logging.info("[LKH3] conditioning cache write failed (shot %d %s): %s",
                      order + 1, os.path.basename(path), exc)
         try:
             os.remove(tmp)

@@ -94,13 +94,13 @@ def _cached_conditioning_encode(clip, tokens, cache_key):
     # LK_ENCODE_CACHE=0 可显式关闭（诊断用）。
     import os
     if os.environ.get("LK_ENCODE_CACHE") == "0":
-        logging.info("[LKH3] 编码缓存已按 LK_ENCODE_CACHE=0 旁路 —— 本镜完整重编码")
+        logging.info("[LKH3] encode cache bypassed via LK_ENCODE_CACHE=0 — this shot fully re-encodes")
         return clip.encode_from_tokens_scheduled(tokens)
     clip_ref = weakref.ref(clip)
     key = (clip_ref, cache_key)
     cached = _ENCODE_CACHE.get(key)
     if cached is not None:
-        logging.info("[LKH3] 命中条件编码缓存 —— 跳过文本编码器前向")
+        logging.info("[LKH3] conditioning encode cache hit — skipping the text-encoder forward")
         return cached
     conditioning = clip.encode_from_tokens_scheduled(tokens)
     if len(_ENCODE_CACHE) >= _ENCODE_CACHE_MAX:
@@ -476,7 +476,7 @@ def build_conditioning(
             except _StopDebugPNG:
                 pass
             except Exception as _dbg_err:
-                logging.info("[LKH3] 参考图%d VAE编码诊断失败: %s", image_ordinal, _dbg_err)
+                logging.info("[LKH3] reference image %d VAE-encode diagnostics failed: %s", image_ordinal, _dbg_err)
         real_ref_items.append({"type": "image", "data": resized})
         real_ref_blocks.append(
             {
@@ -531,7 +531,7 @@ def build_conditioning(
             except _StopDebugPNG:
                 pass
             except Exception as _dbg_err:
-                logging.info("[LKH3] 参考潜空间回解码诊断失败: %s", _dbg_err)
+                logging.info("[LKH3] reference latent re-decode diagnostics failed: %s", _dbg_err)
 
     for index, (video_ordinal, frames) in enumerate(ref_video_entries, 1):
         if frames.ndim != 4 or frames.shape[0] < 5:

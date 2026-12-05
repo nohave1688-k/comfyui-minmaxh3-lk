@@ -125,11 +125,11 @@ check("无 plan_hash 的条目不盖章（legacy 形状）",
 _lv = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "gh", "long_video.py"), encoding="utf-8").read()
 check("精修闸门存在（legacy 默认拒绝）",
-      "无法证明其内容与当前分段计划同源" in _lv and "LK_PLAN_MATCH" in _lv)
+      "cannot be proven to match the current segment plan" in _lv and "LK_PLAN_MATCH" in _lv)
 check("逃生舱 LK_PLAN_MATCH=loose 在案",
       'in ("loose", "off", "skip")' in _lv)
 check("接力源头闸门在案（同款失配中止）",
-      "_plan_mismatch_error(_mm, \"一跑接力\")" in _lv)
+      "_plan_mismatch_error(_mm, \"first-pass relay\")" in _lv)
 
 
 # ── 绑定顺序守卫（P0 事故存证）：_plan_hash 计算引用 seg_seed_base——曾插在
@@ -146,21 +146,21 @@ check("闸门分派已抽纯函数（可测化，R1-A P3-10）", "def _plan_gate
 # ── _plan_gate_decision：分派矩阵（执行级）─────────────────────────────────
 from gh.long_video import _plan_gate_decision
 
-regen, notes, fatal = _plan_gate_decision([1], [], "", arm="二采精修")
+regen, notes, fatal = _plan_gate_decision([1], [], "", arm="second-pass refine")
 check("分派 auto：失配 → 并入再生（接管日志由 runner 打）",
       regen == {1} and fatal is None and not notes)
-regen, notes, fatal = _plan_gate_decision([], [3], "", arm="二采精修")
+regen, notes, fatal = _plan_gate_decision([], [3], "", arm="second-pass refine")
 check("分派 auto：legacy → 并入再生（P1-1：不再被失配存在短路）",
       regen == {3} and fatal is None and bool(notes))
-regen, notes, fatal = _plan_gate_decision([1, 2], [3], "", arm="二采精修")
+regen, notes, fatal = _plan_gate_decision([1, 2], [3], "", arm="second-pass refine")
 check("分派 auto：失配 ∪ legacy 全再生", regen == {1, 2, 3} and fatal is None)
-regen, notes, fatal = _plan_gate_decision([1], [], "strict", arm="二采精修")
-check("分派 strict：失配 → 受控中止", regen == set() and fatal is not None and "旧计划" in fatal)
-regen, notes, fatal = _plan_gate_decision([], [3], "strict", arm="二采精修")
-check("分派 strict：legacy → 受控中止", fatal is not None and "旧台账" in fatal)
-regen, notes, fatal = _plan_gate_decision([1], [3], "loose", arm="二采精修")
+regen, notes, fatal = _plan_gate_decision([1], [], "strict", arm="second-pass refine")
+check("分派 strict：失配 → 受控中止", regen == set() and fatal is not None and "OLD PLAN" in fatal)
+regen, notes, fatal = _plan_gate_decision([], [3], "strict", arm="second-pass refine")
+check("分派 strict：legacy → 受控中止", fatal is not None and "OLD LEDGER" in fatal)
+regen, notes, fatal = _plan_gate_decision([1], [3], "loose", arm="second-pass refine")
 check("分派 loose：全放行 + 双告警", regen == set() and fatal is None and len(notes) == 2)
-regen, notes, fatal = _plan_gate_decision([], [], "", arm="二采精修")
+regen, notes, fatal = _plan_gate_decision([], [], "", arm="second-pass refine")
 check("分派：干净台零动作", regen == set() and fatal is None and not notes)
 
 print("ALL TESTS PASSED" if ok else "TESTS FAILED")

@@ -33,10 +33,10 @@ check("闸门分派抽纯函数（R1-A P3-10 可测化）",
 check("精修闸门接线纯函数 + range 收窄（R1-A P2-4）",
       "entries[start:end + 1], _first_ledger)" in LV)
 check("cache-off 跳闸（R1-A P1-2：无台账不硬死）",
-      "无台账可校验内容身份" in LV)
+      "no ledger to verify content identity" in LV)
 check("auto：失配/legacy → 并入再生（分派纯函数内，R1-A P1-1）",
       "regen |= set(mismatch_shots)" in LV and "regen |= set(legacy_shots)" in LV)
-check("strict：受控中止文本在案", "无法证明其内容与当前分段计划同源" in LV)
+check("strict：受控中止文本在案", "cannot be proven to match the current segment plan" in LV)
 check("逃生舱令牌表精确钉（R1-C F11：不再依赖日志文案子串）",
       'in ("loose", "off", "skip")' in LV)
 # （原「identity 捷径在 regen 时跳过」钉已随恒等捷径删除而移除，2026-12-04

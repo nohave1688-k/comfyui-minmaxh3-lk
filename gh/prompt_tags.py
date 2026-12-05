@@ -49,7 +49,7 @@ def prepare_prompt(
                 f"{sorted(valid) if valid is not None else list(range(1, limits[media_type] + 1))}"
             )
     if strict and warnings:
-        raise ValueError("当前提示词引用了不存在的素材标签，请引用正确的标签后重试")
+        raise ValueError("The prompt references a media tag that does not exist; fix the tag and retry")
     return normalized, warnings
 
 

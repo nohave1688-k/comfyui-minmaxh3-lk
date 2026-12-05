@@ -64,7 +64,7 @@ def make_bundle(key, *, with_manifest=True, updated="2026-11-20T09:00:00",
 try:
     # 1) 未知/注入 film_key → 拒绝，什么都没删
     r = bundle_mod.delete_bundle("nosuchkey")
-    check("未知 key 拒绝", r["deleted"] is False and "索引" in r["reason"])
+    check("未知 key 拒绝", r["deleted"] is False and "index" in r["reason"])
     r = bundle_mod.delete_bundle("../../evil")
     check("注入串拒绝（仅作键查找）", r["deleted"] is False)
     check("注入串未删任何目录", len(os.listdir(TMP)) == 0)
@@ -87,7 +87,7 @@ try:
     check("真束删除成功", r["deleted"] is True and not os.path.isdir(pathA))
     check("索引条目剔除、他束保留", "aaaa1111" not in FAKE_INDEX and "bbbb2222" in FAKE_INDEX)
     r = bundle_mod.delete_bundle("aaaa1111")
-    check("重复删除 → 已清理提示", r["deleted"] is False and "索引" in r["reason"])
+    check("重复删除 → 已清理提示", r["deleted"] is False and "index" in r["reason"])
 
     # 4) list_bundles：字段齐、按最近活动倒序、size>0
     rows = bundle_mod.list_bundles()

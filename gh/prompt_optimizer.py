@@ -594,7 +594,7 @@ def _resolve_input_file(name: str) -> Path:
     except OSError as _exc:
         raise ValueError(f"Reference media path resolution failed: {value} ({_exc})")
     if not resolved.is_file():
-        raise FileNotFoundError(f"找不到参考素材: {value}")
+        raise FileNotFoundError(f"Reference media not found: {value}")
     return resolved
 
 
@@ -606,7 +606,7 @@ def _ffmpeg_path() -> str:
         import imageio_ffmpeg
         return imageio_ffmpeg.get_ffmpeg_exe()
     except Exception as error:
-        raise RuntimeError("RunningHub 视频预处理需要 FFmpeg，但当前 ComfyUI 环境未找到 FFmpeg") from error
+        raise RuntimeError("RunningHub video preprocessing needs FFmpeg, but no FFmpeg was found in this ComfyUI environment") from error
 
 
 async def _runninghub_video(source_name: str, duration: float, output_path: Path) -> None:
@@ -626,7 +626,7 @@ async def _runninghub_video(source_name: str, duration: float, output_path: Path
     )
     _stdout, stderr = await process.communicate()
     if process.returncode:
-        raise RuntimeError("RunningHub 参考视频预处理失败: " + stderr.decode("utf-8", "replace")[-1000:])
+        raise RuntimeError("RunningHub reference video preprocessing failed: " + stderr.decode("utf-8", "replace")[-1000:])
 
 
 async def _runninghub_upload(session: aiohttp.ClientSession, api_key: str, *, path: Path | None = None,
@@ -648,14 +648,14 @@ async def _runninghub_upload(session: aiohttp.ClientSession, api_key: str, *, pa
     ) as response:
         body = await response.text()
         if response.status >= 400:
-            raise RuntimeError(f"RunningHub 素材上传失败 ({response.status}): {body[:1000]}")
+            raise RuntimeError(f"RunningHub media upload failed ({response.status}): {body[:1000]}")
         data = json.loads(body)
     if data.get("code") not in (0, "0", None):
-        raise RuntimeError(f"RunningHub 素材上传失败: {data.get('message') or data.get('msg') or data}")
+        raise RuntimeError(f"RunningHub media upload failed: {data.get('message') or data.get('msg') or data}")
     result = data.get("data") or {}
     value = result.get("fileName") or result.get("download_url")
     if not value:
-        raise RuntimeError("RunningHub 素材上传响应缺少 fileName")
+        raise RuntimeError("RunningHub upload response is missing fileName")
     return str(value)
 
 
@@ -686,22 +686,22 @@ async def _runninghub_result_text(session: aiohttp.ClientSession, results: list)
         async with session.get(str(url)) as response:
             body = await response.read()
             if response.status >= 400:
-                raise RuntimeError(f"RunningHub TXT 结果下载失败 ({response.status})")
+                raise RuntimeError(f"RunningHub TXT result download failed ({response.status})")
         for encoding in ("utf-8-sig", "utf-8", "gb18030"):
             try:
                 return body.decode(encoding).strip()
             except UnicodeDecodeError:
                 continue
-    raise RuntimeError("RunningHub 返回结果中没有文本或 TXT 文件")
+    raise RuntimeError("RunningHub returned no text or TXT file")
 
 
 def _local_model_path(config: dict) -> Path:
     selected = str(config.get("local_model") or "").strip()
     if not selected:
-        raise ValueError("请先选择本地视觉模型")
+        raise ValueError("Select a local vision model first")
     found = _find_visual_model(selected)
     if found is None:
-        raise ValueError("所选本地模型不存在，或不是可识别的视觉模型")
+        raise ValueError("The selected local model does not exist or is not a recognized vision model")
     return Path(found["path"])
 
 
@@ -709,7 +709,7 @@ def _selected_local_model(config: dict) -> dict:
     selected = str(config.get("local_model") or "").strip()
     found = _find_visual_model(selected)
     if found is None:
-        raise ValueError("所选本地模型不存在，或不是可识别的视觉模型")
+        raise ValueError("The selected local model does not exist or is not a recognized vision model")
     return found
 
 
@@ -720,19 +720,19 @@ def _selected_mmproj(config: dict, model: dict) -> Path:
         available = {item["relative_path"]: item for item in _scan_mmproj_models()}
         item = available.get(selected)
         if item is None:
-            raise ValueError("已选择的mmproj视觉模型不存在，请重新选择")
+            raise ValueError("The selected mmproj vision model does not exist; choose again")
         path = Path(item["path"])
         if not path.is_file():
-            raise ValueError("已选择的mmproj文件不存在")
+            raise ValueError("The selected mmproj file does not exist")
         return path
     if not candidates:
-        raise ValueError("未找到与当前GGUF模型匹配的mmproj视觉模型")
+        raise ValueError("No mmproj vision model matching the current GGUF model was found")
     if len(candidates) > 1:
-        raise ValueError("检测到多个匹配的mmproj视觉模型，请在配置页面选择一个版本")
+        raise ValueError("Multiple matching mmproj vision models detected; pick one in the settings page")
     available = {item["relative_path"]: item for item in _scan_mmproj_models()}
     item = available.get(candidates[0])
     if item is None or not Path(item["path"]).is_file():
-        raise ValueError("自动匹配的mmproj视觉模型不存在，请重新选择")
+        raise ValueError("The auto-matched mmproj vision model does not exist; choose again")
     return Path(item["path"])
 
 
@@ -909,7 +909,7 @@ def _local_generate_impl(config: dict, payload: dict) -> str:
                 stopping_criteria=StoppingCriteriaList([CancelledStoppingCriteria()]),
             )
         if cancel_event and cancel_event.is_set():
-            raise RuntimeError("提示词优化已取消")
+            raise RuntimeError("Prompt optimization cancelled")
         generated = output[:, inputs["input_ids"].shape[1]:]
         return processor.batch_decode(generated, skip_special_tokens=True)[0].strip()
     finally:
@@ -940,7 +940,7 @@ def _gguf_generate(config: dict, payload: dict) -> str:
     mmproj_path = _selected_mmproj(config, model)
     handler_name = _gguf_handler_name(model_path)
     if handler_name not in {"qwen35", "qwen3vl"}:
-        raise ValueError("当前GGUF视觉模型类型暂不支持")
+        raise ValueError("This GGUF vision model type is not supported yet")
     cancel_event = payload.get("_cancel_event")
     target_config = (str(model_path), str(mmproj_path), handler_name)
     try:
@@ -979,14 +979,14 @@ def _gguf_generate(config: dict, payload: dict) -> str:
                 content.append({"type": "text", "text": f"{label} visual {index + 1}."})
                 content.append({"type": "image_url", "image_url": {"url": data_url}})
         if cancel_event and cancel_event.is_set():
-            raise RuntimeError("提示词优化已取消")
+            raise RuntimeError("Prompt optimization cancelled")
         with _GGUF_LOCK:
             result = _GGUF_MODEL.create_chat_completion(
                 messages=[{"role": "system", "content": system}, {"role": "user", "content": content}],
                 max_tokens=int(config.get("max_tokens") or 4096), temperature=0.2, top_p=0.9,
             )
         if cancel_event and cancel_event.is_set():
-            raise RuntimeError("提示词优化已取消")
+            raise RuntimeError("Prompt optimization cancelled")
         return str(result["choices"][0]["message"]["content"] or "").removeprefix(": ").strip()
     finally:
         _unload_gguf_model()
@@ -1481,7 +1481,7 @@ def _extract_openai(data: dict) -> str:
                 f"（finish_reason={finish_reason}, reasoning_tokens={reasoning_tokens or 'unknown'}）。"
                 "请关闭模型思考模式或提高输出 token 上限。"
             )
-        raise RuntimeError(f"API 请求成功但返回内容为空（finish_reason={finish_reason}）")
+        raise RuntimeError(f"API call succeeded but returned empty content (finish_reason={finish_reason})")
     except (KeyError, IndexError, TypeError):
         raise RuntimeError("The API returned no optimized prompt")
 
@@ -1668,10 +1668,10 @@ async def _request_runninghub(config: dict, payload: dict) -> str:
             ) as response:
                 body = await response.text()
                 if response.status >= 400:
-                    raise RuntimeError(f"RunningHub 应用启动失败 ({response.status}): {body[:1000]}")
+                    raise RuntimeError(f"RunningHub app launch failed ({response.status}): {body[:1000]}")
                 started = json.loads(body)
             if started.get("code") not in (0, "0", None):
-                raise RuntimeError(f"RunningHub 应用启动失败: {started.get('msg') or started}")
+                raise RuntimeError(f"RunningHub app launch failed: {started.get('msg') or started}")
             start_data = started.get("data") if isinstance(started.get("data"), dict) else started
             task_id = str(start_data.get("taskId") or "")
             if not task_id:
@@ -1680,7 +1680,7 @@ async def _request_runninghub(config: dict, payload: dict) -> str:
                 error_message = str(start_data.get("errorMessage") or started.get("errorMessage") or "").strip()
                 if error_code or error_message:
                     details = ": ".join(part for part in (error_code, error_message) if part)
-                    raise RuntimeError(f"RunningHub {edition}应用启动失败：{details}")
+                    raise RuntimeError(f"RunningHub {edition} app launch failed: {details}")
                 raise RuntimeError(
                     f"RunningHub {edition}应用启动响应缺少 taskId；请确认使用的是{edition}专用 API Key。"
                     f"服务端响应: {body[:800]}"
@@ -1701,17 +1701,17 @@ async def _request_runninghub(config: dict, payload: dict) -> str:
                 ) as response:
                     body = await response.text()
                     if response.status >= 400:
-                        raise RuntimeError(f"RunningHub 任务查询失败 ({response.status}): {body[:1000]}")
+                        raise RuntimeError(f"RunningHub task poll failed ({response.status}): {body[:1000]}")
                     queried = json.loads(body)
                 if queried.get("code") not in (0, "0", None):
-                    raise RuntimeError(f"RunningHub 任务查询失败: {queried.get('msg') or queried}")
+                    raise RuntimeError(f"RunningHub task poll failed: {queried.get('msg') or queried}")
                 query_data = queried.get("data") if isinstance(queried.get("data"), dict) else queried
                 status = str(query_data.get("status") or query_data.get("taskStatus") or "").upper()
                 if status == "SUCCESS":
                     return await _runninghub_result_text(session, query_data.get("results") or [])
                 if status in {"FAILED", "CANCELLED", "CANCELED"}:
                     message = query_data.get("errorMessage") or query_data.get("failedReason") or status
-                    raise RuntimeError(f"RunningHub 提示词优化失败: {message}")
+                    raise RuntimeError(f"RunningHub prompt optimization failed: {message}")
     except asyncio.CancelledError:
         active = _ACTIVE_RH_TASKS.get(request_id)
         if active:
@@ -1722,7 +1722,7 @@ async def _request_runninghub(config: dict, payload: dict) -> str:
     except asyncio.TimeoutError as error:
         if task_id:
             await _runninghub_cancel(api_key, task_id, rh_host)
-        raise RuntimeError("RunningHub 提示词优化超过200秒，云端任务已取消") from error
+        raise RuntimeError("RunningHub prompt optimization exceeded 200s; the cloud task was cancelled") from error
     finally:
         if request_id:
             _ACTIVE_RH_TASKS.pop(request_id, None)
@@ -1733,7 +1733,7 @@ async def _request_async(config: dict, payload: dict) -> str:
     if config.get("mode") == "local":
         model_path = _local_model_path(config)
         if model_path.suffix.lower() != ".gguf" and _local_missing_dependencies():
-            raise RuntimeError("本地视觉模型依赖缺失: " + ", ".join(_local_missing_dependencies()))
+            raise RuntimeError("Local vision model dependencies missing: " + ", ".join(_local_missing_dependencies()))
         try:
             return await asyncio.wait_for(asyncio.to_thread(_local_generate, config, payload), timeout=200)
         except (asyncio.TimeoutError, asyncio.CancelledError):
@@ -1826,9 +1826,9 @@ def _prepare_prompt_optimization(payload: dict) -> tuple[dict, threading.Event]:
         if model_path.suffix.lower() == ".gguf":
             _selected_mmproj(config, _selected_local_model(config))
         elif _local_missing_dependencies():
-            raise RuntimeError("本地视觉模型依赖缺失: " + ", ".join(_local_missing_dependencies()))
+            raise RuntimeError("Local vision model dependencies missing: " + ", ".join(_local_missing_dependencies()))
     elif not config.get("api_url") or not config.get("model") or not config.get("api_key"):
-        raise ValueError("请先配置提示词优化 API")
+        raise ValueError("Configure the prompt optimization API first")
     cancel_event = threading.Event()
     payload["_cancel_event"] = cancel_event
     return config, cancel_event
@@ -1837,7 +1837,7 @@ def _prepare_prompt_optimization(payload: dict) -> tuple[dict, threading.Event]:
 async def _run_prompt_optimization(config: dict, payload: dict) -> str:
     result = await _request_async(config, payload)
     if not result:
-        raise RuntimeError("API 返回了空提示词")
+        raise RuntimeError("The API returned an empty prompt")
     formatted = _format_prompt_sections(_strip_filenames(result))
     formatted = _ensure_fl2va_picture_labels(
         formatted,
@@ -1876,7 +1876,7 @@ async def optimize_prompt(request):
         formatted = await task
         return web.json_response({"prompt": formatted})
     except asyncio.CancelledError:
-        return web.json_response({"error": "提示词优化已取消"}, status=499)
+        return web.json_response({"error": "Prompt optimization cancelled"}, status=499)
     except Exception as error:
         return web.json_response({"error": str(error)}, status=400)
     finally:
@@ -1891,7 +1891,7 @@ async def start_prompt_optimization(request):
         payload = await request.json()
         request_id = str(payload.get("request_id") or "")
         if not request_id:
-            raise ValueError("提示词优化请求缺少 request_id")
+            raise ValueError("Prompt optimization request is missing request_id")
         config, cancel_event = _prepare_prompt_optimization(payload)
         task = asyncio.create_task(_run_prompt_optimization(config, payload))
         old_job = _ASYNC_OPTIMIZER_JOBS.pop(request_id, None)
@@ -1908,7 +1908,7 @@ async def prompt_optimization_status(request):
     request_id = str(request.query.get("request_id") or "")
     task = _ASYNC_OPTIMIZER_JOBS.get(request_id)
     if task is None:
-        return web.json_response({"error": "找不到提示词优化任务"}, status=404)
+        return web.json_response({"error": "Prompt optimization task not found"}, status=404)
     if not task.done():
         return web.json_response({"status": "running"})
     _ASYNC_OPTIMIZER_JOBS.pop(request_id, None)
@@ -1917,7 +1917,7 @@ async def prompt_optimization_status(request):
     try:
         return web.json_response({"status": "success", "prompt": task.result()})
     except asyncio.CancelledError:
-        return web.json_response({"error": "提示词优化已取消"}, status=499)
+        return web.json_response({"error": "Prompt optimization cancelled"}, status=499)
     except Exception as error:
         return web.json_response({"error": str(error)}, status=400)
 

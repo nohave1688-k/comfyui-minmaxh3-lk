@@ -188,10 +188,10 @@ def _guard_media_file_path(value):
     if not value or value == "(none)":
         return None
     if value.startswith(("\\\\", "//")) or os.path.splitdrive(value)[0]:
-        logging.warning("[LKH3] 媒体文件名非法（网络路径/盘符）——跳过: %r", value)
+        logging.warning("[LKH3] media filename illegal (network path/drive letter) — skipped: %r", value)
         return None
     if os.path.isabs(value) or ".." in value.replace("\\", "/").split("/"):
-        logging.warning("[LKH3] 媒体文件名非法（绝对路径/父目录上跳）——跳过: %r", value)
+        logging.warning("[LKH3] media filename illegal (absolute path/parent traversal) — skipped: %r", value)
         return None
     low = value.lower()
     if low.endswith("[temp]"):
@@ -206,10 +206,10 @@ def _guard_media_file_path(value):
         resolved = os.path.realpath(path)
         root_real = os.path.realpath(root)
         if os.path.commonpath((resolved, root_real)) != root_real:
-            logging.warning("[LKH3] 媒体文件名解析到托管目录之外——跳过: %r", value)
+            logging.warning("[LKH3] media filename resolves outside the managed root — skipped: %r", value)
             return None
     except (ValueError, OSError) as exc:
-        logging.warning("[LKH3] 媒体文件名解析失败——跳过: %r (%s)", value, exc)
+        logging.warning("[LKH3] media filename resolution failed — skipped: %r (%s)", value, exc)
         return None
     if not os.path.isfile(resolved):
         return None
@@ -227,7 +227,7 @@ def _load_audio_file(value):
     if not value or value == "(none)":
         return None
     if _guard_media_file_path(value) is None:
-        logging.warning("[LKH3] 参考音频 %s 不在托管目录内或不存在（跳过）", value)
+        logging.warning("[LKH3] reference audio %s not inside the managed root or missing (skipped)", value)
         return None
     try:
         return nodes_audio.LoadAudio.load(value)[0]
@@ -350,7 +350,7 @@ def _load_video_frames(value, target_frames):
         return None, None
     path = _guard_media_file_path(value)
     if path is None:
-        logging.warning("[LKH3] 参考视频 %s 不在托管目录内或不存在（跳过）", value)
+        logging.warning("[LKH3] reference video %s not inside the managed root or missing (skipped)", value)
         return None, None
     components = VideoFromFile(path).get_components()
     frames = components.images
@@ -367,7 +367,7 @@ def _load_video_object(video, target_frames, label=""):
     except Exception as exc:
         # VideoFromFile 惰性：损坏文件能通过存在性预检在这里才炸——静默吞掉
         # 会让参考视频无声缺席条件化，必须留痕（label 带镜号/槽位归属）。
-        logging.warning("[LKH3] %s参考视频解码失败（跳过）：%s", label, exc)
+        logging.warning("[LKH3] %s reference video decode failed (skipped): %s", label, exc)
         return None, None
     frames = components.images
     if frames is None:
@@ -645,7 +645,7 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
         chain_shots = []
         if shot_group_chain is not None:
             if not isinstance(shot_group_chain, list):
-                raise ValueError("分镜序列 输入必须是 分镜组/散点分镜 的「分镜序列」输出。")
+                raise ValueError("The shot sequence input must be the SHOT SEQUENCE output of a shot group / standalone shot node.")
             if any(isinstance(item, list) for item in shot_group_chain):
                 for chain in shot_group_chain:
                     if isinstance(chain, list):
@@ -655,7 +655,7 @@ class MiniMaxH3ComposerGH(io.ComfyNode):
         shots = [shot for shot in chain_shots if isinstance(shot, dict)]
         fill_inherited_refs(shots)
         if shots:
-            logging.info("[LKH3] 分镜序列：全片 %d 镜", len(shots))
+            logging.info("[LKH3] shot sequence: %d shots in the film", len(shots))
         plan = build_plan_from_shot_nodes(
             settings={"clip_name": clip_name, "video_vae_name": video_vae_name,
                       "audio_vae_name": audio_vae_name},
@@ -811,13 +811,13 @@ class MiniMaxH3ShotRehashGH(io.ComfyNode):
     @classmethod
     def execute(cls, segments, shot_selection, mode):
         if not isinstance(segments, dict) or not segments.get("segments"):
-            raise ValueError("单镜抽卡需要接 编排节点（或上级单镜抽卡节点）的 分段计划 输入。")
+            raise ValueError("Shot Rehash needs the SEGMENT PLAN input wired from a Composer node (or an upstream Shot Rehash node).")
         count = len(segments.get("segments") or [])
         # 静默语义（用户定案）：留空/数字错误/越界统统静默处理——迭代队列
         # 绝不让重跑表格式掀翻；本节点不重跑 = 纯直通，其余镜照常命中。
         shots = _parse_shot_selection(shot_selection, count, strict=False)
         if not shots:
-            logging.info("[LKH3] 重跑镜号表为空或全部无效——本轮不重跑（其余镜全命中）")
+            logging.info("[LKH3] rehash shot list empty or all invalid — no rehash this run (all other shots cache-hit)")
             # 空表 = 非抽卡轮：复位与下方显式盖章同规（R1-A P3-5）——直通对象
             # 若带外来 heal_defer/rehash_resolved 残留，会被本轮静默继承。
             out = dict(segments)
@@ -844,7 +844,7 @@ class MiniMaxH3ShotRehashGH(io.ComfyNode):
         if mode_val is None:
             mode_val = _REHASH_MODES_LEGACY.get(mode)
         if mode_val is None:
-            logging.warning("[LKH3] 未知抽卡模式 %r——回落 Freeze current take", mode)
+            logging.warning("[LKH3] unknown rehash mode %r — falling back to Freeze current take", mode)
             mode_val = 1
         for shot_i in shots:
             rmap[str(shot_i)] = mode_val
@@ -862,7 +862,7 @@ class MiniMaxH3ShotRehashGH(io.ComfyNode):
             # 真值，两种写法等价，显式 False 让审计一目了然。
             plan["heal_defer"] = False
         plan.pop("rehash_resolved", None)  # 新模式进来 → 采样器需重新解析
-        logging.info("[LKH3] 单镜抽卡：镜头 %s 模式=%s", shots, mode)
+        logging.info("[LKH3] shot rehash: shots %s mode=%s", shots, mode)
         return io.NodeOutput(plan)
 
 
@@ -926,7 +926,7 @@ class MiniMaxH3ShotGH(io.ComfyNode):
                 ref_audio_1=None, ref_audio_2=None, ref_audio_3=None,
                 shot_json="", group_in=None):
         if group_in is not None and not isinstance(group_in, list):
-            raise ValueError("分镜序列 输入必须是分镜链（请连接上一个 分镜/分镜组 的「分镜序列」输出）。")
+            raise ValueError("The shot sequence input must be a shot chain (connect the SHOT SEQUENCE output of an upstream Shot / Shot Group node).")
         loras = []
         audio_mode = ""
         try:
@@ -974,12 +974,12 @@ def _load_video_by_name(name, source="分镜组", label=""):
         return None
     path = _guard_media_file_path(name)
     if path is None:
-        logging.warning("[LKH3] %s：%s参考视频 %s 不存在或不在托管目录内（跳过）", source, label, name)
+        logging.warning("[LKH3] %s: %s reference video %s missing or outside the managed root (skipped)", source, label, name)
         return None
     try:
         return VideoFromFile(path)
     except Exception as exc:
-        logging.warning("[LKH3] %s：%s参考视频 %s 加载失败（跳过）：%s", source, label, name, exc)
+        logging.warning("[LKH3] %s: %s reference video %s failed to load (skipped): %s", source, label, name, exc)
         return None
 
 
@@ -992,7 +992,7 @@ def _safe_media_load(loader, kind, label, name):
     try:
         return loader(name)
     except Exception as exc:
-        logging.warning("[LKH3] %s 的%s「%s」加载失败（跳过）：%s", label, kind, name, exc)
+        logging.warning("[LKH3] %s %s “%s” failed to load (skipped): %s", label, kind, name, exc)
         return None
 
 
@@ -1077,7 +1077,7 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
     @classmethod
     def execute(cls, group_in=None, group_json=""):
         if group_in is not None and not isinstance(group_in, list):
-            raise ValueError("分镜序列 输入必须是分镜链（请连接上一个 分镜/分镜组 的「分镜序列」输出）。")
+            raise ValueError("The shot sequence input must be a shot chain (connect the SHOT SEQUENCE output of an upstream Shot / Shot Group node).")
 
         # 面板状态：三行（缺行用默认值容错，风格同 LKH3Shot 的解析）。弹出镜
         # 的参考媒体是卡片按钮上传的文件名（卡片按钮驱动）。
@@ -1267,7 +1267,7 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
                 "refs_source": refs_source,
             })
         if skipped:
-            logging.info("[LKH3] 分镜组：跳过 %s（无内容，或参考媒体全部加载失败后为空）",
+            logging.info("[LKH3] shot group: skipping %s (empty, or all reference media failed to load)",
                          "、".join(skipped))
         if kept or shots_out:
             logging.info(
@@ -1350,7 +1350,7 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
         # 队列时收下即忽略——分镜内容只来自 matrix_json（面板单一事实源）。
         del doc_bind
         if group_in is not None and not isinstance(group_in, list):
-            raise ValueError("分镜序列 输入必须是分镜链（请连接上一个 分镜/分镜组/矩阵分镜台 的「分镜序列」输出）。")
+            raise ValueError("The shot sequence input must be a shot chain (connect the SHOT SEQUENCE output of an upstream Shot / Shot Group / Matrix Storyboard node).")
 
         rows = []
         parsed = None
@@ -1360,17 +1360,17 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
             parsed = None
         if parsed is None and isinstance(matrix_json, str) and matrix_json.strip():
             # 语法错误 / 字面 null（手改 JSON 才会出现）：与标量/对象形同款留痕。
-            logging.warning("[LKH3] 矩阵分镜台：matrix_json 解析失败，全部行按透明处理。")
+            logging.warning("[LKH3] matrix storyboard: matrix_json failed to parse; all rows treated as transparent.")
         if isinstance(parsed, dict):
             rows = parsed.get("shots") or []
         elif isinstance(parsed, list):
             rows = parsed
         elif parsed is not None:
             # 顶层标量（手改 JSON 才会出现）：与对象形同款留痕，不静默。
-            logging.warning("[LKH3] 矩阵分镜台：matrix_json 既非对象也非数组，全部行按透明处理。")
+            logging.warning("[LKH3] matrix storyboard: matrix_json is neither object nor array; all rows treated as transparent.")
         if rows and not isinstance(rows, list):
             # {"shots": {...}} 对象形（手改 JSON 才会出现）：静默空链最难排查，留痕。
-            logging.warning("[LKH3] 矩阵分镜台：matrix_json 的 shots 不是数组，全部行按透明处理。")
+            logging.warning("[LKH3] matrix storyboard: matrix_json shots is not an array; all rows treated as transparent.")
             rows = []
 
         def _name_list(value):
@@ -1508,7 +1508,7 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
             })
             kept.append(f"分镜{n}")
         if skipped:
-            logging.info("[LKH3] 矩阵分镜台：跳过无内容的 %s", "、".join(skipped))
+            logging.info("[LKH3] matrix storyboard: skipping empty rows %s", ", ".join(skipped))
         if muted:
             logging.info(
                 "[LKH3] 矩阵分镜台：%s 已静音（1 秒空镜占位，原内容保留在面板，解除静音即恢复）",

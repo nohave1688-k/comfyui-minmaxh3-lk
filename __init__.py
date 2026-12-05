@@ -140,7 +140,7 @@ def _register_bundle_routes() -> None:
             try:
                 body = await request.json()
             except Exception:
-                return web.json_response({"error": "请求体不是 JSON"}, status=400)
+                return web.json_response({"error": "Request body is not JSON"}, status=400)
             keys = (body or {}).get("film_keys")
             if isinstance(keys, list):
                 # 批量模式：逐键独立成败，聚合计数返回（恒 200，成败看字段）。

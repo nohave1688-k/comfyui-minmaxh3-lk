@@ -158,18 +158,18 @@ def _docx_to_text(data: bytes) -> str:
                     f"超过 {DOCX_XML_MAX_BYTES // 1024 // 1024}MB 上限——疑似压缩炸弹，已拒收")
             xml_bytes = zf.read("word/document.xml")
     except (zipfile.BadZipFile, KeyError) as exc:
-        raise ValueError(f"不是有效的 .docx 文件（{exc}）；请确认从 Word 另存为 docx 格式") from exc
+        raise ValueError(f"Not a valid .docx file ({exc}); make sure it was saved as docx from Word") from exc
     # 实体展开防护（billion laughs）：stdlib ET 不禁 DTD——含自定义实体的
     # docx 不是 Word 正常产物，直接拒收（合法文档零误伤）。
     if b"<!ENTITY" in xml_bytes:
-        raise ValueError("docx 含自定义实体声明（非 Word 正常产物）——已拒收")
+        raise ValueError("The docx contains custom entity declarations (not a normal Word artifact) — rejected")
     try:
         root = ET.fromstring(xml_bytes)
     except ET.ParseError as exc:
-        raise ValueError(f"docx 文档结构损坏（{exc}）") from exc
+        raise ValueError(f"docx document structure corrupted ({exc})") from exc
     body = root.find(f"{_W}body")
     if body is None:
-        raise ValueError("docx 缺少正文（word/document.xml 无 body）")
+        raise ValueError("docx is missing the document body (word/document.xml has no body)")
     out: list[str] = []
     for child in body:
         if child.tag == f"{_W}p":
@@ -530,31 +530,31 @@ async def doc_parse_handler(request):
     # aiohttp 默认 100MB 的 client_max_size 窗口内可先吃 100MB）。
     _cl = request.content_length
     if _cl is not None and _cl > ROUTE_BODY_LIMIT:
-        return web.json_response({"ok": False, "error": "请求体超过传输上限"}, status=200)
+        return web.json_response({"ok": False, "error": "Request body exceeds the transfer limit"}, status=200)
     try:
         body = await request.json()
     except Exception:
-        return web.json_response({"ok": False, "error": "请求体不是 JSON"}, status=200)
+        return web.json_response({"ok": False, "error": "Request body is not JSON"}, status=200)
     name = str((body or {}).get("name") or "")
     b64 = str((body or {}).get("b64") or "")
     try:
         data = base64.b64decode(b64, validate=True)
     except Exception:
-        return web.json_response({"ok": False, "error": "base64 解码失败"}, status=200)
+        return web.json_response({"ok": False, "error": "base64 decode failed"}, status=200)
     if len(data) > MAX_UPLOAD_BYTES:
         return web.json_response(
-            {"ok": False, "error": f"文档超过 {MAX_UPLOAD_BYTES // 1024 // 1024}MB 上限"}, status=200)
+            {"ok": False, "error": f"Document exceeds the {MAX_UPLOAD_BYTES // 1024 // 1024}MB limit"}, status=200)
     if not data:
-        return web.json_response({"ok": False, "error": "空文件"}, status=200)
+        return web.json_response({"ok": False, "error": "Empty file"}, status=200)
     try:
         text = extract_to_text(name, data)
         canonical = parse_script_doc(text)
     except ValueError as exc:
         return web.json_response({"ok": False, "error": str(exc)}, status=200)
     except Exception as exc:  # 解析层永不炸面板：全异常转诊断文案
-        logging.warning("[LKH3] 文档导入：解析异常 %r", exc)
-        return web.json_response({"ok": False, "error": f"解析失败：{exc}"}, status=200)
-    logging.info("[LKH3] 文档导入：解析 %s（%d 块，%d 诊断）",
+        logging.warning("[LKH3] doc import: parse error %r", exc)
+        return web.json_response({"ok": False, "error": f"Parse failed: {exc}"}, status=200)
+    logging.info("[LKH3] doc import: parsed %s (%d blocks, %d diagnostics)",
                  name, len(canonical.get("shots") or []), len(canonical["diagnostics"]))
     return web.json_response({"ok": True, "canonical": canonical})
 
@@ -565,8 +565,8 @@ async def doc_parse_handler(request):
 #: 直接导入的文档：「范本说明」节被解析器静默忽略（_find 只按节名取节），
 #: round-trip 守卫 = tests/test_doc_template.py。
 TEMPLATE_REL_PATH = os.path.join("..", "examples", "script_template.md")
-#: 浏览器另存名（中文走 filename* RFC 5987）。
-TEMPLATE_DOWNLOAD_NAME = "LK3_台本范本.md"
+#: 浏览器另存名（ASCII 基线；filename* RFC 5987 兜底非 ASCII 安全）。
+TEMPLATE_DOWNLOAD_NAME = "LK3_script_template.md"
 
 
 def _template_path() -> str:
@@ -588,7 +588,7 @@ async def doc_template_handler(request):
         # 直接 open 吃 OSError（isfile+open 两步间被删的 TOCTOU 窗口也归 404，
         # 不落 aiohttp 500）。
         return web.json_response(
-            {"ok": False, "error": "范本文件缺失（" + TEMPLATE_DOWNLOAD_NAME + "）"}, status=404)
+            {"ok": False, "error": "Template file missing (" + TEMPLATE_DOWNLOAD_NAME + ")"}, status=404)
     return web.Response(
         body=data,
         content_type="text/markdown",
@@ -634,7 +634,7 @@ async def doc_skill_handler(request):
         data = build_skill_zip_bytes()
     except OSError as exc:
         return web.json_response(
-            {"ok": False, "error": "skill 包构建失败（源缺失？）：" + str(exc)}, status=404)
+            {"ok": False, "error": "Skill package build failed (source missing?): " + str(exc)}, status=404)
     return web.Response(
         body=data,
         content_type="application/zip",
