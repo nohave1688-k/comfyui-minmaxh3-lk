@@ -136,7 +136,7 @@ except RuntimeError as exc:
     raised5 = exc
 elapsed5 = time.time() - t0
 check("中途假死在停滞期限内升格 RuntimeError",
-      raised5 is not None and "停滞" in str(raised5), )
+      raised5 is not None and "stalled" in str(raised5), )
 check("升格用时受 stall_timeout 约束（<15s）", elapsed5 < 20.0)
 gate2.set()
 
@@ -155,7 +155,7 @@ try:
 except RuntimeError as exc:
     r6 = exc
 elapsed6 = time.time() - t6
-check("finish 停滞超时自救 raise", r6 is not None and "停滞" in str(r6))
+check("finish 停滞超时自救 raise", r6 is not None and "stalled" in str(r6))
 check(f"自救有界（{elapsed6:.1f}s）", elapsed6 < 15.0)
 last_gate.set()
 
@@ -166,7 +166,7 @@ try:
     sink7[:, :, 0:10].copy_(part(7, 50))
 except RuntimeError as exc:
     bad = exc
-check("写块帧数错位被拒（协议断言）", bad is not None and "不符" in str(bad))
+check("写块帧数错位被拒（协议断言）", bad is not None and "misaligned delivery" in str(bad))
 
 # ── 9) 健康探针：消费者死亡即刻升格（≤1 块，无需队列填满）──
 dead = {"flag": False}

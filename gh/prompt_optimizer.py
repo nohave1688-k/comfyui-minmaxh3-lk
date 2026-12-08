@@ -927,13 +927,13 @@ def _gguf_generate(config: dict, payload: dict) -> str:
     global _GGUF_MODEL, _GGUF_HANDLER, _GGUF_CONFIG
     dependency = _gguf_dependency_status()
     if not dependency.get("available"):
-        suffix = f"\n下载地址: {dependency['wheel_url']}" if dependency.get("wheel_url") else (
-            f"\n发布页面: {dependency['release_url']}"
+        suffix = f"\nDownload: {dependency['wheel_url']}" if dependency.get("wheel_url") else (
+            f"\nRelease page: {dependency['release_url']}"
         )
         raise RuntimeError(
-            "GGUF视觉模型依赖不可用。"
+            "GGUF vision-model dependencies unavailable. "
             f"当前环境: {dependency['system']} {dependency['machine']} / {dependency['python_tag']} / "
-            f"{dependency.get('cuda_tag') or '无CUDA'}。{suffix}\n安装后请重启ComfyUI。"
+            f"{dependency.get('cuda_tag') or 'no CUDA'}. {suffix}\nRestart ComfyUI after installing."
         )
     model = _selected_local_model(config)
     model_path = Path(model["path"])
@@ -1477,9 +1477,9 @@ def _extract_openai(data: dict) -> str:
         reasoning_tokens = details.get("reasoning_tokens")
         if reasoning or reasoning_tokens:
             raise RuntimeError(
-                "API 请求已完成，但模型仅返回了推理内容，没有最终提示词"
-                f"（finish_reason={finish_reason}, reasoning_tokens={reasoning_tokens or 'unknown'}）。"
-                "请关闭模型思考模式或提高输出 token 上限。"
+                "The API call finished, but the model returned only reasoning content and no final prompt "
+                f"(finish_reason={finish_reason}, reasoning_tokens={reasoning_tokens or 'unknown'}). "
+                "Turn off the model's thinking mode or raise the output token limit."
             )
         raise RuntimeError(f"API call succeeded but returned empty content (finish_reason={finish_reason})")
     except (KeyError, IndexError, TypeError):
@@ -1675,15 +1675,15 @@ async def _request_runninghub(config: dict, payload: dict) -> str:
             start_data = started.get("data") if isinstance(started.get("data"), dict) else started
             task_id = str(start_data.get("taskId") or "")
             if not task_id:
-                edition = "海外版" if overseas else "国内版"
+                edition = "overseas" if overseas else "CN"
                 error_code = str(start_data.get("errorCode") or started.get("errorCode") or "").strip()
                 error_message = str(start_data.get("errorMessage") or started.get("errorMessage") or "").strip()
                 if error_code or error_message:
                     details = ": ".join(part for part in (error_code, error_message) if part)
                     raise RuntimeError(f"RunningHub {edition} app launch failed: {details}")
                 raise RuntimeError(
-                    f"RunningHub {edition}应用启动响应缺少 taskId；请确认使用的是{edition}专用 API Key。"
-                    f"服务端响应: {body[:800]}"
+                    f"RunningHub {edition} app-launch response has no taskId; make sure you use the {edition}-specific API key. "
+                    f"Server response: {body[:800]}"
                 )
             if request_id:
                 _ACTIVE_RH_TASKS[request_id] = (api_key, task_id, rh_host)
@@ -1809,7 +1809,7 @@ async def refresh_runninghub_models(_request):
                 "provider": "runninghub_overseas",
                 "runninghub_models": list(_RUNNINGHUB_MODELS_CACHE),
                 "runninghub_overseas_models": list(_RUNNINGHUB_OVERSEAS_MODELS_CACHE),
-                "warning": f"RunningHub 海外版模型页暂时无法公开读取，继续使用内置列表: {error}",
+                "warning": f"RunningHub overseas model page could not be read publicly for now; keeping the built-in list: {error}",
             })
         return web.json_response({"error": str(error)}, status=502)
 

@@ -154,8 +154,8 @@ def _docx_to_text(data: bytes) -> str:
             info = zf.getinfo("word/document.xml")
             if info.file_size > DOCX_XML_MAX_BYTES:
                 raise ValueError(
-                    f"docx 主文档解压后 {info.file_size // 1024 // 1024}MB，"
-                    f"超过 {DOCX_XML_MAX_BYTES // 1024 // 1024}MB 上限——疑似压缩炸弹，已拒收")
+                    f"The docx main document decompresses to {info.file_size // 1024 // 1024}MB, "
+                    f"over the {DOCX_XML_MAX_BYTES // 1024 // 1024}MB limit — suspected zip bomb; rejected")
             xml_bytes = zf.read("word/document.xml")
     except (zipfile.BadZipFile, KeyError) as exc:
         raise ValueError(f"Not a valid .docx file ({exc}); make sure it was saved as docx from Word") from exc
@@ -196,8 +196,8 @@ def extract_to_text(filename: str, data: bytes) -> str:
     ext = name.rsplit(".", 1)[-1] if "." in name else ""
     if f".{ext}" not in SUPPORTED_EXTS:
         raise ValueError(
-            "不支持的文档格式 ." + (ext or "（无扩展名）")
-            + "；v1 支持 " + "、".join(SUPPORTED_EXTS))
+            "Unsupported document format ." + (ext or "(no extension)")
+            + "; v1 supports " + ", ".join(SUPPORTED_EXTS))
     if ext == "docx":
         return _docx_to_text(data)
     return _decode_bytes(data)
@@ -334,7 +334,7 @@ def parse_script_doc(text: str) -> dict:
     intro = next((l.strip() for l in intro_lines if l.strip()), "")
     if intro and len(intro) > 20:
         _diagnose(diagnostics, "warning", "intro_length",
-                  f"节目简介 {len(intro)} 字（规范 ≤20）")
+                  f"Film intro is {len(intro)} chars (spec: <=20)")
 
     # 外壳 → 七段 + shell_text（围栏剥掉、内容逐字——film_prompt 原文）
     shell_lines = _find("外壳")
@@ -352,14 +352,14 @@ def parse_script_doc(text: str) -> dict:
             shell[cur_key].append(line)
     shell = {k: "\n".join(v).strip() for k, v in shell.items()}
     if shell_lines is None:
-        _diagnose(diagnostics, "warning", "shell_missing", "未找到「## 外壳」节")
+        _diagnose(diagnostics, "warning", "shell_missing", "Shell section '## 外壳' not found")
     else:
         missing = [k for k in SHELL_KEYS if k.lower() not in {x.lower() for x in shell}]
         if missing:
             _diagnose(diagnostics, "warning", "shell_missing_keys",
-                      "外壳缺少字段：" + "、".join(missing))
+                      "Shell missing fields: " + ", ".join(missing))
     if not shell_text:
-        _diagnose(diagnostics, "warning", "shell_empty", "外壳内容为空（film_prompt 将留空）")
+        _diagnose(diagnostics, "warning", "shell_empty", "Shell is empty (film_prompt will stay empty)")
 
     # 切块总表
     table = _parse_table(_find("切块总表", "总表") or [])
@@ -368,7 +368,7 @@ def parse_script_doc(text: str) -> dict:
     # 分镜块：粗体「分镜块 N」标题即锚，标题后到下一标题为 prompt 原文
     block_lines = _find("分镜块")
     if block_lines is None:
-        _diagnose(diagnostics, "error", "no_blocks", "未找到「## 分镜块」节")
+        _diagnose(diagnostics, "error", "no_blocks", "Shot-block section '## 分镜块' not found")
         block_lines = []
     shots: list[dict] = []
     cur = None
@@ -395,60 +395,60 @@ def parse_script_doc(text: str) -> dict:
         duration = shot["duration"]
         trow = table_by_block.get(index)
         if not prompt:
-            _diagnose(diagnostics, "error", "empty_prompt", f"分镜块 {index} 内容为空", index)
+            _diagnose(diagnostics, "error", "empty_prompt", f"Shot block {index} is empty", index)
             continue
         if abs(duration - round(duration)) > 1e-9:
             _diagnose(diagnostics, "error", "duration_non_integer",
-                      f"分镜块 {index} 时长 {duration:g}s 非整数秒", index)
+                      f"Shot block {index} duration {duration:g}s is not whole seconds", index)
         dur_i = int(round(duration))
         if dur_i > DUR_MAX:
             _diagnose(diagnostics, "error", "duration_out_of_range",
-                      f"分镜块 {index} 时长 {dur_i}s 超出可表达上限 {DUR_MAX}s"
-                      f"（矩阵面板不可表达——error 级阻断导入，请改为 ≤{DUR_MAX}s）", index)
+                      f"Shot block {index} duration {dur_i}s exceeds the representable cap {DUR_MAX}s "
+                      f"(the matrix panel cannot express it — error-level import block; use <= {DUR_MAX}s)", index)
         elif dur_i < DUR_MIN:
             _diagnose(diagnostics, "error", "duration_out_of_range",
-                      f"分镜块 {index} 时长 {dur_i}s 低于下限 {DUR_MIN}s"
-                      f"（error 级阻断导入，请改为 ≥{DUR_MIN}s）", index)
+                      f"Shot block {index} duration {dur_i}s is below the floor {DUR_MIN}s "
+                      f"(error-level import block; use >= {DUR_MIN}s)", index)
         elif dur_i > BLOCK_DURATION_SOFT_MAX:
             _diagnose(diagnostics, "warning", "duration_over_soft_max",
-                      f"分镜块 {index} 时长 {dur_i}s 超出规范上限 {BLOCK_DURATION_SOFT_MAX}s（导入照常，时长照进）", index)
+                      f"Shot block {index} duration {dur_i}s exceeds the spec cap {BLOCK_DURATION_SOFT_MAX}s (import proceeds; the duration applies as-is)", index)
         if trow is not None:
             if trow.get("duration") is not None and abs(trow["duration"] - duration) > 1e-9:
                 _diagnose(diagnostics, "error", "duration_table_mismatch",
-                          f"分镜块 {index} 时长与切块总表不一致（{duration:g}s vs {trow['duration']:g}s）", index)
+                          f"Shot block {index} duration differs from the table ({duration:g}s vs {trow['duration']:g}s)", index)
             if shot["start"] is None and trow.get("start") is not None:
                 shot["start"], shot["end"] = trow["start"], trow["end"]
             elif shot["start"] is not None and trow.get("start") is not None \
                     and (abs(shot["start"] - trow["start"]) > 1e-6
                          or abs((shot["end"] or 0) - (trow["end"] or 0)) > 1e-6):
                 _diagnose(diagnostics, "error", "range_table_mismatch",
-                          f"分镜块 {index} 绝对区间与切块总表不一致", index)
+                          f"Shot block {index} absolute range differs from the table", index)
         # [Shot N] 结构校验
         shot_numbers = [int(m.group(1)) for line2 in prompt.split("\n")
                         if (m := _SHOT_LINE_RE.match(line2))]
         if not shot_numbers:
             _diagnose(diagnostics, "error", "no_shot_marker",
-                      f"分镜块 {index} 无 [Shot N] 行", index)
+                      f"Shot block {index} has no [Shot N] lines", index)
         elif shot_numbers != list(range(1, len(shot_numbers) + 1)):
             _diagnose(diagnostics, "error", "shot_numbering",
-                      f"分镜块 {index} shot 编号不连续：{shot_numbers}", index)
+                      f"Shot block {index} shot numbering is not contiguous: {shot_numbers}", index)
         if len(shot_numbers) > 2:
             _diagnose(diagnostics, "warning", "shot_count_over",
-                      f"分镜块 {index} 有 {len(shot_numbers)} 个 shot（规范 1–2）", index)
+                      f"Shot block {index} has {len(shot_numbers)} shots (spec: 1-2)", index)
         if trow is not None and trow.get("shot_count") is not None \
                 and shot_numbers and trow["shot_count"] != len(shot_numbers):
             _diagnose(diagnostics, "error", "shot_count_table_mismatch",
-                      f"分镜块 {index} shot 数与切块总表不一致"
-                      f"（{len(shot_numbers)} vs {trow['shot_count']}）", index)
+                      f"Shot block {index} shot count differs from the table "
+                      f"({len(shot_numbers)} vs {trow['shot_count']})", index)
         for m in _CUT_RE.finditer(prompt):
             seconds = int(m.group(1)) * 60 + int(m.group(2))
             ms = int(m.group(3).ljust(3, "0"))
             if ms != 0:
                 _diagnose(diagnostics, "error", "cut_non_integer",
-                          f"分镜块 {index} 切点 {m.group(0)} 非整秒", index)
+                          f"Shot block {index} cut {m.group(0)} is not whole seconds", index)
             elif seconds >= dur_i:
                 _diagnose(diagnostics, "error", "cut_out_of_block",
-                          f"分镜块 {index} 切点 {m.group(0)} 不在块内（时长 {dur_i}s）", index)
+                          f"Shot block {index} cut {m.group(0)} is outside the block (duration {dur_i}s)", index)
         canonical_shots.append({
             "index": index, "duration": dur_i,
             "start": shot["start"], "end": shot["end"],
@@ -462,10 +462,10 @@ def parse_script_doc(text: str) -> dict:
         bblocks = {s["index"] for s in canonical_shots}
         if tblocks != bblocks:
             _diagnose(diagnostics, "error", "count_mismatch",
-                      f"切块总表 {len(tblocks)} 块与分镜块 {len(bblocks)} 块不一致"
-                      f"（仅表有：{sorted(tblocks - bblocks)}；仅块有：{sorted(bblocks - tblocks)}）")
+                      f"Table has {len(tblocks)} blocks vs {len(bblocks)} shot blocks "
+                      f"(table-only: {sorted(tblocks - bblocks)}; blocks-only: {sorted(bblocks - tblocks)})")
     else:
-        _diagnose(diagnostics, "warning", "no_table", "未找到切块总表（跳过交叉校验）")
+        _diagnose(diagnostics, "warning", "no_table", "Table section '## 切块总表' not found (cross-checks skipped)")
     ranges = [(s["index"], s["start"], s["end"]) for s in canonical_shots]
     if any(start is not None for _, start, _ in ranges):
         prev_end = None
@@ -474,30 +474,30 @@ def parse_script_doc(text: str) -> dict:
                 continue
             if prev_end is not None and abs(start - prev_end) > 1e-3:
                 _diagnose(diagnostics, "error", "range_gap",
-                          f"分镜块 {index} 区间断开（上一块收在 {_fmt_ts(prev_end)}，"
-                          f"本块起于 {_fmt_ts(start)}）", index)
+                          f"Shot block {index} range gap (previous block ends at {_fmt_ts(prev_end)}, "
+                          f"this one starts at {_fmt_ts(start)})", index)
             prev_end = end if end is not None else prev_end
         first = next(((s, e) for _, s, e in ranges if s is not None), None)
         if first and abs(first[0]) > 1e-6:
             _diagnose(diagnostics, "warning", "range_not_from_zero",
-                      f"首块起点 {_fmt_ts(first[0])} 非零")
+                      f"First block starts at {_fmt_ts(first[0])}, not zero")
         total = sum(s["duration"] for s in canonical_shots)
         last_end = next((e for _, _, e in reversed(ranges) if e is not None), None)
         if last_end is not None and abs(last_end - total) > 1e-3:
             _diagnose(diagnostics, "error", "range_total_mismatch",
-                      f"末块收在 {_fmt_ts(last_end)}，与总时长 {total:g}s 不符")
+                      f"Last block ends at {_fmt_ts(last_end)}, which does not match the total duration {total:g}s")
 
     shots_sorted = sorted(canonical_shots, key=lambda s: s["index"])
     if not shots_sorted:
-        _diagnose(diagnostics, "error", "no_blocks_parsed", "未解析出任何分镜块")
+        _diagnose(diagnostics, "error", "no_blocks_parsed", "No shot blocks parsed")
     else:
         # 块号连续性（validate.py 硬指标：编号从 1 起、连续）
         indices = sorted(s["index"] for s in canonical_shots)
         if indices != list(range(1, len(indices) + 1)):
             _diagnose(diagnostics, "error", "block_numbering",
-                      f"分镜块编号不连续：{indices[:10]}{'…' if len(indices) > 10 else ''}")
+                      f"Shot block numbering is not contiguous: {indices[:10]}{'…' if len(indices) > 10 else ''}")
     if not title:
-        _diagnose(diagnostics, "warning", "no_title", "未找到一级标题")
+        _diagnose(diagnostics, "warning", "no_title", "No level-1 heading found")
 
     return {
         "title": title,
@@ -603,7 +603,7 @@ async def doc_template_handler(request):
 #: skill 源目录相对本模块位置。SKILL.md 是包体指令，范本.md 必须与
 #: script_template.md 逐字节同步（tests/test_doc_skill.py 守卫）。
 SKILL_REL_PATH = os.path.join("..", "examples", "doc_skill")
-SKILL_FILES = ("SKILL.md", "范本.md")
+SKILL_FILES = ("SKILL.md", "template.md")
 #: zip 内顶层目录（skill 平台导入按目录识别）。
 SKILL_TOP_DIR = "lk3-script-doc"
 SKILL_DOWNLOAD_NAME = "lk3-script-doc.zip"

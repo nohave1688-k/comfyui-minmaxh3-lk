@@ -272,6 +272,74 @@ try:
     ])
     check("静音链: 全缺失静音行不擦指针(下游仍拿 a)", chain[2].get("refs_source") == "inherit"
           and len(chain[2]["images"]) == 1 and chain[2]["images"][0] is _img_pool["a"])
+
+    # ---- refs_mode 语义（2026-12-07：跟随主镜/跟随上一镜/独立）----
+    # 30) main=跟随主镜：主镜=台上首个带参考行；主镜**之前**的 main 行也拿到
+    #     它（循环前预扫+预载，顺序无关），张量与主镜行 own 同对象（只载一次）。
+    _load_calls = []
+    def _counting_load(name):
+        _load_calls.append(str(name))
+        return _img_pool.get(str(name)[:1])
+    gh_nodes._load_image_file = _counting_load
+    chain = matrix_shots([
+        dict(CONTENT_B, refs_mode="main"),                         # 主镜之前的 main 行
+        dict(CONTENT_A, images=["a.png"]),                         # 主镜（首个带参考）
+        dict(CONTENT_B, prompt="主镜后。", refs_mode="main"),       # 主镜之后的 main 行
+    ])
+    check("main: 主镜前的行也拿到主镜参考", chain[0].get("refs_source") == "inherit"
+          and chain[0]["images"][0] is _img_pool["a"])
+    check("main: 主镜行自身 own(不从自己继承)", chain[1].get("refs_source") == "own"
+          and chain[1]["images"][0] is _img_pool["a"])
+    check("main: 主镜后同行拿到同一批张量", chain[2].get("refs_source") == "inherit"
+          and chain[2]["images"][0] is chain[1]["images"][0])
+    check("main: 主镜媒体只加载一次(预载复用)", _load_calls.count("a.png") == 1)
+    # 31) main 行不被中段 own 声明截断（与 prev 的本质差异；主镜恒为首声明）
+    chain = matrix_shots([
+        dict(CONTENT_A, images=["a.png"]),
+        dict(CONTENT_B, prompt="中段新场景。", images=["b.png"]),   # 中段声明：只服务 prev
+        dict(CONTENT_A, prompt="main 行。", refs_mode="main"),
+        dict(CONTENT_A, prompt="prev 行。", refs_mode="prev"),
+    ])
+    check("main: 中段声明不截断(仍拿主镜 a)", chain[2]["images"][0] is _img_pool["a"])
+    check("prev: 中段声明被跟随(拿 b)", chain[3]["images"][0] is _img_pool["b"])
+    # 32) 静音主镜：声明保留名参与主镜预扫，main 行拿到静音行原参考
+    chain = matrix_shots([
+        dict(CONTENT_A, images=["a.png"], muted=True),
+        dict(CONTENT_B, refs_mode="main"),
+    ])
+    check("main: 静音主镜声明保留服务 main 行", chain[1].get("refs_source") == "inherit"
+          and chain[1]["images"][0] is _img_pool["a"])
+    # 33) 台上无声明者 → main 回落上游链指针（与 prev 同一上游）
+    chain = matrix_shots([dict(CONTENT_B, refs_mode="main"),
+                          dict(CONTENT_A, prompt="prev。", refs_mode="prev")],
+                         group_in=[{"duration": 3, "prompt": "上游", "images": [_img_pool["c"]]}])
+    check("main: 台上无声明者回落上游链", chain[0]["images"][0] is _img_pool["c"]
+          and chain[1]["images"][0] is _img_pool["c"])
+    # 34) 旧画布迁移（py 兜底）：refs_mode 缺席时 inherit_refs 映射
+    #     true→prev（与显式 refs_mode="prev" 输出逐位一致）、false/缺席→own
+    rows_legacy = [
+        dict(CONTENT_A, images=["a.png"]),
+        dict(CONTENT_B, inherit_refs=True),                      # 旧「跟随就近」行
+        dict(CONTENT_A, prompt="旧独立。", inherit_refs=False),
+    ]
+    rows_explicit = [
+        dict(CONTENT_A, images=["a.png"]),
+        dict(CONTENT_B, refs_mode="prev"),
+        dict(CONTENT_A, prompt="旧独立。", refs_mode="own"),
+    ]
+    legacy_chain = matrix_shots(rows_legacy)
+    explicit_chain = matrix_shots(rows_explicit)
+    check("迁移: 旧 true 行 ≡ 显式 prev（输出逐位一致）", legacy_chain == explicit_chain)
+    check("迁移: 旧 false/缺席行 → own（独立零重采）",
+          legacy_chain[2].get("refs_source") == "none" and legacy_chain[2]["images"] == [])
+    # 35) 非法 refs_mode → 走 legacy 映射（不炸、不静默换语义）
+    chain = matrix_shots([dict(CONTENT_A, images=["a.png"]),
+                          dict(CONTENT_B, refs_mode="nearest", inherit_refs=True)])
+    check("容错: 非法 refs_mode 按 legacy 映射为 prev", chain[1].get("refs_source") == "inherit"
+          and chain[1]["images"][0] is _img_pool["a"])
+    chain = matrix_shots([dict(CONTENT_A, images=["a.png"]),
+                          dict(CONTENT_B, refs_mode=None, inherit_refs=False)])
+    check("容错: refs_mode=None 按 legacy 映射为 own", chain[1].get("refs_source") == "none")
 finally:
     gh_nodes._load_image_file = _orig_load_image
 

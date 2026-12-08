@@ -230,6 +230,22 @@ LKH3Shot / LKH3ShotGroup ×N ─分镜序列─▶ LKH3Composer ─segments─�
   不带 scheme/端口/路径/userinfo 的写法一律不认）。名单内主机可用明文 http 与
   任意端口（本地推理服务多为明文 http）；scheme 仍限 http/https。这是机器主人
   的知情逃生口——风险自负，改完重启 ComfyUI 生效。
+- **pi-H3 少步蒸馏适配器（`pi_flow` 调度档）**：斯坦福+Luma 的 pi-H3 1.5
+  （pi-Flow v2 蒸馏，2/4 步，轨迹近直线）已做成包内原生兼容——**零 piFlow 包
+  依赖**（调度公式与 diffusers→comfy 适配器键映射自带，与官方 `Load LakonLab
+  Adapter` 行为逐位等价，见 `gh/adapter.py`）。用法：①上游 UNETLoader 换
+  `minimax_h3_fl2va_pruned_int8_convrot.safetensors`（适配器对该基模训练）；
+  ②分镜台 LoRA 行加 `pi_h3_1_5_4step_adapter.safetensors`（可与风格 LoRA
+  共存，按行序应用）；③一跑引导与二跑精修的调度都选 `pi_flow`、采样器选
+  `euler`（pi_flow 档强制走 comfy 原生 FLOW_AV 路由，与 `dual_clock_euler`
+  不配对时自动翻转并告警）；④精修 base/coarse 建议 `4/2`（pi-H3 网格
+  `[1.0, 0.968, 0.9, 0.667, 0]` 的截尾 = 适配器自己的训练步位，重绘幅度
+  口径与 T8 完全一致）。调度换档 = spec 换键：T8 与 pi-H3 配方可逐镜共存
+  于同一束，切换不破坏存量缓存。步数不在 {2,4} 可跑但质量不保证（软提示）。
+  DWD 适配器（含 `dwd_*` 键）与量化适配器明确报错指路（需专用解码链，二期）。
+  pi-H3 对短/松散 prompt 明显劣化——喂台本真实 spec（MiniMax 官方长文格式）。
+  稀疏注意力（Sol-Attn/Spark）未接：comfy 内置 `Model Sparse Attention`
+  节点缺内核时自动全程 dense，画质无混淆项，纯步数收益不受影响。
 
 ## 安装
 

@@ -187,7 +187,7 @@ def _load_model(model_name: str, precision: str) -> _CachedModel:
     contract = EXPECTED_STATE_CONTRACT
     if len(state) != len(contract) or set(state) != set(contract):
         raise ValueError(
-            f"{model_name} 不是本节点支持的 24 通道学习型重采样检查点 "
+            f"{model_name} is not a 24-channel learned-resampler checkpoint supported by this node "
             f"(keys={len(state)}, expected={len(contract)})"
         )
     model = MiniMaxH3LearnedResizer3D()
@@ -297,7 +297,7 @@ DEFAULT_CHUNK_WINDOW = 96  # ≈324 实帧，仍在检查点训练 clip 长度�
 # 每窗喂入窗首之前至多这么多帧真实内容（输出侧裁掉），消化 (5,1,1) 时序卷积
 # 栈在零填充边界上的污染——VAE 时序协议同样用 overlap 上下文而非裸切。
 _CONTEXT_FRAMES = 8
-_CHUNK_MODE_LABELS = {"segments": "按分镜", "fixed": "固定窗口", "whole": "整片"}
+_CHUNK_MODE_LABELS = {"segments": "per-segment", "fixed": "fixed window", "whole": "whole film"}
 
 
 def _forward_chunk_plan(total_t, layout, mode, window):
@@ -359,14 +359,14 @@ def _forward_chunk_plan(total_t, layout, mode, window):
             if (healed[-1][1] == total_t
                     and all(e - s > 0 for s, e in healed)):
                 logging.info(
-                    "[LKH3] 分批放大：lk_layout 为含续接头窗口（Σ%d vs 张量 %d，携带 %d 段"
-                    "×%d）——已重推导真实分段", total_t + _diff, total_t, _carried, CARRY_TOKENS,
+                    "[LKH3] batch upscale: lk_layout has carry-head windows (sum %d vs tensor %d, carrying %d "
+                    "x%d) — real segments re-derived", total_t + _diff, total_t, _carried, CARRY_TOKENS,
                 )
                 return healed, "segments"
         # 布局漂移（过期 layout / 非本包 latent）：回退固定窗口，别让长片炸显存。
         # 回退事实记入 report["chunks"]["effective_mode"/"fallback"]。
         logging.warning(
-            "[LKH3] 分批放大：lk_layout 与潜空间长度不一致（T=%d），回退固定窗口 %d",
+            "[LKH3] batch upscale: lk_layout does not match the latent length (T=%d); falling back to fixed window %d",
             total_t, window,
         )
     return [(first, min(first + window, total_t)) for first in range(0, total_t, window)], "fixed"
@@ -408,7 +408,7 @@ def learned_upscale_h3_av_latent(
     scale_by_f = float(scale_by)
     if not math.isfinite(scale_by_f):
         logging.warning(
-            "[LKH3] 学习型放大：scale_by 非有限数值（%r），回退默认 1.5", scale_by,
+            "[LKH3] learned upscale: scale_by is non-finite (%r); falling back to the default 1.5", scale_by,
         )
         scale_by_f = 1.5
     scale = min(4.0, max(1.0, scale_by_f))
@@ -438,8 +438,8 @@ def learned_upscale_h3_av_latent(
     # achieved_anisotropy 是 |两轴倍率比-1|（0.05 = 偏差 5%）——T8 同款阈值。
     if achieved_anisotropy > 0.05:
         logging.warning(
-            "[LKH3] 学习型放大各向异性 %.1f%% 超过 5%%（画幅过极端，单轴倍率已偏离"
-            "检查点训练域）——可能出现横向纹理伪影", achieved_anisotropy * 100,
+            "[LKH3] learned upscale anisotropy %.1f%% exceeds 5%% (extreme canvas; a single-axis factor has left the "
+            "checkpoint's training domain) — horizontal texture artifacts possible", achieved_anisotropy * 100,
         )
 
     if (src_h, src_w) == (tgt_latent_h, tgt_latent_w):
@@ -464,8 +464,8 @@ def learned_upscale_h3_av_latent(
     # 真正的源头（上游采样/放大），而不是误报成"放大器产生了 NaN"。
     if not torch.isfinite(video).all():
         raise ValueError(
-            "学习型放大的输入视频潜空间含 NaN/Inf——上游采样/放大输出已损坏，"
-            "请检查上游（一跑采样 / AV潜空间放大）而不是放大器。"
+            "The learned upscaler's input video latent contains NaN/Inf — the upstream sampling/upscale output is corrupt; "
+            "check the upstream (first-pass sampling / AV latent upscale), not the upscaler."
         )
     entry = _load_model(model_name, precision)
     device = comfy.model_management.get_torch_device()
@@ -550,7 +550,7 @@ def learned_upscale_h3_av_latent(
                         chunk = chunk[:, :, context:]
                     if not torch.isfinite(chunk).all():
                         raise RuntimeError(
-                            f"学习型放大器产生了 NaN/Inf 输出（窗 {order + 1}/{len(spans)}）"
+                            f"The learned upscaler produced NaN/Inf output (window {order + 1}/{len(spans)})"
                         )
                     if cache_up and key12:
                         bundle_mod.save_upscale_chunk(bundle_dir, order, key12, chunk)
@@ -641,13 +641,13 @@ def learned_upscale_h3_av_latent(
     }
     label = _CHUNK_MODE_LABELS.get(effective_mode, effective_mode)
     if effective_mode != chunk_mode:
-        label += f"（请求{_CHUNK_MODE_LABELS.get(chunk_mode, chunk_mode)}，已回退）"
+        label += f" (requested {_CHUNK_MODE_LABELS.get(chunk_mode, chunk_mode)}, fell back)"
     peak_note = ""
     if peak_gib is not None:
         peak_note = f" 峰值显存={peak_gib:.2f}GiB"
     logging.info(
-        "[LKH3] 学习型放大(dense): latent %dx%d ×%.3f→%dx%d (HxW) 嵌入σ=%.3f"
-        " | 目标画布 %dx%d (WxH) | 分批=%s %d 窗%s 耗时=%.1fs",
+        "[LKH3] learned upscale (dense): latent %dx%d x%.3f->%dx%d (HxW) embed sigma=%.3f"
+        " | target canvas %dx%d (WxH) | batching=%s %d window(s)%s took=%.1fs",
         src_h, src_w, scale, tgt_latent_h, tgt_latent_w, effective_scale, tgt_w, tgt_h,
         label, len(spans), peak_note, elapsed,
     )

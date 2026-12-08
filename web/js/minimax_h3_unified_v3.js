@@ -134,10 +134,33 @@ const DOM_TRANSLATIONS = {
     "·muted": "·静音",
     "Duration (seconds, 1-15)": "时长（秒，1-15）",
     "Audio reference mode (Follow composer = use the composer node's global setting)": "音频参考模式（跟随编排 = 沿用编排节点的全局设置）",
-    "Follow nearest": "跟随就近",
-    "Reference inheritance: Follow nearest = when this shot has no refs of its own, automatically reuse the nearest shot on the chain that declares refs (incl. upstream shot groups / standalone); Standalone = only this shot's own uploads. Old canvases default to Standalone (upgrade keeps existing output); switching to \u201cFollow nearest\u201d turns it on explicitly.":
-        "参考继承：跟随就近 = 本镜未上传参考时自动沿用链上最近声明参考的镜（含上游分镜组/散点）；独立 = 只用本镜自己上传的参考。旧画布的行缺省为独立（升级不改动既有出片），切到「跟随就近」即显式开启。",
-    "Reference inheritance": "参考继承",
+    "Reference mode": "参考模式",
+    "Follow main shot": "跟随主镜",
+    "Follow previous shot": "跟随上一镜",
+    "Main shot": "主镜",
+    "inherited from the upstream chain": "继承自上游链",
+    "This shot has its own refs — standalone (own refs always win). Delete all of them to bring back the follow mode.":
+        "本镜已有自有参考——独立（自有参考优先于一切模式）。删光全部自有参考后恢复跟随模式。",
+    "Reference mode: Follow main shot = reuse the board's first shot that declares refs (shown on tiles and here). Follow previous shot = reuse the nearest preceding shot that declares refs (skips refless shots — relink one row straight to any earlier declarer). Standalone = only this shot's own uploads. Old canvases: \u201cfollow nearest\u201d rows map to Follow previous shot bit-for-bit (upgrade resamples nothing); new shots default to Follow main shot.":
+        "参考模式：跟随主镜 = 沿用台上第一个声明参考的镜（卡片与弹窗均明示当前主镜）。跟随上一镜 = 沿用前方最近声明参考的镜（跳过无参考行——单行重锚直达任意前置声明者）。独立 = 只用本镜自己上传的参考。旧画布：「跟随就近」行逐位映射为「跟随上一镜」（升级零重采）；新行默认「跟随主镜」。",
+    "Adopt all as this shot's refs": "全部接管为本镜参考",
+    "Copy the whole inherited set into this shot's own refs (file names only — nothing re-uploads). The shot then reads standalone; shots following the main shot are untouched.":
+        "整个继承集拷入本镜自有参考（只拷文件名——零重传）。本镜随即按独立显示；跟随主镜的镜不受影响。",
+    "Replace this inherited item: pick a file — the whole inherited set is adopted into this shot with just this item swapped (no re-upload of the rest; the shot then reads standalone, shots following the main shot are untouched)":
+        "换此继承项：先选文件——整个继承集拷入本镜、仅替换这一项（其余零重传；本镜随即按独立显示，跟随主镜的镜不受影响）",
+    "from upstream": "来自上游",
+    "Upstream wired shot declares refs (tensor names invisible to the panel) — inheritance is live at queue time, per-item adopt is unavailable here.":
+        "上游散点镜已接线声明参考（张量文件名前端不可见）——队列时继承照常生效，此处接管不可用。",
+    "Some wired sources are tensor-only (their names are invisible here) — the queue inherits them too; they are not shown in this list.":
+        "部分连线源是纯张量（文件名前端不可见）——队列时同样会继承，此处未列出。",
+    "No ref source found on the board or the upstream chain — this shot queues with no refs.":
+        "台上与上游链均无可继承的参考——本镜出片时无参考。",
+    "Make following shots follow this one": "让后续镜跟随本镜",
+    "Scene re-anchor: following shots that have no refs of their own (up to the next shot with refs) switch to Follow previous shot, so they follow this shot's refs. Explicit action by design — main-shot followers are never auto-captured. Each switched shot resamples once; rows after the next declarer are untouched.":
+        "换场重锚：后续无自有参考的镜（到下一个带参考的镜为止）切为「跟随上一镜」，从而跟随本镜的参考。显式动作是设计使然——跟随主镜的镜绝不被自动捕获。每个被切换的镜重采一次；下一声明源之后的行不受波及。",
+    "Switch": "切换",
+    "following refless shot(s) to Follow previous shot? Each switched shot resamples once; shots after the next shot with refs stay on their mode.":
+        "个后续无参考镜切为「跟随上一镜」？每个被切换的镜重采一次；下一带参考镜之后的行保持原模式。",
     "This shot's prompt (appended after the film-wide prompt)…": "本镜提示词（叠加在全片提示词之后）…",
     "LoRA list not loaded yet (becomes available automatically)": "LoRA 列表未加载（稍后自动可用）",
     "Click to preview": "点击预览",
@@ -161,7 +184,6 @@ const DOM_TRANSLATIONS = {
     "Duration -1s (this shot resamples once)": "时长 -1s（本镜重采一次）",
     "Duration +1s (this shot resamples once)": "时长 +1s（本镜重采一次）",
     "(empty shot — fill a prompt or upload refs to join the queue)": "（空镜——填提示词或上传参考后参与队列）",
-    "(no own refs · follow nearest)": "（无自有参考 · 跟随就近）",
     "(no reference media)": "（无参考媒体）",
     "Mute (soft delete): queued as a 1-second empty shot, original content kept. With anchor continuation only this shot's cache changes; with chained continuation later shots cascade-resample":
         "静音（软删除）：队列时以 1 秒空镜占位，原内容保留。锚点续接下缓存只在本镜变；链式续接下其后镜级联重采",
@@ -299,17 +321,12 @@ const DOM_TRANSLATIONS = {
 };
 
 function currentLocale() {
+    // Locale comes ONLY from ComfyUI's own language setting (Manager review
+    // round 3): browser-language sniffing (navigator.language/localStorage/
+    // document lang) is intentionally not consulted - unset setting = EN.
     const candidates = [
         app?.ui?.settings?.getSettingValue?.("Comfy.Locale"),
         app?.ui?.settings?.getSettingValue?.("Comfy.Language"),
-        document.documentElement?.lang,
-        document.body?.dataset?.locale,
-        document.body?.dataset?.language,
-        localStorage.getItem("Comfy.Settings.Language"),
-        localStorage.getItem("Comfy.Settings.language"),
-        localStorage.getItem("language"),
-        localStorage.getItem("locale"),
-        navigator.language,
     ];
     return candidates.find(value => typeof value === "string" && value.trim())?.toLowerCase() || "en";
 }
@@ -452,6 +469,41 @@ async function uploadFile(file, subfolder = "") {
     if (!response.ok) throw new Error(`Upload failed: ${response.status}`);
     const result = await response.json();
     return [result.subfolder, result.name].filter(Boolean).join("/");
+}
+
+// ── 移动端安全选档（2026-12-08 用户实机报障：手机访问 webui 时卡片上传
+// 相册/文件都不成功）────────────────────────────────────────────────
+// 病灶 = 游离（未挂 DOM）的 <input type=file>：iOS Safari/移动 Chrome 对
+// 「不在 DOM 里的 input.click()」经常直接不开选图器，且游离元素可能在用户
+// 选图前被 GC（change 永不触发）——桌面 Chrome 对两者都宽容，故只在移动端
+// 显形。正解 = 挂 body + 屏外定位（不用 display:none——旧版 iOS 对它同样
+// 拒开）；change/cancel（cancel 为较新事件）后即移除；cancel 不触发的旧
+// 浏览器靠「下次选档清上一个」兜底——任一时刻至多残留一个 1px 屏外节点。
+let lkmtxPickFileLast = null;
+function lkmtxPickFile(accept, onFile) {
+    lkmtxPickFileLast?.remove();
+    const input = document.createElement("input");
+    input.type = "file";
+    if (accept) input.accept = accept;
+    input.style.position = "fixed";
+    input.style.left = "-10000px";
+    input.style.top = "0";
+    input.style.width = "1px";
+    input.style.height = "1px";
+    input.style.opacity = "0";
+    const cleanup = () => {
+        input.remove();
+        if (lkmtxPickFileLast === input) lkmtxPickFileLast = null;
+    };
+    input.addEventListener("change", () => {
+        const file = input.files?.[0];
+        cleanup();
+        if (file) onFile(file);
+    });
+    input.addEventListener("cancel", cleanup);
+    document.body.appendChild(input);
+    lkmtxPickFileLast = input;
+    input.click();
 }
 
 
@@ -713,12 +765,7 @@ function createPanel(node) {
 
     // ── media uploads (same POST /upload/image endpoint as LoadImage) ────────
     function uploadSegment(seg, kind) {
-        const input = document.createElement("input");
-        input.type = "file";
-        input.accept = kind === "video" ? "video/*" : kind === "audio" ? "audio/*" : "image/*";
-        input.onchange = async () => {
-            const file = input.files?.[0];
-            if (!file) return;
+        lkmtxPickFile(kind === "video" ? "video/*" : kind === "audio" ? "audio/*" : "image/*", async (file) => {
             try {
                 const name = await uploadFile(file);
                 if (kind === "first_frame") seg.first_frame = name;
@@ -730,8 +777,7 @@ function createPanel(node) {
             } catch (error) {
                 console.error("[MiniMax H3 Integration] segment upload failed:", error);
             }
-        };
-        input.click();
+        });
     }
 
     // ── prompt tag insertion into the native multiline widget ────────────────
@@ -2379,6 +2425,55 @@ function ensureGroupPanelStyle() {
 let lkgrpNumbering = { stamp: 0, baseByNode: new Map(), activeNodes: new Set() };
 let lkgrpNumberingPending = null;   // 闸命中后的补偿重算定时器（合并不丢最后一次）
 
+// 单节点参与统计（2026-12-07 自 lkgrpRefreshNumbering 上提为模块级单一事实
+// 源）：count=参与镜数（与后端 execute 口径逐字对应），duration=参与镜时长
+// 合计（静音 stub = 1s = 后端 MIN_DURATION，行值已由面板 normalizeRow 钳
+// 1-15），muted=静音参与镜数。编号引擎取 .count；矩阵头部统计沿链汇总全部。
+function lkgrpParticipatingStats(node) {
+    if (node.type === "LKH3Shot") {
+        const w = (node.widgets || []).find(w2 => w2.name === "duration");
+        const d = Math.round(Number(w?.value));
+        return { count: 1, duration: Number.isFinite(d) ? Math.max(1, Math.min(15, d)) : 5, muted: 0 };
+    }
+    if (node.type === "LKH3ShotMatrix") {
+        const st = node.properties?.["gh_h3_matrix_state"];
+        let count = 0, duration = 0, muted = 0;
+        (st?.shots || []).forEach((s) => {
+            // 矩阵口径 = 后端 execute 逐字对应：有内容即参与（静音镜以
+            // 1 秒空镜 stub 占位），空行透明。
+            const content = String(s.prompt || "").trim() ||
+                (s.images || []).length || (s.videos || []).length ||
+                (s.audios || []).length || s.first_frame || s.last_frame;
+            if (!content) return;
+            count += 1;
+            if (s.muted === true) { muted += 1; duration += 1; }
+            else {
+                const d = Math.round(Number(s.duration));
+                duration += Number.isFinite(d) ? Math.max(1, Math.min(15, d)) : 5;
+            }
+        });
+        return { count, duration, muted };
+    }
+    if (node.type === "LKH3ShotGroup") {
+        const st = node.properties?.["gh_h3_group_state"];
+        let count = 0, duration = 0, muted = 0;
+        (st?.shots || []).forEach((s, i) => {
+            // 与后端展平口径一致：主镜卡（首卡）只看内容不看 enabled
+            // （主镜 enabled 恒为 true，空主镜不参与）；弹出镜看
+            // enabled/内容。
+            const content = String(s.prompt || "").trim() ||
+                (s.images || []).length || (s.videos || []).length ||
+                (s.audios || []).length || s.first_frame || s.last_frame;
+            if (i === 0 ? !content : !(s.enabled || content)) return;
+            count += 1;
+            const d = Math.round(Number(s.duration));
+            duration += Number.isFinite(d) ? Math.max(1, Math.min(15, d)) : 5;
+        });
+        return { count, duration, muted };
+    }
+    return { count: 0, duration: 0, muted: 0 };
+}
+
 function lkgrpRefreshNumbering() {
     // 防重入闸：多面板同图时每个 watchdog 都会触发全图遍历——200ms 内的
     // 重复触发合并为一次（stamp 本为此而设，此前是死代码）。闸命中不再裸
@@ -2405,37 +2500,7 @@ function lkgrpRefreshNumbering() {
         const link = typeof links.get === "function" ? links.get(linkId) : links[linkId];
         return link ? app.graph.getNodeById(link.origin_id) : null;
     };
-    const participating = (node) => {
-        if (node.type === "LKH3Shot") return 1;
-        if (node.type === "LKH3ShotMatrix") {
-            const st = node.properties?.["gh_h3_matrix_state"];
-            let count = 0;
-            (st?.shots || []).forEach((s) => {
-                // 矩阵口径 = 后端 execute 逐字对应：有内容即参与（静音镜以
-                // 1 秒空镜 stub 占位），空行透明。
-                const content = String(s.prompt || "").trim() ||
-                    (s.images || []).length || (s.videos || []).length ||
-                    (s.audios || []).length || s.first_frame || s.last_frame;
-                if (content) count += 1;
-            });
-            return count;
-        }
-        if (node.type === "LKH3ShotGroup") {
-            const st = node.properties?.["gh_h3_group_state"];
-            let count = 0;
-            (st?.shots || []).forEach((s, i) => {
-                // 与后端展平口径一致：主镜卡（首卡）只看内容不看 enabled
-                // （主镜 enabled 恒为 true，空主镜不参与）；弹出镜看
-                // enabled/内容。
-                const content = String(s.prompt || "").trim() ||
-                    (s.images || []).length || (s.videos || []).length ||
-                    (s.audios || []).length || s.first_frame || s.last_frame;
-                if (i === 0 ? !!content : (s.enabled || !!content)) count += 1;
-            });
-            return count;
-        }
-        return 0;
-    };
+    const participating = (node) => lkgrpParticipatingStats(node).count;
     for (const composer of composers) {
         // 分镜序列口支持多连线（分支扩展）：每条入线是一条链，按连线顺序
         // 依次展平编号。Composer 入口名 shot_group_chain，组/散点 group_in。
@@ -2933,11 +2998,7 @@ function createGroupPanel(node) {
                 for (const [label, accept, target] of pickers) {
                     const btn = el("button", "lkgrp-chip", label);
                     btn.addEventListener("click", () => {
-                        const input = document.createElement("input");
-                        input.type = "file"; input.accept = accept;
-                        input.addEventListener("change", async () => {
-                            const file = input.files?.[0];
-                            if (!file) return;
+                        lkmtxPickFile(accept, async (file) => {
                             try {
                                 const name = await uploadFile(file);
                                 if (target === "first") shot.first_frame = name;
@@ -2948,7 +3009,6 @@ function createGroupPanel(node) {
                                 console.warn("[MiniMax H3 Integration] Upload failed:", error);
                             }
                         });
-                        input.click();
                     });
                     pickerRow.appendChild(btn);
                 }
@@ -3395,6 +3455,22 @@ function lkmtxOpenPreview(name, kind) {
     document.body.appendChild(lkmtxPreviewEl);
 }
 
+// 连线源节点的文件名提取：上传类加载节点（LoadImage/LoadImageOutput/VHS
+// 路径加载器/Upload 音视频）的「像文件名的字符串 widget」即输入目录名——
+// 判据 = 非空字符串且含 "."（模式 combo 如 "fixed" 无点天然排除）；文本类
+// widget（prompt/JSON 状态串）按名排除，防提示词句点/JSON 内容假阳性。
+// 提不出名字的张量源（VAEDecode 等）返回 null——上游保持 unnamed 屏障。
+function lkmtxSourceFileName(node) {
+    const deny = new Set(["prompt", "shot_json", "group_json", "matrix_json",
+        "segments_json", "import_state", "text"]);
+    for (const w of (node.widgets || [])) {
+        if (deny.has(w.name)) continue;
+        const v = w.value;
+        if (typeof v === "string" && v.length > 0 && v.includes(".")) return v;
+    }
+    return null;
+}
+
 function lkmtxUpstreamDeclared(node, depth, visited) {
     depth = depth || 0;
     visited = visited || new Set();
@@ -3411,17 +3487,58 @@ function lkmtxUpstreamDeclared(node, depth, visited) {
     if (up.type === "LKH3ShotGroup") {
         const rows = up.properties?.["gh_h3_group_state"]?.shots || [];
         for (let j = rows.length - 1; j >= 0; j--) {
-            if ((rows[j].images || []).length) { ownDecl = { images: rows[j].images.slice() }; break; }
+            if ((rows[j].images || []).length || (rows[j].videos || []).length || (rows[j].audios || []).length) {
+                ownDecl = { images: (rows[j].images || []).slice(),
+                            videos: (rows[j].videos || []).slice(),
+                            audios: (rows[j].audios || []).slice() };
+                break;
+            }
         }
     } else if (up.type === "LKH3ShotMatrix") {
         const rows = up.properties?.["gh_h3_matrix_state"]?.shots || [];
         for (let j = rows.length - 1; j >= 0; j--) {
-            if ((rows[j].images || []).length) { ownDecl = { images: rows[j].images.slice() }; break; }
+            if ((rows[j].images || []).length || (rows[j].videos || []).length || (rows[j].audios || []).length) {
+                ownDecl = { images: (rows[j].images || []).slice(),
+                            videos: (rows[j].videos || []).slice(),
+                            audios: (rows[j].audios || []).slice() };
+                break;
+            }
         }
     } else if (up.type === "LKH3Shot") {
-        // 散点参考是链接张量：声明成立但文件名前端不可见
-        const wired = (up.inputs || []).some(i => (i.name || "").startsWith("ref_") && i.link != null);
-        if (wired) ownDecl = { images: [] };
+        // 散点参考是连线张量：后端继承照常生效（链上 dict 携带张量，矩阵
+        // main/prev 两模式都会拿到）。显示/接管需要文件名——沿 ref_* 连线
+        // 向上追源节点：LoadImage 类上传节点的 widget 值就是输入目录文件名
+        // （与矩阵按名加载同命名空间，预览可见且可接管/⇄）；提不出名字的
+        // 张量源（VAEDecode 等）保持 unnamed 屏障（继承生效但不可接管）。
+        // 同名去重（Set，按类型各自去重）：同一文件接多个 ref 座 / 前端
+        // socket 重复条目时显示只出一次——队列张量仍按全部接线继承（后端
+        // 语义不变），显示口径 = 「有哪些参考」而非「占了几路」。
+        const seen = { image: new Set(), video: new Set(), audio: new Set() };
+        const images = [], videos = [], audios = [];
+        let anyUnnamed = false;
+        let wired = false;
+        for (const inp of (up.inputs || [])) {
+            const iname = inp.name || "";
+            if (!iname.startsWith("ref_")) continue;
+            if (inp.link == null) continue;
+            wired = true;
+            const lk = typeof links.get === "function" ? links.get(inp.link) : links[inp.link];
+            const srcNode = lk ? app.graph.getNodeById(lk.origin_id) : null;
+            const fileName = srcNode ? lkmtxSourceFileName(srcNode) : null;
+            if (!fileName) { anyUnnamed = true; continue; }
+            if (iname.startsWith("ref_image_")) {
+                if (!seen.image.has(fileName)) { seen.image.add(fileName); images.push(fileName); }
+            } else if (iname.startsWith("ref_video_")) {
+                if (!seen.video.has(fileName)) { seen.video.add(fileName); videos.push(fileName); }
+            } else if (iname.startsWith("ref_audio_")) {
+                if (!seen.audio.has(fileName)) { seen.audio.add(fileName); audios.push(fileName); }
+            }
+        }
+        if (images.length || videos.length || audios.length) {
+            ownDecl = { images, videos, audios, unnamed: anyUnnamed };
+        } else if (wired) {
+            ownDecl = { images: [], videos: [], audios: [], unnamed: true };
+        }
     }
     return ownDecl || upstreamOfUp;
 }
@@ -3444,7 +3561,7 @@ function createMatrixPanel(node) {
     const defaultShot = () => ({
         duration: 5, prompt: "", audio_mode: "", loras: [],
         images: [], videos: [], audios: [], first_frame: "", last_frame: "",
-        muted: false, inherit_refs: true,
+        muted: false, refs_mode: "main", // 跟随主镜（2026-12-07：main/prev/own 三态）
     });
     let shots = [defaultShot()];
     let upstreamDeclared = null;   // 上游链最近声明（render 时递归解析）
@@ -3476,7 +3593,17 @@ function createMatrixPanel(node) {
     let panelWidget = null;
     let editorEl = null; // 弹窗 overlay（打开中才有）；restore 时强制关闭
 
-    const snapshot = () => JSON.parse(JSON.stringify({ shots }));
+    // snapshot 在 payload 边界统一注入旧字段 shadow（见函数内注释）；
+    // 活数组行对象只存 refs_mode 单一事实源。
+    const snapshot = () => JSON.parse(JSON.stringify({
+        shots: shots.map(row => ({
+            ...row,
+            // 旧字段 shadow（向后兼容通道）：refs_mode 是唯一事实源，payload
+            // 边界统一派生 inherit_refs——陈旧 JS/旧 py 读到时按最近似旧语义
+            // 行为（main/prev→跟随，own→独立）。活数组内不存该字段，双源零漂移。
+            inherit_refs: (row.refs_mode || "main") !== "own" ? true : undefined,
+        })),
+    }));
 
     // clamp/normalizeRow 提升到面板闭包层（原在 parseMatrixState 内）：文档导入
     // 面板的受控写入口 setShots 复用同一收敛路径——面板外写入与面板内编辑
@@ -3519,13 +3646,15 @@ function createMatrixPanel(node) {
             first_frame: String(row.first_frame || "").trim(),
             last_frame: String(row.last_frame || "").trim(),
             muted: !!row.muted,
-            // 字段缺失保持缺失（undefined）＝继承关闭——旧画布升级零重采；
-            // 显式值才生效（新行由 defaultShot 写入 true）。JSON.stringify
-            // 会自然丢弃 undefined，双镜像不会凭空造出字段。
-            // 严格布尔（R1 深审）：后端是 `is True` 判定——数字 1/字符串
-            // "true" 宽松归一会让 tile 预览显示「跟随就近」而后端按独立跑。
-            inherit_refs: row.inherit_refs === true
-                ? true : (row.inherit_refs === undefined ? undefined : false),
+            // 参考模式（2026-12-07）：main=跟随主镜（台上首个带参考行）/
+            // prev=跟随上一镜（向前最近带参考行）/own=独立。迁移（py golden
+            // 同款映射，双保险纵深）：refs_mode 缺席/非法时按旧 inherit_refs
+            // 映射——true→prev（旧「跟随就近」逐位等价）、缺席/false→own。
+            // 升级零重采；inherit_refs 旧字段不再入活数组（snapshot 在
+            // payload 边界统一派生 shadow，见上）。
+            refs_mode: ["main", "prev", "own"].includes(row.refs_mode)
+                ? row.refs_mode
+                : (row.inherit_refs === true ? "prev" : "own"),
         };
     };
     const parseMatrixState = (strict) => {
@@ -3594,23 +3723,49 @@ function createMatrixPanel(node) {
         shot.first_frame || shot.last_frame,
     );
 
-    // 「跟随就近」的 tile 级预解析：从本行向前找最近声明参考的行。与后端
-    // declared 指针逐字对应——静音行声明保留、独立行有上传同样声明、
-    // 视频/音频-only 的声明也截断指针（其后行的继承图片为空）。上游链
-    // （分镜组/散点）的声明前端不可见：面板内找不到声明者时回落占位，
-    // 该情形后端会继承上游参考（tile 显示滞后于真实条件化，属已知边界）。
-    const nearestDeclaredImages = (index) => {
-        for (let j = index - 1; j >= 0; j--) {
-            const s = shots[j];
-            if ((s.images || []).length || (s.videos || []).length || (s.audios || []).length) {
-                return { images: s.images || [], from: j + 1 };
+    // 参考模式派生口径（与后端 refs_mode 解析逐字对应）：own 参考优先于
+    // 一切模式（auto-独立），refs_mode 是「无自有参考时的兜底偏好」。
+    const shotOwnRefs = (s) => Boolean((s.images || []).length
+        || (s.videos || []).length || (s.audios || []).length);
+    const shotMode = (s) => (s.refs_mode === "prev" || s.refs_mode === "own") ? s.refs_mode : "main";
+    // 显示口径：有自有参考 → 独立（上传即翻）；own 偏好行无参考 → 也是独立。
+    const shotStandalone = (s) => shotOwnRefs(s) || shotMode(s) === "own";
+    // 继承能力 = 无自有参考且偏好跟随（空行 + main/prev 才会拿到继承集）。
+    const shotFollowCapable = (s) => !shotOwnRefs(s) && shotMode(s) !== "own";
+
+    // 参考源解析（tile 预览与编辑弹窗共用，与后端 main/prev 两分支逐字对应）：
+    // main = 台上首个带参考的行（含静音行——声明保留；台上没有 → 上游链回落）；
+    // prev = 向前最近带参考的行（跳过无参考行——隔着空行直取声明者；没有 → 上游链回落）。
+    // 上游散点声明张量名前端不可见 → {unnamed:true} 哨兵：继承生效但接管不可用。
+    // 返回 {images, videos, audios, from, via} 或 null（无名上游时 from="upstream"）。
+    const resolveRefSource = (index, excludeSelf) => {
+        const mode = shotMode(shots[index]);
+        const hasRefs = (s) => (s.images || []).length || (s.videos || []).length || (s.audios || []).length;
+        if (mode === "main") {
+            for (let j = 0; j < shots.length; j++) {
+                if (j === index && excludeSelf) continue;
+                const s = shots[j];
+                if (hasRefs(s)) {
+                    return { images: s.images || [], videos: s.videos || [], audios: s.audios || [],
+                             from: j + 1, via: "main" };
+                }
+            }
+        } else if (mode === "prev") {
+            for (let j = index - 1; j >= 0; j--) {
+                const s = shots[j];
+                if (hasRefs(s)) {
+                    return { images: s.images || [], videos: s.videos || [], audios: s.audios || [],
+                             from: j + 1, via: "prev" };
+                }
             }
         }
-        // 面板内无声明者：回落上游链解析（render 时沿 group_in 递归所得；
-        // 上游散点的链接张量声明文件名不可见 → 空 images → 占位）。
-        if (upstreamDeclared && upstreamDeclared.images.length) {
-            return { images: upstreamDeclared.images, from: "upstream" };
+        if (upstreamDeclared && (upstreamDeclared.images.length
+            || upstreamDeclared.videos.length || upstreamDeclared.audios.length)) {
+            return { images: upstreamDeclared.images, videos: upstreamDeclared.videos,
+                     audios: upstreamDeclared.audios, from: "upstream", via: mode,
+                     unnamed: upstreamDeclared.unnamed === true };
         }
+        if (upstreamDeclared && upstreamDeclared.unnamed) return { unnamedOnly: true, via: mode };
         return null;
     };
 
@@ -3693,7 +3848,7 @@ function createMatrixPanel(node) {
     let editorIndex = -1;
     const buildMediaPreview = (shot, index) => {
         // 统一媒体预览位（原首帧槽，🎬 影片图标只是无功能占位）：首帧 > 独立
-        // 参考图（层叠 + ‹› 翻页 + N/M 角标）> 跟随就近行显示继承参考 >
+        // 参考图/视频（层叠 + ‹› 翻页 + N/M 角标）> 跟随模式行显示继承参考 >
         // 🎞 占位。参考缩略自底部条上移至此，多张一眼可见。
         const items = [];
         if (shot.first_frame) items.push({ name: shot.first_frame, tag: t("First frame"), kind: "image" });
@@ -3703,15 +3858,21 @@ function createMatrixPanel(node) {
         if ((shot.videos || []).length) {
             (shot.videos || []).forEach(name => items.push({ name, tag: t("Ref · video"), kind: "video" }));
         }
-        // 跟随就近行（无自有图片且无自有视频——自有视频已上墙）：预解析面板
-        // 内声明指针，把继承到的参考图直接上墙（静音声明行也在源里——与后端
-        // 声明保留一致）。首帧不阻塞图片继承（首尾帧不参与继承，后端同口径）。
-        // 上游链声明前端不可见，找不到时保持 🎞 占位。
+        // 跟随模式行（无自有图片且无自有视频——自有媒体已上墙）：按模式解析
+        // 参考源（main=主镜 / prev=向前最近声明行），把继承到的参考图/视频直接
+        // 上墙（静音声明行也在源里——与后端声明保留一致）。首帧不阻塞继承
+        // （首尾帧不参与继承，后端同口径）。无名上游（散点）与找不到声明者
+        // 时保持 🎞 占位。
         if (!(shot.images || []).length && !(shot.videos || []).length
-            && !shot.muted && shot.inherit_refs === true) {
-            const inh = nearestDeclaredImages(index);
-            if (inh && inh.images.length) {
-                inh.images.forEach(name => items.push({ name, tag: `${t("Inherited from")} ${inh.from}`, kind: "image" }));
+            && !shot.muted && shotFollowCapable(shot)) {
+            const inh = resolveRefSource(index);
+            if (inh && !inh.unnamedOnly) {
+                inh.images.forEach(name => items.push({
+                    name, kind: "image",
+                    tag: `${t("Inherited from")} ${inh.from}` }));
+                inh.videos.forEach(name => items.push({
+                    name, kind: "video",
+                    tag: `${t("Inherited from")} ${inh.from}` }));
             }
         }
         const box = el("div", "lkmtx-thumb lkmtx-mview");
@@ -3852,19 +4013,27 @@ function createMatrixPanel(node) {
         audioSel.addEventListener("change", () => { shot.audio_mode = audioSel.value; scheduleSync(); });
         knobs.appendChild(el("span", "lkmtx-label", t("Audio reference mode")));
         knobs.appendChild(audioSel);
+        // 参考模式三态（2026-12-07）：mode=无自有参考时的兜底偏好；显示派生
+        // ——有自有参考（或 own 偏好）恒显示「独立」并锁定（上传即翻独立，
+        // 删光自有参考后自动回落到原偏好）。main=跟随主镜（台上首个带参考
+        // 的镜，strip/弹窗明示当前主镜是谁）；prev=跟随上一镜（向前最近带
+        // 参考的镜，跳过无参考行——单行重锚直达任意前置声明者）。
+        const ownRefsNow = shotOwnRefs(shot);
         const refSel = el("select", "lkmtx-select");
-        for (const [value, text] of [["inherit", t("Follow nearest")], ["own", t("Standalone")]]) {
+        for (const [value, text] of [["main", t("Follow main shot")], ["prev", t("Follow previous shot")], ["own", t("Standalone")]]) {
             const opt = el("option", undefined, text); opt.value = value;
             refSel.appendChild(opt);
         }
-        refSel.value = shot.inherit_refs === true ? "inherit" : "own";
-        refSel.title = t("Reference inheritance: Follow nearest = when this shot has no refs of its own, automatically reuse the nearest shot on the chain that declares refs (incl. upstream shot groups / standalone); Standalone = only this shot's own uploads. Old canvases default to Standalone (upgrade keeps existing output); switching to \u201cFollow nearest\u201d turns it on explicitly.");
-        refSel.disabled = muted;
+        refSel.value = ownRefsNow ? "own" : shotMode(shot);
+        refSel.title = ownRefsNow
+            ? t("This shot has its own refs — standalone (own refs always win). Delete all of them to bring back the follow mode.")
+            : t("Reference mode: Follow main shot = reuse the board's first shot that declares refs (shown on tiles and here). Follow previous shot = reuse the nearest preceding shot that declares refs (skips refless shots — relink one row straight to any earlier declarer). Standalone = only this shot's own uploads. Old canvases: \u201cfollow nearest\u201d rows map to Follow previous shot bit-for-bit (upgrade resamples nothing); new shots default to Follow main shot.");
+        refSel.disabled = muted || ownRefsNow;
         refSel.addEventListener("change", () => {
-            shot.inherit_refs = refSel.value === "inherit";
+            shot.refs_mode = ["main", "prev", "own"].includes(refSel.value) ? refSel.value : "main";
             scheduleSync(); render();
         });
-        knobs.appendChild(el("span", "lkmtx-label", t("Reference inheritance")));
+        knobs.appendChild(el("span", "lkmtx-label", t("Reference mode")));
         knobs.appendChild(refSel);
         body.appendChild(knobs);
 
@@ -3919,6 +4088,100 @@ function createMatrixPanel(node) {
             }
             if (shot.loras.length || loras.length) body.appendChild(loraBox);
 
+            // 继承明细区（2026-12-07）：跟随模式的继承集首次在弹窗可见——
+            // 只读 chips（点击预览）+ 逐项「⇄ 换此图」（先选文件，成功后整集
+            // 拷入本行并原位替换该项——一次点击换一张，其余零重传）+「接管全部」
+            // （整集拷入，行随即按显示口径翻独立）。own 参考优先于一切模式，
+            // 所以接管后模式收在底下不动，删光自有参考自动回落原偏好。
+            // own-refs 行不显示本区（重接管路径 = 删光自有参考让继承区复现）；
+            // 无名上游（散点张量）提示继承生效但接管不可用。
+            if (shotFollowCapable(shot)) {
+                const src = resolveRefSource(idx, true);
+                const inhBox = el("div", "lkmtx-chips");
+                if (src && !src.unnamedOnly) {
+                    const viaText = (src.via === "main"
+                        ? `${t("Follow main shot")} · ${t("Inherited from")} ${src.from}`
+                        : src.from === "upstream"
+                            ? `${t("Follow previous shot")} · ${t("inherited from the upstream chain")}`
+                            : `${t("Follow previous shot")} · ${t("Inherited from")} ${src.from}`)
+                        + (src.unnamed ? ` · ${t("Some wired sources are tensor-only (their names are invisible here) — the queue inherits them too; they are not shown in this list.")}` : "");
+                    inhBox.appendChild(el("div", "lkmtx-hint", viaText));
+                    const mkInhChip = (name, kind, k) => {
+                        const chip = el("span", "lkmtx-chip lkmtx-mchip");
+                        if (kind === "image" || kind === "video") {
+                            // 内嵌缩略图（用户要求编辑弹窗内直接可见，不用只靠
+                            // 点名字弹大图）：图 = 首帧 img；视频 = metadata 静音
+                            // 首帧 video（tile 缩略堆同款加载口径）。加载失败回
+                            // 落类型图标（上游无名源同款 🖼✕ 兜底）。
+                            const thumb = kind === "video" ? document.createElement("video")
+                                : document.createElement("img");
+                            thumb.className = "lkmtx-chipimg";
+                            thumb.src = lkmtxThumbUrl(name);
+                            if (kind === "video") { thumb.preload = "metadata"; thumb.muted = true; }
+                            thumb.addEventListener("click", ev => {
+                                ev.stopPropagation();
+                                lkmtxOpenPreview(name, kind);
+                            });
+                            thumb.addEventListener("error", () => {
+                                const fb = el("span", "lkmtx-chipname", kind === "video" ? "🎬✕" : "🖼✕");
+                                thumb.replaceWith(fb);
+                            });
+                            chip.appendChild(thumb);
+                        } else {
+                            chip.appendChild(el("span", "lkmtx-chipname", "🔊"));
+                        }
+                        const play = el("span", "lkmtx-chipname", name.split("/").pop());
+                        play.title = t("Click to preview") + (kind === "video" ? t(" (plays)") : kind === "audio" ? t(" (plays)") : "");
+                        play.addEventListener("click", ev => {
+                            ev.stopPropagation();
+                            lkmtxOpenPreview(name, kind);
+                        });
+                        const swap = el("button", "lkmtx-x2", "⇄");
+                        swap.title = t("Replace this inherited item: pick a file — the whole inherited set is adopted into this shot with just this item swapped (no re-upload of the rest; the shot then reads standalone, shots following the main shot are untouched)");
+                        swap.addEventListener("click", ev => {
+                            ev.stopPropagation();
+                            lkmtxPickFile(kind === "video" ? "video/*" : kind === "audio" ? "audio/*" : "image/*", async (file) => {
+                                try {
+                                    const name2 = await uploadFile(file);
+                                    const src2 = resolveRefSource(idx); // 选档期间源可能已漂移：完成时重解析
+                                    if (!src2 || src2.unnamedOnly) return;
+                                    shot.images = (src2.images || []).slice();
+                                    shot.videos = (src2.videos || []).slice();
+                                    shot.audios = (src2.audios || []).slice();
+                                    const list = kind === "video" ? shot.videos : kind === "audio" ? shot.audios : shot.images;
+                                    if (k < list.length) list[k] = name2; else list.push(name2);
+                                    scheduleSync(); renderEditor(); render();
+                                } catch (error) {
+                                    console.warn("[MiniMax H3 Integration] Upload failed:", error);
+                                }
+                            });
+                        });
+                        chip.append(play, swap);
+                        return chip;
+                    };
+                    src.images.forEach((name, k) => inhBox.appendChild(mkInhChip(name, "image", k)));
+                    src.videos.forEach((name, k) => inhBox.appendChild(mkInhChip(name, "video", k)));
+                    src.audios.forEach((name, k) => inhBox.appendChild(mkInhChip(name, "audio", k)));
+                    const adopt = el("button", "lkmtx-chip", t("Adopt all as this shot's refs"));
+                    adopt.title = t("Copy the whole inherited set into this shot's own refs (file names only — nothing re-uploads). The shot then reads standalone; shots following the main shot are untouched.");
+                    adopt.addEventListener("click", () => {
+                        const src2 = resolveRefSource(idx);
+                        if (!src2 || src2.unnamedOnly) return;
+                        shot.images = (src2.images || []).slice();
+                        shot.videos = (src2.videos || []).slice();
+                        shot.audios = (src2.audios || []).slice();
+                        scheduleSync(); renderEditor(); render();
+                    });
+                    inhBox.appendChild(adopt);
+                    body.appendChild(inhBox);
+                } else {
+                    inhBox.appendChild(el("div", "lkmtx-hint", src && src.unnamedOnly
+                        ? t("Upstream wired shot declares refs (tensor names invisible to the panel) — inheritance is live at queue time, per-item adopt is unavailable here.")
+                        : t("No ref source found on the board or the upstream chain — this shot queues with no refs.")));
+                    body.appendChild(inhBox);
+                }
+            }
+
             // 媒体区：chip=「名字(点击预览) + ×(移除)」+ 上传按钮行。预览让
             // 用户上传后即可确认内容是否正确（视频播放器/音频播放器/大图）。
             const mediaChips = el("div", "lkmtx-chips");
@@ -3957,11 +4220,7 @@ function createMatrixPanel(node) {
             for (const [label, accept, target] of pickers) {
                 const btn = el("button", "lkmtx-chip", label);
                 btn.addEventListener("click", () => {
-                    const input = document.createElement("input");
-                    input.type = "file"; input.accept = accept;
-                    input.addEventListener("change", async () => {
-                        const file = input.files?.[0];
-                        if (!file) return;
+                    lkmtxPickFile(accept, async (file) => {
                         try {
                             const name = await uploadFile(file);
                             if (target === "first") shot.first_frame = name;
@@ -3972,11 +4231,37 @@ function createMatrixPanel(node) {
                             console.warn("[MiniMax H3 Integration] Upload failed:", error);
                         }
                     });
-                    input.click();
                 });
                 pickerRow.appendChild(btn);
             }
             body.appendChild(pickerRow);
+            // 换场重锚（2026-12-07）：结构定位语义下，中段新场景上传后 main
+            // 模式的后续镜**不会**自动改跟——此按钮把后续连续的无参考镜批量
+            // 切为「跟随上一镜」，到下一个带参考的镜为止（含静音声明行——其
+            // 保留名同样参与解析；更后面的 main 行不受波及）。已是 prev 的行
+            // 跳过（零改动零重采）。显式动作买回指针时代的换场自动化。
+            if (shotOwnRefs(shot)) {
+                const reanchor = el("button", "lkmtx-chip", t("Make following shots follow this one"));
+                reanchor.title = t("Scene re-anchor: following shots that have no refs of their own (up to the next shot with refs) switch to Follow previous shot, so they follow this shot's refs. Explicit action by design — main-shot followers are never auto-captured. Each switched shot resamples once; rows after the next declarer are untouched.");
+                reanchor.addEventListener("click", () => {
+                    let changed = 0;
+                    for (let j = idx + 1; j < shots.length; j++) {
+                        const s = shots[j];
+                        if (shotOwnRefs(s)) break; // 到下一声明源为止（静音声明行同）
+                        if (shotMode(s) !== "prev") changed++;
+                    }
+                    if (!changed) return;
+                    if (!window.confirm(`${t("Switch")} ${changed} `
+                        + `${t("following refless shot(s) to Follow previous shot? Each switched shot resamples once; shots after the next shot with refs stay on their mode.")}`)) return;
+                    for (let j = idx + 1; j < shots.length; j++) {
+                        const s = shots[j];
+                        if (shotOwnRefs(s)) break;
+                        s.refs_mode = "prev";
+                    }
+                    scheduleSync(); renderEditor(); render();
+                });
+                body.appendChild(reanchor);
+            }
             body.appendChild(el("div", "lkmtx-hint",
                 t("Click anywhere outside a tile to finish editing (changes apply immediately). Press Ctrl+V on empty space to paste a screenshot into refs (pasting inside the prompt box = text).")
                 + t(" Wheel layers: scrolling inside an edit box scrolls its content, anywhere else (incl. panel edges) zooms the canvas, Ctrl+wheel forces zoom.")));
@@ -4134,20 +4419,43 @@ function createMatrixPanel(node) {
             bubble.addEventListener("click", ev => ev.stopPropagation());
             tile.appendChild(bubble);
         }
-        // 媒体信息行（参考图缩略已上移至顶部统一预览位）：视频/音频/尾帧/
-        // LoRA 计数 + 独立标记。矩阵行无「继承主镜」语义（那是分镜组机制），
-        // 参考全为本行自己的上传。
+        // 媒体信息行（参考图缩略已上移至顶部统一预览位）：模式位 + 视频/音频/
+        // 尾帧/LoRA 计数。独立（自有参考或 own 偏好）标「Standalone」；跟随
+        // 模式标「⤴源行号」（上游链显示 ↑；title 带模式与来源明细，main 时
+        // 注明当前主镜行号——主镜=台上首个带参考行，透明口径）。静音 stub
+        // 队列时零参考、不消费继承——不标 ⤴（显示诚实性）。
+        const followCapable = !shot.muted && shotFollowCapable(shot);
+        const inh = followCapable ? resolveRefSource(index) : null;
         const strip = el("div", "lkmtx-strip");
         const metaBits = [];
-        if (shot.inherit_refs !== true) metaBits.push(t("Standalone")); // 缺省+显式关均按有效语义标注
+        if (shotStandalone(shot)) metaBits.push(t("Standalone"));
+        else if (inh && !inh.unnamedOnly) metaBits.push(`⤴${inh.from === "upstream" ? "↑" : inh.from}`);
+        else if (inh && inh.unnamedOnly) metaBits.push("⤴↑");
         if ((shot.videos || []).length) metaBits.push(`🎬${shot.videos.length}`);
         if ((shot.audios || []).length) metaBits.push(`🔊${shot.audios.length}`);
         if (shot.last_frame) metaBits.push(t("Last frame"));
         if (shot.loras.length) metaBits.push(`L${shot.loras.length}`);
+        let stripTitle = "";
+        if (followCapable) {
+            if (inh && !inh.unnamedOnly) {
+                stripTitle = inh.via === "main"
+                    ? `${t("Follow main shot")} · ${t("Inherited from")} ${inh.from}`
+                    : inh.from === "upstream"
+                        ? `${t("Follow previous shot")} · ${t("inherited from the upstream chain")}`
+                        : `${t("Follow previous shot")} · ${t("Inherited from")} ${inh.from}`;
+                if (inh.via === "main") stripTitle += `\n${t("Main shot")} = ${t("Shot")} ${inh.from}`;
+                if (inh.unnamed) stripTitle += `\n${t("Some wired sources are tensor-only (their names are invisible here) — the queue inherits them too; they are not shown in this list.")}`;
+            } else if (inh && inh.unnamedOnly) {
+                stripTitle = t("Upstream wired shot declares refs (tensor names invisible to the panel) — inheritance is live at queue time, per-item adopt is unavailable here.");
+            } else {
+                stripTitle = t("No ref source found on the board or the upstream chain — this shot queues with no refs.");
+            }
+        }
         const hasPreview = Boolean(shot.first_frame) || (shot.images || []).length;
-        strip.appendChild(el("div", "lkmtx-stripmeta",
-            metaBits.join(" ") || (hasPreview ? "" : (shot.inherit_refs === true
-                ? t("(no own refs · follow nearest)") : t("(no reference media)")))));
+        const stripMeta = el("div", "lkmtx-stripmeta",
+            metaBits.join(" ") || (hasPreview ? "" : t("(no reference media)")));
+        if (stripTitle) stripMeta.title = stripTitle;
+        strip.appendChild(stripMeta);
         tile.appendChild(strip);
         if (shot.muted) tile.appendChild(el("span", "lkmtx-muted-badge", t("Muted")));
 
@@ -4183,6 +4491,28 @@ function createMatrixPanel(node) {
         return tile;
     };
 
+    // 上游链参与统计（头部 statsText 用）：沿 group_in 递归汇总
+    // lkgrpParticipatingStats（数量/时长/静音三件套；防环 seen）。
+    const upstreamChainStats = () => {
+        const seen = new Set([node.id]);
+        let count = 0, duration = 0, muted = 0;
+        let cur = node;
+        while (cur) {
+            const inName = cur.type === "LKH3Composer" ? "shot_group_chain" : "group_in";
+            const linkId = (cur.inputs || []).find(i => i.name === inName)?.link;
+            if (linkId == null) break;
+            const links = app.graph.links;
+            const link = typeof links.get === "function" ? links.get(linkId) : links[linkId];
+            const up = link ? app.graph.getNodeById(link.origin_id) : null;
+            if (!up || seen.has(up.id)) break;
+            seen.add(up.id);
+            const st = lkgrpParticipatingStats(up);
+            count += st.count; duration += st.duration; muted += st.muted;
+            cur = up;
+        }
+        return { count, duration, muted };
+    };
+
     const render = () => {
         if (!rootEl) return;
         rootEl.replaceChildren();
@@ -4206,10 +4536,22 @@ function createMatrixPanel(node) {
         });
         const head = el("div", "lkmtx-head");
         head.appendChild(el("span", "lkmtx-title", t("Matrix storyboard")));
+        // 头部统计（2026-12-07 用户报障：之前接分镜/组时只统计本台行数）：
+        // 有上游时沿 group_in 链汇总上游参与统计（lkgrpParticipatingStats
+        // 单一事实源——数量与编号引擎 baseByNode 同规则同链，口径天然一致），
+        // 显示全片总数+上游数；时长/静音同步并入。无上游保持原显示不变。
+        // 链路统计走 upstreamChainStats()（闭包 helper，watchdog 用同签名
+        // 比对驱动重渲——上游时长编辑数量不变时头部也要跟进）。
+        const upstreamStats = upstreamChainStats();
         const mutedCount = shots.filter(s => s.muted && rowHasContent(s)).length;
         const totalDur = shots.reduce((acc, s) => acc + (rowHasContent(s) ? (s.muted ? 1 : s.duration) : 0), 0);
-        head.appendChild(el("span", "lkmtx-stats",
-            `${shots.length} ${t("shots")}${mutedCount ? ` · ${mutedCount} ${t("muted")}` : ""} · ~${Math.round(totalDur)}s`));
+        const statsText = upstreamStats.count
+            ? `${upstreamStats.count + numbers.filter(n => n != null).length} ${t("shots")}`
+                + ` · ${upstreamStats.count} ${t("from upstream")}`
+                + (mutedCount + upstreamStats.muted ? ` · ${mutedCount + upstreamStats.muted} ${t("muted")}` : "")
+                + ` · ~${Math.round(totalDur + upstreamStats.duration)}s`
+            : `${shots.length} ${t("shots")}${mutedCount ? ` · ${mutedCount} ${t("muted")}` : ""} · ~${Math.round(totalDur)}s`;
+        head.appendChild(el("span", "lkmtx-stats", statsText));
         head.appendChild(el("span", "lkmtx-spacer")); // 添加按钮贴容器右缘
         const add = el("button", "lkmtx-add", t("+ Add shot"));
         add.addEventListener("click", () => {
@@ -4335,6 +4677,7 @@ function createMatrixPanel(node) {
     refreshLibraries();
 
     let lastUpstreamShots = null;
+    let lastUpstreamSig = ""; // 上游统计签名（count|duration|muted）——时长/静音编辑数量不变时头部也要跟进
     const watchdog = setInterval(() => {
         if (restoring) return;
         // 判活必须验根节点在位：widget-store 重建会留下「同名无根」壳或拆下
@@ -4366,8 +4709,11 @@ function createMatrixPanel(node) {
         // 与 render 同口径去 activeNodes 门（R2 F-3：判据门控会把非激活链的
         // 回填计数折叠成 null → 上游增删镜不重渲染，编号陈旧到下次触碰）。
         const upstreamShots = lkgrpNumbering.baseByNode.get(node.id) ?? 0;
-        if (upstreamShots !== lastUpstreamShots || upChanged) {
+        const upStats = upstreamChainStats();
+        const upSig = `${upStats.count}|${upStats.duration}|${upStats.muted}`;
+        if (upstreamShots !== lastUpstreamShots || upChanged || upSig !== lastUpstreamSig) {
             lastUpstreamShots = upstreamShots;
+            lastUpstreamSig = upSig;
             render();
         }
     }, 2500);
@@ -4453,6 +4799,7 @@ function ensureDocImportPanelStyle() {
       .lkdoc-label{font-size:10px;color:#7f93a4;white-space:nowrap}
       .lkdoc-select{background:#12202c;color:#dbe8f1;border:1px solid #354b5d;border-radius:4px;font:11px Arial,sans-serif;padding:2px 4px;height:24px;flex:1 1 auto;min-width:0;-webkit-appearance:none;appearance:none}
       .lkmtx-mchip{display:inline-flex;align-items:center;gap:4px}
+      .lkmtx-chipimg{width:40px;height:28px;object-fit:cover;border-radius:3px;display:block;cursor:pointer;border:1px solid #3a5363}
       .lkmtx-chipname{cursor:pointer;color:#c6d4de}
       .lkmtx-chipname:hover{color:#dff4f7}
       .lkmtx-x2{border:0;background:transparent;color:#ffb0b0;cursor:pointer;font-size:11px;padding:0 2px}
@@ -4850,12 +5197,12 @@ function createDocImportPanel(node, nodeData) {
         const rowsSnapshot = curRows.map(r => ({ ...r }));
         const rowsOut = incomingRows.map((r, i) => {
             const base = { prompt: r.prompt, duration: r.duration,
-                inherit_refs: true }; // 与面板「＋添加分镜」defaultShot 对齐
+                refs_mode: "main" }; // 与面板「＋添加分镜」defaultShot 对齐（新行跟随主镜）
             if (!clearRefs && i < curRows.length) {
                 const old = curRows[i];
                 if (old) {
                     // 同序号保留资产：媒体/首尾帧/LoRA/音频模式/静音随身带走；
-                    // inherit_refs 语义原样保持（undefined=继承关闭，不翻转）。
+                    // 参考模式原样保持（不改用户的跟随结构）。
                     base.images = old.images || [];
                     base.videos = old.videos || [];
                     base.audios = old.audios || [];
@@ -4864,8 +5211,9 @@ function createDocImportPanel(node, nodeData) {
                     base.loras = old.loras || [];
                     base.audio_mode = old.audio_mode || "";
                     base.muted = !!old.muted;
-                    base.inherit_refs = old.inherit_refs === undefined
-                        ? undefined : !!old.inherit_refs;
+                    base.refs_mode = ["main", "prev", "own"].includes(old.refs_mode)
+                        ? old.refs_mode
+                        : (old.inherit_refs === true ? "prev" : "own");
                 }
             }
             return base;
@@ -5487,8 +5835,9 @@ app.registerExtension({
 // 型，类型守卫不拦、_finite_clamp 界内不拦）= hybrid 用户接缝混合比被静默
 // 改成 30/70 的唯一有害错位**——必须在这里摘除。判据从严：恰 13 值 + index
 // 10 是 number + index 12 是两个已知调度字符串之一。摘 index 10 后旧
-// carry_blend 0.50 归位 index 10；index 12 的字符串落尾部垃圾位（不参与执
-// 行，无害）。
+// carry_blend 0.50 归位 index 10；index 12 的字符串落尾部垃圾位（pi_flow
+// 尾插前不参与执行、无害——pi_flow 尾插后 schema 12 widget，该字符串会按位
+// 落进 scheduler combo，迁移内第二段摘除）。
 app.registerExtension({
     name: "longvideo.minimax_h3_refine_schedule_migrate",
     beforeRegisterNodeDef(nodeType, nodeData) {
@@ -5502,6 +5851,14 @@ app.registerExtension({
                     && typeof wv[12] === "string"
                     && (wv[12] === "native_tail" || wv[12] === "absolute_linear")) {
                 wv.splice(10, 1);
+                // pi_flow 尾插（2026-12-08）：schema 现在 12 个 widget——摘 σ
+                // 后残留在尾部的调度字符串（现 index 11）会按位落进新的
+                // scheduler combo（"native_tail" 非法值；py 端守卫会响但不如
+                // 载入期摘净）。同源摘除：两个字符串都是死值（调度族已冻结
+                // native_tail），任何情况下不携带信息。
+                if (wv.length === 12 && (wv[11] === "native_tail" || wv[11] === "absolute_linear")) {
+                    wv.pop();
+                }
                 console.info(
                     "[LKH3] old-canvas migration: removed the Refine node's refine_schedule / refine-entry-sigma slots"
                     + " (redraw strength is now controlled solely by steps + coarse steps; absolute_linear removed —"

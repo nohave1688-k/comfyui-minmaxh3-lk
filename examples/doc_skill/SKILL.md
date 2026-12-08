@@ -7,8 +7,8 @@ description: 撰写或修订 LKH3（ComfyUI MiniMax H3 长视频管线）分镜�
 
 用户会让你撰写或修订「台本」——一种给 ComfyUI LKH3 管线（MiniMax H3 长视频）
 的分镜文档。最终验收标准只有一个：**文档能被 LKH3「文档导入分镜」节点零 error
-导入**。随包 `范本.md` 是一份零错误、可直接导入的完整示例——写任何台本前先通
-读它，整体照抄结构；用户要起点文件时，把 `范本.md` 原样发给它改。
+导入**。随包 `template.md` 是一份零错误、可直接导入的完整示例——写任何台本前先通
+读它，整体照抄结构；用户要起点文件时，把 `template.md` 原样发给它改。
 
 ## 文档只要四部分
 
@@ -19,10 +19,10 @@ description: 撰写或修订 LKH3（ComfyUI MiniMax H3 长视频管线）分镜�
    subject_definitions / scene_and_lighting / summary / retention_analysis /
    overall_soundscape / non_diegetic_music / image_quality
    每个字段形如 `subject_definitions:` 起头一行 + 正文；顺序可换，缺字段会有
-   黄色警告。summary 惯例以 `[text-to-video]` 开头（与范本一致）。
+   黄色警告。summary 惯例以 `[text-to-video]` 开头（与 template.md 一致）。
 4. `## 分镜块`：一块一个粗体标题 `**分镜块 N · 秒数 s**`（例：
    `**分镜块 1 · 5 s**`），标题下一行起就是该镜提示词正文（放 ``` 围栏里，
-   与范本一致）。
+   与 template.md 一致）。
 
 ## 分镜块硬规则（error 级，违反即导入被拒）
 
@@ -39,7 +39,7 @@ description: 撰写或修订 LKH3（ComfyUI MiniMax H3 长视频管线）分镜�
   这类尾巴）：导入端只读取每块的提示词、整数时长与外壳，时间轴由管线自己
   累计。缺它们只会有一条「未找到切块总表」的黄色警告——正常，可忽略。
 
-## 最小骨架（可直接套用，更完整的见 范本.md）
+## 最小骨架（可直接套用，更完整的见 template.md）
 
 ````md
 # 片名
@@ -88,7 +88,7 @@ image_quality:
 3. 每块 [Shot N] 从 1 连续、不超过 2 个？
 4. 每个切点都是 .000 结尾且小于所在块时长？
 5. 外壳七键一个不少、拼写逐字正确？
-6. 结构与 `范本.md` 逐段对齐？
+6. 结构与 `template.md` 逐段对齐？
 
 ## 输出方式
 

@@ -453,7 +453,7 @@ def test_nan_output_guard():
         _run(_fake_av_latent(4, layout=_layout([4])), "whole", 96)
         raise AssertionError("NaN weights should have raised a RuntimeError")
     except RuntimeError as exc:
-        assert "NaN/Inf" in str(exc) and "窗" in str(exc), str(exc)
+        assert "NaN/Inf" in str(exc) and "window" in str(exc), str(exc)
     print("  ok  NaN-poisoned weights raise per-window NaN/Inf RuntimeError")
 
 

@@ -297,6 +297,31 @@ under `output/LK_H3_projects/` (fully automatic — no UI control; set
   and any port (local inference servers are usually plain http); schemes stay
   limited to http/https. This is an operator-controlled escape hatch — set at
   your own risk, and restart ComfyUI after changing it.
+- **pi-H3 few-step distillation adapter (the `pi_flow` schedule)**: pi-H3 1.5
+  (Stanford+Luma, pi-Flow v2 distillation, 2/4 steps, near-linear trajectory)
+  is natively supported — **zero piFlow-package dependency** (the schedule
+  formula and the diffusers→comfy adapter key map ship inside this pack, and
+  behave bit-identically to the official `Load LakonLab Adapter` path; see
+  `gh/adapter.py`). Usage: ① switch the upstream UNETLoader to
+  `minimax_h3_fl2va_pruned_int8_convrot.safetensors` (the adapter's training
+  base); ② add `pi_h3_1_5_4step_adapter.safetensors` as a per-shot LoRA row in
+  the storyboard (coexists with style LoRAs, applied in row order); ③ set
+  scheduler `pi_flow` + sampler `euler` on BOTH the first-pass guider and the
+  second-pass refine (pi_flow forces comfy's native FLOW_AV routing; a
+  mismatched `dual_clock_euler` is auto-switched with a loud warning); ④
+  recommended refine base/coarse = `4/2` (the tail of the pi-H3 grid
+  `[1.0, 0.968, 0.9, 0.667, 0]` lands on the adapter's own trained step
+  anchors — same redraw-strength semantics as the T8 recipe). Switching
+  schedules swaps spec keys: T8 and pi-H3 recipes coexist per shot inside one
+  bundle without touching existing caches. Steps outside {2, 4} run but
+  quality is not guaranteed (soft log). DWD adapters (with `dwd_*` tensors)
+  and quantized adapters are rejected with explicit guidance (they need a
+  dedicated decode chain — phase 2). pi-H3 degrades visibly on short/loose
+  prompts — feed it real script specs (MiniMax's official long-form format).
+  Sparse attention (Sol-Attn/Spark) is not wired in: comfy's built-in
+  `Model Sparse Attention` node falls back to full dense attention when its
+  kernel is missing, so quality has no confound and the step-count speedup
+  stands on its own.
 
 ## Install
 

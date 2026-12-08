@@ -355,7 +355,7 @@ check("承接路由已与治愈开关解耦（路由条件无 audio_seam_heal）
       "if (cache_on and not hit and latent_continue" in _lv_src)
 check("承接路由带 cache_on 门（R1-承接降级 P0：entry/_spec_stable 仅 cache 域定义）",
       "if (cache_on and not hit and latent_continue" in _lv_src)
-check("治愈恢复指引日志在案", "锁版后清空抽卡表/切定格跑一轮即收敛全片无缝" in _lv_src)
+check("治愈恢复指引日志在案", "run one round to converge the whole film seamlessly" in _lv_src)
 
 
 print("ALL TESTS PASSED" if ok else "TESTS FAILED")

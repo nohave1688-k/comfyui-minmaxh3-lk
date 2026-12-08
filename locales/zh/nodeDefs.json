@@ -322,6 +322,10 @@
     "name": "噪声",
     "tooltip": "外接 NOISE 原语（贡献每镜种子与噪声生成）。未连接时内置生成。"
    },
+   "scheduler": {
+    "name": "调度",
+    "tooltip": "精修网格族：native_flow = 经典 simple 全网格截尾（T8 配方）；pi_flow = pi-H3 蒸馏适配器的训练网格截尾——须与一跑引导的调度同档 pi_flow、采样器 euler，重绘幅度建议 步数/粗采步数 = 4/2。"
+   },
    "model": {
     "name": "模型"
    },

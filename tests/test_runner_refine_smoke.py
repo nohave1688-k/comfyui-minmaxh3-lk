@@ -47,6 +47,7 @@ FRAMES = 17 * int(DUR) + 5  # 73 帧
 
 build_calls = []
 sample_calls = []
+sigma_calls = []
 
 def _phash(text):
     return int(hashlib.sha256(str(text).encode("utf-8")).hexdigest()[:8], 16)
@@ -73,6 +74,7 @@ def fake_build(plan, index, **kw):
 
 def fake_sample(seg_model, bundle, **kw):
     sample_calls.append(bundle.get("segment_index"))
+    sigma_calls.append(kw.get("external_sigmas"))
     samples = bundle["av_latent"]["samples"]
     v, a = samples.unbind()
     # 种子=prompt+输入窗口内容：草稿臂换代次（内容变）必须推出新采样字节，
@@ -147,6 +149,7 @@ def run(plan, bundle_dir, refined, seed=4321):
     p["film_key"] = "smoke_refine"
     build_calls.clear()
     sample_calls.clear()
+    sigma_calls.clear()
     out, fp = run_refine_segments(
         object(), p, refined, base_steps=8, coarse_steps=2,
         shift_video=12.0, shift_audio=3.0, sampler_name="lcm", scheduler="native_flow",
@@ -234,6 +237,36 @@ try:
     check("轮6：全命中（构建+采样双零）", build_calls == [] and sample_calls == [])
     v6, _a6 = out_parts(out6)
     check("轮6：输出与轮 4 逐位一致", bool(torch.equal(v6, out_parts(out4)[0])))
+
+    # ── 轮 7：pi_flow 档（内接网格，model=object() 不触模型）──────
+    # pi-H3 蒸馏适配器配方：base=4/coarse=2 → piflow_sigmas(4,12) 截尾
+    # [0.9, 2/3, 0]。内接块对 pi_flow 免 model_sampling（纯代数），这正是
+    # model=object() 冒烟能跑通的原因本身。调度换档 = spec 换键 → 三镜全重采。
+    def run_pi_flow(plan, bundle_dir_, refined_):
+        p = copy.deepcopy(plan)
+        p["bundle_dir"] = bundle_dir_
+        p["cache_enabled"] = True
+        p["film_key"] = "smoke_refine_piflow"
+        build_calls.clear()
+        sample_calls.clear()
+        sigma_calls.clear()
+        out, _fp = run_refine_segments(
+            object(), p, refined_, base_steps=4, coarse_steps=2,
+            shift_video=12.0, shift_audio=3.0, sampler_name="euler", scheduler="pi_flow",
+            seed=4321, seed_policy="fixed", cfg=1.0, release_clip=False,
+            free_between_segments=False, audio_policy="keep",
+            external_sigmas=None,
+        )
+        return out
+
+    out7 = run_pi_flow(plan_b, bundle_dir, refined)
+    check("轮7：调度换档换键 → 三镜全重采", sample_calls == [1, 2, 3])
+    _tail = torch.tensor([0.9, 2.0 / 3.0, 0.0])
+    check("轮7：三窗 σ 表 = piflow(4,12) 截尾 [0.9, 2/3, 0]",
+          all(s is not None and s.shape == (3,) and bool(torch.allclose(s, _tail, atol=1e-6))
+              for s in sigma_calls))
+    out7b = run_pi_flow(plan_b, bundle_dir, refined)
+    check("轮7b：pi_flow 键稳定（同参二跑全命中零采样）", sample_calls == [])
 
     print("ALL TESTS PASSED" if ok else "TESTS FAILED")
 finally:

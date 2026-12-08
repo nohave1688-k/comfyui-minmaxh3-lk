@@ -448,7 +448,7 @@ def _choose_decode_mode(mode: str, buffer_bytes: int) -> str:
             limit = int(raw)
         except ValueError:
             logging.warning(
-                "[LKH3] LKH3_AV_TENSOR_LIMIT=%r 不是整数，回退默认 %d 字节",
+                "[LKH3] LKH3_AV_TENSOR_LIMIT=%r is not an integer; falling back to the default %d bytes",
                 raw, DEFAULT_TENSOR_LIMIT,
             )
     # limit ≤ 0 = 不设张量上限（auto 恒走流式落盘）——合法的强制落盘用法
@@ -581,8 +581,8 @@ class _DecodeSinkView:
         if self._frames > 0 and part is not None:
             if int(part.shape[2]) != self._frames:
                 raise RuntimeError(
-                    f"DecodeSink: 写块帧数 {int(part.shape[2])} 与请求 {self._frames} "
-                    "不符（decode 协议外，拒绝错位交付）")
+                    f"DecodeSink: written chunk frame count {int(part.shape[2])} does not match the requested {self._frames} "
+                    "(outside the decode protocol; refusing misaligned delivery)")
             self._sink._emit(part, self._start)
         return self
 
@@ -663,7 +663,7 @@ class _DecodeSink:
                 if time.time() - stall_since > self._stall_timeout:
                     self.abort()
                     raise RuntimeError(
-                        f"解码交付停滞超过 {int(self._stall_timeout)} 秒（下游停止取帧？）")
+                        f"Decode delivery stalled for over {int(self._stall_timeout)}s (did the consumer stop taking frames?)")
                 continue
 
     def finish(self):
@@ -682,14 +682,14 @@ class _DecodeSink:
                     self.abort()  # 自救先行：排空+收线程，非 _BackgroundEncode
                     # 消费者复用本 sink 时也不留悬挂线程（复审建议#3）
                     raise RuntimeError(
-                        f"解码交付停滞超过 {int(self._stall_timeout)} 秒（下游消费者停止取帧？）"
+                        f"Decode delivery stalled for over {int(self._stall_timeout)}s (did the consumer stop taking frames?)"
                     )
         while self._worker.is_alive():
             self._worker.join(timeout=1.0)
             if time.time() > deadline:
                 self.abort()
                 raise RuntimeError(
-                    f"解码交付线程停滞超过 {int(self._stall_timeout)} 秒（下游消费者停止取帧？）"
+                    f"Decode delivery thread stalled for over {int(self._stall_timeout)}s (did the consumer stop taking frames?)"
                 )
         if self._worker_error is not None:
             raise RuntimeError(f"Decode delivery thread failed: {self._worker_error}")
@@ -760,7 +760,7 @@ def _decode_streaming(video, video_vae, on_frames, health=None):
         # Sol 系非因果解码器的缓冲访问形态（单 slice / 3 元组）不在替身协议内，
         # 且整 clip 一次前向的语义本就不该切——受控报错引导走张量路径。
         raise ValueError(
-            "当前视频 VAE 是非因果（Sol 系）解码器，不支持替身流式落盘——"
+            "The current video VAE is a non-causal (Sol-family) decoder and does not support the sink streaming path — "
             "Set decode_mode to Tensor (force frames), or switch to the causal H3 video VAE."
         )
     _c, _t, _h, _w = (int(video.shape[1]), int(video.shape[2]),
@@ -912,7 +912,7 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
     帧缓存臂（2026-11-27，认证协议见 _frame_cache_plan）——由调用方构建，
     接管视频解码（命中帧缓存/协议解码+落缓存），音频侧与本函数其余逻辑
     （分块解码/内容缓存/起始清理/消音谷修复）完全共用。"""
-    ledger = VramLedger("AV解码")
+    ledger = VramLedger("AV decode")
     _t_node = time.perf_counter()
     try:
         video, audio = nested_av_parts(av_latent)
@@ -920,7 +920,7 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
         _t_stage = time.perf_counter()
         if frame_consumer is None:
             ledger.begin(
-                "视频解码(全片)",
+                "video decode (whole film)",
                 tokens=int(video.shape[2]) * int(video.shape[3]) * int(video.shape[4]),
             )
             # inference_mode：VAE 权重保持 requires_grad=True，不关 autograd 会让
@@ -935,7 +935,7 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
             # 逐镜帧缓存臂：视频解码由调用方的协议解码器接管（命中读缓存/
             # miss 协议解码+落缓存），交付帧经同一 frame_consumer 流给单遍编码。
             ledger.begin(
-                "视频解码(逐镜缓存)",
+                "video decode (per-shot cache)",
                 tokens=int(video.shape[2]) * int(video.shape[3]) * int(video.shape[4]),
             )
             try:
@@ -944,7 +944,7 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
                 ledger.end()
         else:
             ledger.begin(
-                "视频解码(整片流式)",
+                "video decode (whole-film streaming)",
                 tokens=int(video.shape[2]) * int(video.shape[3]) * int(video.shape[4]),
             )
             try:
@@ -961,7 +961,7 @@ def decode_av_latent(av_latent: dict, video_vae, audio_vae, frame_consumer=None,
         # clean_generated_audio_start 仍按现状每次确定性执行。
         audio_steps = int(audio.shape[-1])
         _t_audio = time.perf_counter()
-        ledger.begin("音频解码(全片)", tokens=audio_steps)
+        ledger.begin("audio decode (whole film)", tokens=audio_steps)
         try:
             with torch.inference_mode():
                 flat = audio.detach().to("cpu", torch.float32).contiguous().numpy().tobytes()
@@ -1102,8 +1102,8 @@ def _slice_review_latent(av_latent, rehashed):
                 # 该裁剪跨度内容相位 2 落解码相位 0 = 17 帧周期频闪（R1-C F13
                 # 2026-11-27：原实现静默，与接力载入端的明警不对齐）。
                 logging.warning(
-                    "[LKH3] 草稿审片：镜%d 为裁剪跨度且前镜不在本 layout（子集起跑）"
-                    "——无相位上下文可前置，独立解码该跨度可能 17 帧周期频闪", n)
+                    "[LKH3] draft review: shot %d is a trimmed span and the previous shot is not in this layout (subset start) — "
+                    "no phase context to prepend; decoding this span standalone may show 17-frame periodic flicker", n)
             if pe is not None:
                 pvo, pvt = int(pe["video_offset"]), int(pe["video_tokens"])
                 pao, pat = int(pe["audio_offset"]), int(pe["audio_steps"])
@@ -1116,7 +1116,7 @@ def _slice_review_latent(av_latent, rehashed):
                         [audio[..., pao + pat - ctx_a:pao + pat], ta], dim=-1)
                     pinned = True
                     logging.info(
-                        "[LKH3] 审片：镜%d 为裁剪跨度——已前置镜%d 尾窗作解码相位上下文（解码后裁头）",
+                        "[LKH3] review: shot %d is a trimmed span — prepended shot %d's tail window as decode phase context (head trimmed after decode)",
                         n, n - 1,
                     )
         if not served and pinned:
@@ -1279,7 +1279,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
         _clip, video_vae, audio_vae = runtime_parts(runtime)
         if video_vae is None or audio_vae is None:
             raise ValueError(
-                "AV解码 缺少 解码设置 —— 请把 MiniMaxH3 长视频编排 的 解码设置 输出连到本节点。"
+                "AV Decode is missing its decode settings — connect the MiniMaxH3 Composer's decode-settings output to this node."
             )
         # 解码范围（审片定案）：审片=按 layout.rehashed 自动切出本轮重跑镜
         # （零录入），head_trim 随审片 layout 传递（首镜裁头与正式解码同路径）。
@@ -1293,14 +1293,14 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             _rehashed = [int(n) for n in (_layout_in.get("rehashed") or [])]
             if not _rehashed:
                 logging.warning(
-                    "[LKH3] 解码范围=审片 但本轮无重跑镜——按全片解码出片（交付物不静默缩水）")
+                    "[LKH3] decode scope=review but no rerolled shots this run — decoding and delivering the whole film (no silent shrinkage)")
             else:
                 _sliced, _served = _slice_review_latent(av_latent, _rehashed)
                 if _sliced is None:
                     # 审片#3：所选镜均无可用跨度（如全是本轮 range 外的休眠镜）
                     # → 告警回落全片，绝不崩节点。
                     logging.warning(
-                        "[LKH3] 解码范围=审片 但所选镜均无可用跨度——按全片解码出片")
+                        "[LKH3] decode scope=review but none of the selected shots has a usable span — decoding and delivering the whole film")
                 else:
                     av_latent = _sliced
                     _is_review_slice = True
@@ -1522,7 +1522,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
             # finish（而非 close）：等待 feeder 排空 + ffmpeg 退出 + 校验退出码
             # ——mp4 的 moov atom 在收尾时才写，不等完成就 mux 必报
             # "moov atom not found"（R1-A 发现1）。
-            handle.finish("AV解码 落盘")
+            handle.finish("AV decode disk write")
             logging.info("[LKH3] decode timing: waited %.1fs for encoding to finish (encode and decode run in parallel; only the tail wait shows here)",
                          time.perf_counter() - _t_decoded)
             wave, sample_rate = validate_audio(audio, "decoded_audio")
@@ -1580,7 +1580,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                     _mm.unload_all_models()
                     _mm.soft_empty_cache()
                     logging.info(
-                        "[LKH3] 成片交付完成：已卸载全部模型释放显存/内存——下一工作流干净起步（LK_EXIT_UNLOAD=0 关闭）")
+                        "[LKH3] final delivery complete: all models unloaded to free VRAM/RAM — the next workflow starts clean (disable with LK_EXIT_UNLOAD=0)")
                 except Exception as _exc:
                     logging.info("[LKH3] final-output unload failed (non-blocking): %s", _exc)
         except BaseException:
@@ -1591,7 +1591,7 @@ class MiniMaxH3AVDecodeGH(io.ComfyNode):
                     os.remove(encode_path)
             raise
         logging.info(
-            "[LKH3] AV解码：整片 %d 帧（缓冲 %.2f GiB 超限）走替身流式落盘——解码环境与张量路径相同",
+            "[LKH3] AV decode: %d frames whole film (buffer %.2f GiB over the limit) — sink streaming to disk; same decode environment as the tensor path",
             total, buffer_bytes / (1 << 30),
         )
         # 回传音频与张量分支同口径（R1-审片 P2-4）：mux 用的是裁头后的 wave，
@@ -1616,8 +1616,8 @@ def _resolve_ffmpeg() -> str:
             ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         except Exception as exc:
             raise RuntimeError(
-                "AV解码 出片需要 ffmpeg：请安装系统 ffmpeg，"
-                f"或在本环境 pip install imageio-ffmpeg。（{exc}）"
+                "AV Decode output needs ffmpeg: install a system ffmpeg, "
+                f"or pip install imageio-ffmpeg in this environment. ({exc})"
             ) from exc
     return ffmpeg
 
@@ -1780,7 +1780,7 @@ class _BackgroundEncode:
             except queue.Full:
                 if time.time() - stall_since > self._stall_timeout:
                     raise self._failure(
-                        f"编码器停滞超过 {int(self._stall_timeout)} 秒（活着不取帧），已放弃")
+                        f"Encoder stalled for over {int(self._stall_timeout)}s (alive but not taking frames); giving up")
                 continue
 
     def close(self):
@@ -1799,7 +1799,7 @@ class _BackgroundEncode:
                 except Exception:
                     if time.time() - stall_since > self._stall_timeout:
                         raise self._failure(
-                            f"编码器停滞超过 {int(self._stall_timeout)} 秒（活着不取帧），已放弃")
+                            f"Encoder stalled for over {int(self._stall_timeout)}s (alive but not taking frames); giving up")
                     time.sleep(0.01)
 
     def is_dead(self):
@@ -1824,8 +1824,8 @@ class _BackgroundEncode:
             if time.time() > ingest_deadline:
                 self._process.kill()
                 raise RuntimeError(
-                    f"ffmpeg 编码器停滞超过 300 秒（{label}），已终止："
-                    f"{bytes(self._error).decode('utf-8', errors='replace').strip()[-400:] or '无错误输出'}"
+                    f"ffmpeg encoder stalled for over 300s ({label}); terminated: "
+                    f"{bytes(self._error).decode('utf-8', errors='replace').strip()[-400:] or 'no error output'}"
                 )
         code = self._process.wait()
         self._stderr_thread.join(timeout=5)

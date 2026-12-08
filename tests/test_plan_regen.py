@@ -41,7 +41,7 @@ check("逃生舱令牌表精确钉（R1-C F11：不再依赖日志文案子串�
       'in ("loose", "off", "skip")' in LV)
 # （原「identity 捷径在 regen 时跳过」钉已随恒等捷径删除而移除，2026-12-04
 # ——捷径不可达后该保护空转；regen 窗与普通窗统一走 native_tail 调度。）
-check("外接调度 → regen 降级告警", "无法满噪再生" in LV and "_regen_shots = set()" in LV)
+check("外接调度 → regen 降级告警", "cannot be regenerated from full noise" in LV and "_regen_shots = set()" in LV)
 check("全网格再生调度在案（simple/base_steps 满噪入场）",
       "_regen_sigmas = comfy.samplers.calculate_sigmas(" in LV)
 check("再生窗调度覆写（sample 调用处 + Δ统计口径）",
@@ -62,7 +62,7 @@ check("lock_source 再生窗音频 latent 修正（R1-B P2 修复：当前 mux �
       and "_regen_lock_source_window_audio(" in LV
       and "audio_mask[..., :carry_a] = 0.0" in LV)
 check("修正不可用回落告警（mux 缺席/编码失败）",
-      "lock_source 再生窗音频修正不可用" in LV)
+      "regen-window audio fix unavailable" in LV)
 check("缓存条目 regen 标记回放取缓存音频（不合成旧输入）",
       'cached_a["audio"] if was_regen' in LV and 'cached["audio"] if was_regen' in LV)
 check("provenance 与闸门权威同口径（台账种子基+闸门画布，R1-B P2）",

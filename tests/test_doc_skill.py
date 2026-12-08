@@ -28,7 +28,7 @@ sys.path.insert(0, COMFY)
 from gh import doc_import as di
 
 SKILL = os.path.join(PKG, "examples", "doc_skill", "SKILL.md")
-FANBEN = os.path.join(PKG, "examples", "doc_skill", "范本.md")
+FANBEN = os.path.join(PKG, "examples", "doc_skill", "template.md")
 TEMPLATE = os.path.join(PKG, "examples", "script_template.md")
 
 ok = True
@@ -47,7 +47,7 @@ fanben_bytes = io.open(FANBEN, "rb").read()
 template_bytes = io.open(TEMPLATE, "rb").read()
 
 # ── 1) 零漂移：包内范本 = 随包范本（逐字节）──────────────────────────────────
-check("范本.md 与 script_template.md 逐字节相等", fanben_bytes == template_bytes)
+check("template.md 与 script_template.md 逐字节相等", fanben_bytes == template_bytes)
 
 # ── 2) frontmatter 合规 ─────────────────────────────────────────────────────
 check("frontmatter: --- 开头", skill_text.startswith("---\n"))
@@ -74,7 +74,7 @@ for token, why in [
     ("<d>[Chinese]", "对白约定"),
     ("不要写「切块总表」", "负向指令：总表"),
     ("绝对区间", "负向指令：区间"),
-    ("范本.md", "示例文件引用"),
+    ("template.md", "示例文件引用"),
     ("完整全文", "输出方式：整文交付"),
     ("唯一权威", "诊断权威条款"),
     ("诊断原文", "报错回修闭环"),
@@ -103,7 +103,7 @@ async def _route_smoke():
         check("路由: zip 成员齐全（顶层目录）",
               sorted(zf.namelist()) == sorted("lk3-script-doc/" + n for n in di.SKILL_FILES))
         check("路由: 包内范本=范本源（逐字节）",
-              zf.read("lk3-script-doc/范本.md") == template_bytes)
+              zf.read("lk3-script-doc/template.md") == template_bytes)
         check("路由: 中文条目名带 UTF-8 flag（Windows 解压兼容关键位）",
               all((zi.flag_bits & 0x800) or zi.filename.isascii() for zi in zf.infolist()))
         check("路由: 附件头", "attachment" in resp.headers.get("Content-Disposition", ""))

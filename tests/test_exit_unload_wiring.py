@@ -47,7 +47,7 @@ check("失败不阻断（独立 try/except 吞卸载异常）",
 
 # ── 注释留痕：取证结论必须随代码（防未来误删时丢失上下文）────────
 check("崩杀取证注释在场（aimdo/旗标双排除结论）",
-      "aimdo 排除" in src and "LK_EXIT_UNLOAD=0 关闭" in src)
+      "aimdo 排除" in src and "LK_EXIT_UNLOAD=0" in src)
 
 print("ALL TESTS PASSED" if ok else "TESTS FAILED")
 sys.exit(0 if ok else 1)

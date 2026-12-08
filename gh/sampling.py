@@ -20,6 +20,14 @@ from .core import nested_av_parts
 
 DEFAULT_SAMPLER_NAME = "dual_clock_euler"
 DEFAULT_SCHEDULER_NAME = "native_flow"
+# pi-H3（pi-Flow v2 少步蒸馏适配器）调度档：raw t 均匀格（终点按
+# final_step_size_scale 收缩），经模型自身 shift 扭曲出 sigma。与
+# ComfyUI-piFlow 的 pi-Flow Scheduler 代数等价，但本包自带公式——零 piFlow
+# 依赖（Manager 分发友好）。
+PI_FLOW_SCHEDULER_NAME = "pi_flow"
+PI_FLOW_FINAL_STEP_SIZE_SCALE = 0.5
+# pi-H3 适配器只在这两档步数上做过蒸馏训练（v1.5 两档共用同一 schedule 参数）。
+PI_FLOW_TRAINED_STEPS = (2, 4)
 SAMPLER_OPTIONS = [DEFAULT_SAMPLER_NAME]
 if hasattr(comfy.model_sampling, "ModelSamplingAV"):
     SAMPLER_OPTIONS.extend(
@@ -27,6 +35,7 @@ if hasattr(comfy.model_sampling, "ModelSamplingAV"):
     )
 SCHEDULER_OPTIONS = [
     DEFAULT_SCHEDULER_NAME,
+    PI_FLOW_SCHEDULER_NAME,
     *(name for name in comfy.samplers.SCHEDULER_NAMES if name != DEFAULT_SCHEDULER_NAME),
 ]
 
@@ -145,9 +154,28 @@ def native_flow_sigmas(steps: int, shift_video: float) -> torch.Tensor:
     return shift_sigma(base_sigmas, shift_video)
 
 
+def piflow_sigmas(steps: int, shift_video: float) -> torch.Tensor:
+    """pi-Flow v1.5 schedule — ComfyUI-piFlow ``get_piflow_schedule`` 的代数等
+    价复刻（零 piFlow 依赖）。
+
+    raw t 均匀格取 ``linspace(max_raw_t=1.0, min+s·(max-min)/(n-1+s), n)``——
+    终点收缩由 ``final_step_size_scale`` s 控制（v1.5 两档步数共用 s=0.5）。
+    piFlow 侧 ``percent_to_sigma(1.0 - t)`` 的 warp 与本包 ``shift_sigma``
+    代数恒等（同为 ``shift·t/(1+(shift-1)·t)``），故 raw t 直接过
+    ``shift_sigma``。4 步 shift-12 →
+    ``[1.0, 0.967742, 0.9, 0.666667, 0.0]``（格点 5/7·3/7·1/7）。
+    """
+    steps = max(2, int(steps))
+    stop = PI_FLOW_FINAL_STEP_SIZE_SCALE / (steps - 1 + PI_FLOW_FINAL_STEP_SIZE_SCALE)
+    raw_t = torch.linspace(1.0, stop, steps, dtype=torch.float32)
+    return torch.cat([shift_sigma(raw_t, shift_video), torch.zeros(1)])
+
+
 def _scheduler_sigmas(model_sampling, scheduler: str, steps: int, shift_video: float):
     if scheduler == DEFAULT_SCHEDULER_NAME:
         return native_flow_sigmas(steps, shift_video)
+    if scheduler == PI_FLOW_SCHEDULER_NAME:
+        return piflow_sigmas(steps, shift_video)
     if scheduler not in comfy.samplers.SCHEDULER_NAMES:
         raise ValueError(f"Unknown scheduler: {scheduler}")
     return comfy.samplers.calculate_sigmas(model_sampling, scheduler, steps).cpu()
@@ -480,7 +508,18 @@ def setup_dual_clock_sampling_gh(
     if sampler_name not in SAMPLER_OPTIONS:
         raise ValueError(f"Unknown sampler: {sampler_name}")
 
-    use_native_av = sampler_name != DEFAULT_SAMPLER_NAME
+    if scheduler == PI_FLOW_SCHEDULER_NAME:
+        # pi-H3 官方链 = ModelSamplingAV（音频调度由 DiT 内部按 shift 自推导）
+        # + 标准采样器。双时钟采样器自带一次音频时钟推进，与该链叠加成双重
+        # 处理 → 强制翻转 native AV 并响亮留痕（stale-canvas guard 同款风格）。
+        if sampler_name == DEFAULT_SAMPLER_NAME:
+            logging.warning(
+                "[LKH3] scheduler=pi_flow 与 dual_clock_euler 不配对（音频时钟会被双重推进）"
+                "——自动改用 euler。请在画布上固化采样器选择。")
+            sampler_name = "euler"
+        use_native_av = True
+    else:
+        use_native_av = sampler_name != DEFAULT_SAMPLER_NAME
     patched_model = model.clone()
     original_sampling = model.get_model_object("model_sampling")
     model_sampling = _make_sampling(

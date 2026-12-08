@@ -275,7 +275,7 @@ async def _route_smoke():
         resp = await client.post("/parse", json={"name": "show.pdf", "b64": b64})
         data = await resp.json()
         check("路由: 不支持格式 → ok:false + 文案", data.get("ok") is False
-              and "不支持" in str(data.get("error")))
+              and "Unsupported" in str(data.get("error")))
         resp = await client.post("/parse", json={"name": "a.md", "b64": "!!坏b64!!"})
         data = await resp.json()
         check("路由: 坏 base64 → ok:false", data.get("ok") is False)

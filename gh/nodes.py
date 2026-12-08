@@ -219,6 +219,9 @@ def _guard_media_file_path(value):
 def _load_image_file(value):
     if not value or value == "(none)":
         return None
+    if _guard_media_file_path(value) is None:
+        logging.warning("[LKH3] reference image %s not inside the managed root or missing (skipped)", value)
+        return None
     image, _mask = nodes.LoadImage().load_image(value)
     return image
 
@@ -273,9 +276,9 @@ def _load_audio_file(value):
                 return {"waveform": waveform.unsqueeze(0), "sample_rate": sample_rate}
         except Exception as fallback_error:
             raise RuntimeError(
-                f"无法解码音频 {os.path.basename(str(source_path))}。"
-                "节点支持常见音频格式，但该文件可能已损坏、扩展名与实际编码不符，"
-                "或当前环境缺少可用的 FFmpeg。"
+                f"Failed to decode audio {os.path.basename(str(source_path))}."
+                "The node supports common audio formats, but the file may be corrupt, its extension may not match the actual encoding, "
+                "or this environment has no usable FFmpeg."
                 f"\nComfyUI/PyAV: {primary_error}"
                 f"\nFFmpeg fallback: {fallback_error}"
             ) from fallback_error
@@ -833,8 +836,8 @@ class MiniMaxH3ShotRehashGH(io.ComfyNode):
         _outside = [n for n in shots if not (_rs <= n <= _re)]
         if _outside:
             logging.warning(
-                "[LKH3] 重跑镜号表：镜 %s 在本轮范围（镜头%s-%s）之外——本轮不生效"
-                "（扩 起始/结束镜头 或整片跑时兑现）", _outside, _rs, _re,
+                "[LKH3] rehash shot list: shot %s is outside this run's range (shots %s-%s) — no effect this run"
+                "(takes effect when the start/end shot range is widened or on a whole-film run)", _outside, _rs, _re,
             )
         rmap = dict(plan.get("rehash_map") or {})
         # 防呆（R1 深审）：残留/手改的 mode 串（如未来改标签后的旧画布）直接
@@ -1133,18 +1136,18 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
         main_first = main_last = None
         if states[0]["images"] or states[0]["videos"] or states[0]["audios"] \
                 or states[0]["first_frame"] or states[0]["last_frame"]:
-            main_images = [img for img in (_safe_media_load(_load_image_file, "参考图", "分镜组 分镜1", name)
+            main_images = [img for img in (_safe_media_load(_load_image_file, "reference image", "shot group shot 1", name)
                                            for name in states[0]["images"])
                            if img is not None]
-            main_videos = [vid for vid in (_load_video_by_name(name, label="分镜1 的")
+            main_videos = [vid for vid in (_load_video_by_name(name, label="shot 1's ")
                                            for name in states[0]["videos"])
                            if vid is not None]
-            main_audios = [aud for aud in (_safe_media_load(_load_audio_file, "参考音频", "分镜组 分镜1", name)
+            main_audios = [aud for aud in (_safe_media_load(_load_audio_file, "reference audio", "shot group shot 1", name)
                                            for name in states[0]["audios"])
                            if aud is not None]
-            main_first = _safe_media_load(_load_image_file, "首帧", "分镜组 分镜1", states[0]["first_frame"]) \
+            main_first = _safe_media_load(_load_image_file, "first frame", "shot group shot 1", states[0]["first_frame"]) \
                 if states[0]["first_frame"] else None
-            main_last = _safe_media_load(_load_image_file, "尾帧", "分镜组 分镜1", states[0]["last_frame"]) \
+            main_last = _safe_media_load(_load_image_file, "last frame", "shot group shot 1", states[0]["last_frame"]) \
                 if states[0]["last_frame"] else None
 
         shots_out = [item for item in (group_in or []) if isinstance(item, dict)]
@@ -1177,7 +1180,7 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
             main_images or main_videos or main_audios
         ) or main_first is not None or main_last is not None
         if main_active:
-            kept.append("分镜1")
+            kept.append("Shot 1")
             shots_out.append({
                 "duration": state1["duration"],
                 "prompt": state1["prompt"],
@@ -1191,7 +1194,7 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
                 "refs_source": main_source,
             })
         else:
-            skipped.append("分镜1")
+            skipped.append("Shot 1")
 
         # —— 分镜2/3：参考来源 own上传 > 继承主镜解析结果（主镜未参与时退
         #    到就近上游声明）> 空。首尾帧不参与继承——逐镜锚定，不是参考。——
@@ -1208,26 +1211,26 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
             gated = has_content
             if state["enabled"] and not has_content:
                 logging.warning(
-                    "[LKH3] 分镜组的 分镜%d 空行已跳过（展开过但未填任何提示词/媒体——"
-                    "不再生成空镜）。若确要生成，请填入提示词或参考媒体。", n
+                    "[LKH3] shot group: empty shot %d skipped (expanded but no prompt/media filled in —"
+                    "empty shots are no longer generated). To generate it, fill in a prompt or reference media.", n
                 )
             if not gated:
-                skipped.append(f"分镜{n}")
+                skipped.append(f"Shot {n}")
                 continue
 
             # 加载弹出镜自己上传的参考（继承模式下为空列表，不产生 IO）。
-            loaded_images = [img for img in (_safe_media_load(_load_image_file, "参考图", f"分镜组 分镜{n}", name)
+            loaded_images = [img for img in (_safe_media_load(_load_image_file, "reference image", f"shot group shot {n}", name)
                                              for name in state["images"])
                              if img is not None]
             loaded_videos = [vid for vid in (_load_video_by_name(name, label=f"分镜{n} 的")
                                              for name in state["videos"])
                              if vid is not None]
-            loaded_audios = [aud for aud in (_safe_media_load(_load_audio_file, "参考音频", f"分镜组 分镜{n}", name)
+            loaded_audios = [aud for aud in (_safe_media_load(_load_audio_file, "reference audio", f"shot group shot {n}", name)
                                              for name in state["audios"])
                              if aud is not None]
-            loaded_first = _safe_media_load(_load_image_file, "首帧", f"分镜组 分镜{n}", state["first_frame"]) \
+            loaded_first = _safe_media_load(_load_image_file, "first frame", f"shot group shot {n}", state["first_frame"]) \
                 if state["first_frame"] else None
-            loaded_last = _safe_media_load(_load_image_file, "尾帧", f"分镜组 分镜{n}", state["last_frame"]) \
+            loaded_last = _safe_media_load(_load_image_file, "last frame", f"shot group shot {n}", state["last_frame"]) \
                 if state["last_frame"] else None
             # 参考继承判定只看图/视频/音频——首尾帧是锚定件不参与继承
             # （tooltip 口径），只传了首帧的分镜 2/3 仍应继承主镜参考。
@@ -1271,8 +1274,8 @@ class MiniMaxH3ShotGroupGH(io.ComfyNode):
                          "、".join(skipped))
         if kept or shots_out:
             logging.info(
-                "[LKH3] 分镜组：活动 %s%s",
-                "、".join(kept) or "（无）",
+                "[LKH3] shot group active %s%s",
+                "、".join(kept) or "(none)",
                 f"（含上游 {len(shots_out) - len(kept)} 镜）" if len(shots_out) > len(kept) else "",
             )
         return io.NodeOutput(shots_out)
@@ -1397,6 +1400,34 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
                             "videos": list(up.get("videos") or []),
                             "audios": list(up.get("audios") or [])}
                 break
+
+        # 「跟随主镜」(refs_mode="main") 的主镜 = 台上首个带参考的行（含静音行
+        # 保留的声明名——名字级预扫）。主镜行可能位于任意 main 行之前或之后，
+        # 必须循环前定行号并**预载**其媒体（main 行自身与所有 main 跟随行共用
+        # 同一批张量，只加载一次）；文件全缺失时主镜声明不成立 → main 行回落
+        # 上游指针（与静音链「全缺失不擦指针」同一加载级哲学）。
+        main_row_idx = None
+        for _i, _row in enumerate(rows):
+            if not isinstance(_row, dict):
+                continue
+            if _name_list(_row.get("images")) or _name_list(_row.get("videos")) \
+                    or _name_list(_row.get("audios")):
+                main_row_idx = _i
+                break
+        main_loaded = None
+        if main_row_idx is not None:
+            _mrow = rows[main_row_idx]
+            _mlabel = f"矩阵分镜台 主镜(第{main_row_idx + 1}行)"
+            main_loaded = {
+                "images": [t for t in (_safe_media_load(_load_image_file, "reference image", _mlabel, name)
+                                       for name in _name_list(_mrow.get("images"))) if t is not None],
+                "videos": [v for v in (_load_video_by_name(name, "矩阵分镜台", f"主镜(第{main_row_idx + 1}行) 的")
+                                       for name in _name_list(_mrow.get("videos"))) if v is not None],
+                "audios": [a for a in (_safe_media_load(_load_audio_file, "reference audio", _mlabel, name)
+                                       for name in _name_list(_mrow.get("audios"))) if a is not None],
+            }
+            if not (main_loaded["images"] or main_loaded["videos"] or main_loaded["audios"]):
+                main_loaded = None
         for i, row in enumerate(rows):
             if not isinstance(row, dict):
                 skipped.append(f"第{i + 1}行(非对象)")
@@ -1405,7 +1436,7 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
             row_prompt = str(row.get("prompt") or "")
             if not _has_content(row):
                 # 空行透明（分镜组同款）：静音与否都不占时间轴槽位。
-                skipped.append(f"分镜{n}")
+                skipped.append(f"Shot {n}")
                 continue
 
             if row.get("muted") is True:
@@ -1420,16 +1451,20 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
                 if m_images or m_videos or m_audios:
                     # 先加载进局部变量，非空才接管指针——文件全缺失时必须
                     # 保持原指针（擦成 None 会让静音链上的下游继承被静默换源）。
-                    m_declared = {
-                        "images": [t for t in (_safe_media_load(_load_image_file, "参考图",
-                                                f"矩阵分镜台 分镜{n}(静音继承源)", name)
-                                                for name in m_images) if t is not None],
-                        "videos": [v for v in (_load_video_by_name(name, "矩阵分镜台",
-                                                f"分镜{n} 的") for name in m_videos) if v is not None],
-                        "audios": [a for a in (_safe_media_load(_load_audio_file, "参考音频",
-                                                 f"矩阵分镜台 分镜{n}(静音继承源)", name)
-                                                 for name in m_audios) if a is not None],
-                    }
+                    # 静音行是主镜时复用预载（同一批张量，不重复加载）。
+                    if i == main_row_idx and main_loaded is not None:
+                        m_declared = main_loaded
+                    else:
+                        m_declared = {
+                            "images": [t for t in (_safe_media_load(_load_image_file, "reference image",
+                                                    f"矩阵分镜台 分镜{n}(静音继承源)", name)
+                                                    for name in m_images) if t is not None],
+                            "videos": [v for v in (_load_video_by_name(name, "矩阵分镜台",
+                                                    f"分镜{n} 的") for name in m_videos) if v is not None],
+                            "audios": [a for a in (_safe_media_load(_load_audio_file, "reference audio",
+                                                     f"矩阵分镜台 分镜{n}(静音继承源)", name)
+                                                     for name in m_audios) if a is not None],
+                        }
                     if m_declared["images"] or m_declared["videos"] or m_declared["audios"]:
                         declared = m_declared
                     # 文件全部缺失：声明不成立，指针保持原位（不擦除）。
@@ -1460,40 +1495,60 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
                             5 if raw_duration in (None, "") else int(raw_duration)))
             except (TypeError, ValueError, OverflowError):
                 duration = 5
-            loaded_images = [img for img in (_safe_media_load(_load_image_file, "参考图",
-                                             f"矩阵分镜台 分镜{n}", name)
-                                             for name in _name_list(row.get("images")))
-                             if img is not None]
-            loaded_videos = [vid for vid in (_load_video_by_name(name, "矩阵分镜台", f"分镜{n} 的")
-                             for name in _name_list(row.get("videos")))
-                             if vid is not None]
-            loaded_audios = [aud for aud in (_safe_media_load(_load_audio_file, "参考音频",
-                                             f"矩阵分镜台 分镜{n}", name)
-                                             for name in _name_list(row.get("audios")))
-                             if aud is not None]
             first_name = str(row.get("first_frame") or "").strip()
             last_name = str(row.get("last_frame") or "").strip()
-            loaded_first = _safe_media_load(_load_image_file, "首帧", f"矩阵分镜台 分镜{n}", first_name) \
+            loaded_first = _safe_media_load(_load_image_file, "first frame", f"matrix board shot {n}", first_name) \
                 if first_name else None
-            loaded_last = _safe_media_load(_load_image_file, "尾帧", f"矩阵分镜台 分镜{n}", last_name) \
+            loaded_last = _safe_media_load(_load_image_file, "last frame", f"matrix board shot {n}", last_name) \
                 if last_name else None
-            # 参考解析：自己上传 > 跟随就近（声明指针，含上游链与静音行保留
-            # 的声明）> 空。独立行也更新声明——它上传的参考对下游同样是
-            # 场景声明（独立只约束本行的回退，不剥夺声明权）。
-            # 字段缺失 = 继承关闭（旧画布升级零重采——旧行保持原条件化）；
-            # 显式 true 才跟随就近（新行由面板默认写入）。
-            inherit_refs = row.get("inherit_refs") is True
+            # 参考解析（2026-12-07 refs_mode 语义）：自己上传 > 跟随模式 > 空。
+            # mode="prev"（跟随上一镜）= 向前找最近声明者——沿用声明指针（含
+            # 上游链与静音行保留的声明），与旧「跟随就近」逐位等价；
+            # mode="main"（跟随主镜）= 台上首个带参考的行（预载张量），台上
+            # 无声明者回落上游指针。own 参考优先于一切模式且推进声明指针。
+            # 旧画布迁移（py 兜底通道，JS onConfigure 是主通道）：refs_mode
+            # 缺席/非法时按旧 inherit_refs 映射——true→prev（逐位等价），
+            # 缺席/false→own。升级零重采。
+            refs_mode = str(row.get("refs_mode") or "").strip().lower()
+            if refs_mode not in ("main", "prev", "own"):
+                refs_mode = "prev" if row.get("inherit_refs") is True else "own"
+            if i == main_row_idx and main_loaded is not None:
+                # 主镜行自身：复用预载张量（与 main 跟随行同对象，只加载一次）
+                loaded_images = main_loaded["images"]
+                loaded_videos = main_loaded["videos"]
+                loaded_audios = main_loaded["audios"]
+            else:
+                loaded_images = [img for img in (_safe_media_load(_load_image_file, "reference image",
+                                                 f"matrix board shot {n}", name)
+                                                 for name in _name_list(row.get("images")))
+                                 if img is not None]
+                loaded_videos = [vid for vid in (_load_video_by_name(name, "矩阵分镜台", f"分镜{n} 的")
+                                 for name in _name_list(row.get("videos")))
+                                 if vid is not None]
+                loaded_audios = [aud for aud in (_safe_media_load(_load_audio_file, "reference audio",
+                                                 f"matrix board shot {n}", name)
+                                                 for name in _name_list(row.get("audios")))
+                                 if aud is not None]
             if loaded_images or loaded_videos or loaded_audios:
                 refs_images, refs_videos, refs_audios = loaded_images, loaded_videos, loaded_audios
                 refs_source = "own"
                 declared = {"images": refs_images, "videos": refs_videos, "audios": refs_audios}
-            elif inherit_refs and declared is not None:
+            elif refs_mode == "prev" and declared is not None:
+                refs_images, refs_videos, refs_audios = (
+                    declared["images"], declared["videos"], declared["audios"])
+                refs_source = "inherit"
+            elif refs_mode == "main" and main_loaded is not None:
+                refs_images, refs_videos, refs_audios = (
+                    main_loaded["images"], main_loaded["videos"], main_loaded["audios"])
+                refs_source = "inherit"
+            elif refs_mode == "main" and declared is not None:
+                # 台上无声明者 → 上游链回落（prev/main 共用同一上游指针）
                 refs_images, refs_videos, refs_audios = (
                     declared["images"], declared["videos"], declared["audios"])
                 refs_source = "inherit"
             else:
                 refs_images, refs_videos, refs_audios = [], [], []
-                refs_source = "inherit" if inherit_refs else "none"
+                refs_source = "none" if refs_mode == "own" else "inherit"
             chain.append({
                 "duration": duration,
                 "prompt": row_prompt,
@@ -1506,18 +1561,18 @@ class MiniMaxH3ShotMatrixGH(io.ComfyNode):
                 "audio_mode": shot_audio,
                 "refs_source": refs_source,
             })
-            kept.append(f"分镜{n}")
+            kept.append(f"Shot {n}")
         if skipped:
             logging.info("[LKH3] matrix storyboard: skipping empty rows %s", ", ".join(skipped))
         if muted:
             logging.info(
-                "[LKH3] 矩阵分镜台：%s 已静音（1 秒空镜占位，原内容保留在面板，解除静音即恢复）",
+                "[LKH3] matrix board: %s muted (queued as a 1-second empty shot; the original content stays in the panel and returns on unmute)",
                 "、".join(muted),
             )
         if kept or chain:
             logging.info(
-                "[LKH3] 矩阵分镜台：活动 %s%s",
-                "、".join(kept) or "（无）",
+                "[LKH3] matrix board active %s%s",
+                "、".join(kept) or "(none)",
                 f"（含上游 {len(chain) - len(kept)} 镜）" if len(chain) > len(kept) else "",
             )
         return io.NodeOutput(chain)
@@ -1604,7 +1659,7 @@ class MiniMaxH3DocImportGH(io.ComfyNode):
                 bind_marker = str(target.get("matrix_id") or "")
         if shell_text:
             logging.info(
-                "[LKH3] 文档导入分镜：队列透传外壳快照（%d 字符）",
+                "[LKH3] doc import: queuing passes the shell snapshot through (%d chars)",
                 len(shell_text),
             )
         # 输出顺序镜像 outputs：全片提示词（外壳原文快照）、绑定矩阵台。

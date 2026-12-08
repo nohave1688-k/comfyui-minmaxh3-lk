@@ -53,7 +53,7 @@ i_gc = src.find("bundle_mod.gc_cond_cache(bundle_dir)")
 i_ret = src.find("return out, first_positive")
 check("成功出口 GC 在场且位于返回前", 0 < i_gc < i_ret)
 check("预构建汇总行含条件缓存命中计数",
-      "%d 镜条件缓存命中" in src)
+      "%d conditioning-cache hits" in src)
 
 # ── bundle.py 侧 ─────────────────────────────────────────────
 check("总开关 LK_COND_CACHE 在场", '"LK_COND_CACHE"' in bsrc)
